@@ -32,11 +32,13 @@ use std::time::{Duration, Instant};
 use dtt_core::media::Camera;
 use serde_json::{Value, json};
 
-use crate::h265::{ParamSets, SpsInfo, parse_sps, split_annex_b};
+use crate::clip::key_params;
+use crate::h265::{ParamSets, SpsInfo};
 use crate::hal::{AccessUnit, StreamId, StreamInfo, StreamKind};
 use crate::mp4::write::{
-    HevcEntry, Run, Sample, TrackRun, TrackSpec, fragment, hevc_sample, init_segment,
+    HevcEntry, Run, Sample, TrackParts, TrackSpec, fragment_parts, init_segment,
 };
+use crate::nalus::SampleBytes;
 
 /// Live subscribers per camera (camweb allows 2 viewers in total; the margin covers a viewer
 /// reconnecting before its old stream is torn down).
@@ -76,8 +78,9 @@ pub struct LiveAu {
     pub pts_us: u64,
     /// Key frame.
     pub key: bool,
-    /// MP4 sample bytes (length-prefixed NALs, no parameter sets).
-    pub sample: Vec<u8>,
+    /// MP4 sample bytes (length-prefixed NALs, no parameter sets), in the buffer a clip of
+    /// the same stream is written from.
+    pub sample: SampleBytes,
 }
 
 /// What a subscriber receives.
@@ -386,20 +389,11 @@ impl LiveFeed {
             return;
         }
         let t = Instant::now();
-        let nals = split_annex_b(&au.data);
-        // What `crate::clip::key_params` gives the clip, from the same split.
-        let params = if au.key {
-            ParamSets::from_nals(&nals).and_then(|ps| {
-                let sps = parse_sps(&ps.sps)?;
-                Some((ps, sps))
-            })
-        } else {
-            None
-        };
+        let params = if au.key { key_params(&au.data) } else { None };
         let live = Arc::new(LiveAu {
             pts_us: au.pts_us,
             key: au.key,
-            sample: hevc_sample(&nals, HevcEntry::Hvc1),
+            sample: au.data.sample(HevcEntry::Hvc1),
         });
         self.waiting.push((live, params));
         // Counted before it is published: a status never sees more published than converted.
@@ -483,9 +477,9 @@ impl LiveMuxer {
                 let base = *self.base_pts.get_or_insert(au.pts_us);
                 self.seq += 1;
                 let dur = (90_000.0 / self.fps.max(1.0)) as u32;
-                let frag = fragment(
+                let frag = fragment_parts(
                     self.seq,
-                    &[TrackRun {
+                    vec![TrackParts {
                         track_id: 1,
                         base_decode_time: au.pts_us.saturating_sub(base) * 9 / 100,
                         run: Run::Samples(vec![Sample {
@@ -493,9 +487,10 @@ impl LiveMuxer {
                             size: au.sample.len() as u32,
                             sync: au.key,
                         }]),
-                        data: au.sample.clone(),
+                        data: vec![au.sample.clone()],
                     }],
-                );
+                )
+                .to_vec();
                 vec![(if au.key { 5 } else { 3 }, frag)]
             }
             LiveMsg::End(code) => {
@@ -533,7 +528,7 @@ mod tests {
         LiveAu {
             pts_us: n * 40_000,
             key: n.is_multiple_of(25),
-            sample: vec![0, 0, 0, 1, n as u8],
+            sample: vec![0, 0, 0, 1, n as u8].into(),
         }
     }
 
@@ -647,7 +642,7 @@ mod tests {
             stream: StreamId::REAR_MAIN,
             pts_us: n * 40_000,
             key,
-            data,
+            data: data.into(),
         }
     }
 
@@ -692,7 +687,7 @@ mod tests {
                 .chunks(8)
                 .map(|c| u8::from_str_radix(std::str::from_utf8(c).unwrap(), 2).unwrap()),
         );
-        let info = parse_sps(&sps).expect("the SPS parses");
+        let info = crate::h265::parse_sps(&sps).expect("the SPS parses");
         assert_eq!((info.width, info.height), (320, 180));
         let ps = ParamSets {
             vps: vec![0x40, 0x01, 0xaa],
@@ -794,7 +789,7 @@ mod tests {
             LiveMsg::Au(a) => {
                 assert!(a.key);
                 // The IDR slice alone, behind its length.
-                assert_eq!(a.sample, [0, 0, 0, 4, 19 << 1, 1, 0x80, 0]);
+                assert_eq!(*a.sample, [0, 0, 0, 4, 19 << 1, 1, 0x80, 0]);
             }
             m => panic!("{m:?}"),
         }

@@ -15,6 +15,8 @@ use std::path::Path;
 
 use dtt_core::media::Camera;
 
+use crate::nalus::{LayoutStat, NalUnits};
+
 #[cfg(unix)]
 pub mod devices;
 pub mod panel;
@@ -76,8 +78,8 @@ impl StreamId {
     }
 }
 
-/// One encoded H.265 access unit, as `MI_VENC_GetStream` delivers it: Annex-B NAL units
-/// (start codes included). Key frames carry VPS, SPS and PPS in front of the IRAP slice.
+/// One encoded H.265 access unit. Key frames carry VPS, SPS and PPS in front of the IRAP
+/// slice.
 #[derive(Debug, Clone)]
 pub struct AccessUnit {
     /// Which stream.
@@ -86,8 +88,8 @@ pub struct AccessUnit {
     pub pts_us: u64,
     /// IRAP picture (IDR/CRA/BLA): a clip or a live viewer may start here.
     pub key: bool,
-    /// Annex-B bytes.
-    pub data: Vec<u8>,
+    /// The NAL units, in the one buffer the clip and live view share.
+    pub data: NalUnits,
 }
 
 /// Static facts of a video stream.
@@ -284,8 +286,11 @@ pub struct RingStat {
     pub copied_bytes: u64,
     /// Time spent copying them, ns (the ring is the encoder's memory, maybe uncached).
     pub copy_ns: u64,
-    /// Time spent looking for a key NAL unit in what was copied, ns.
+    /// Time spent finding the NAL units in what was copied and writing their lengths, the
+    /// scans that check the layout included ([`crate::nalus`]), ns.
     pub scan_ns: u64,
+    /// Where the NAL units came from, and what the checks found.
+    pub layout: LayoutStat,
     /// How the source was asked to copy ([`RingRead`]).
     pub read: RingRead,
     /// Whether it reads through the cached mapping now: asked for, the three `MI_SYS`

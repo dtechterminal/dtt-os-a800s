@@ -21,6 +21,10 @@
 //! quiet: all of it against the budget of 2 % of one core. A stand-in perfd (its own thread,
 //! not counted) feeds the card's lap session to the real `perf-feed` thread.
 //!
+//! `--venc-layout` compares, for every access unit of every stream, what the encoder says of
+//! the NAL units in its packs with a scan of all of it ([`crate::nalus`]), and the report's
+//! `streams` have the counts as `layout`. The streams are read and dropped (nothing written).
+//!
 //! `--rgn-bench` first measures MI_RGN itself ([`super::rgn::Osd::bench`]): the CPU of a
 //! canvas update writing nothing, a digit and the whole region, per format and size.
 
@@ -37,6 +41,7 @@ use super::osdload::{self, Load, Script};
 use super::{Backend, BackendConfig};
 use crate::hal::sim::SystemClock;
 use crate::hal::{Clock as _, VideoSource as _};
+use crate::nalus::{LayoutMode, LayoutStat};
 use crate::sys::{TaskCpu, cpu_since, kernel_threads, threads};
 
 /// The burn-in's budget: 2 % of one core, CPU milliseconds a second.
@@ -57,6 +62,7 @@ struct Stats {
     last_pts: u64,
     max_gap_us: u64,
     first_at_ms: Option<u64>,
+    layout: LayoutStat,
 }
 
 fn read_u64(path: &str) -> Option<u64> {
@@ -111,7 +117,7 @@ pub fn run(
         cfg.perfd_socket = Some(FAKE_PERFD.into());
         fake_perfd(Script { load }, stop_perfd.clone())?;
     }
-    let keep = osd_load.is_none();
+    let keep = osd_load.is_none() && cfg.venc_layout != LayoutMode::Verify;
     let clock = SystemClock::default();
     let t_start = Instant::now();
     let backend = Backend::start(cfg, &clock)?;
@@ -124,7 +130,8 @@ pub fn run(
         let name = info.stream.name();
         let stats = Arc::new(Mutex::new(Stats::default()));
         all.push((name.clone(), info, stats.clone()));
-        // Under --osd-load the streams are dropped: minutes of 4K would fill /tmp.
+        // Under --osd-load and --venc-layout the streams are dropped: minutes of 4K would
+        // fill /tmp.
         let mut f = keep
             .then(|| File::create(out.join(format!("{name}.h265"))))
             .transpose()?
@@ -151,6 +158,7 @@ pub fn run(
                 s.frames += 1;
                 s.keys += u64::from(au.key);
                 s.bytes += au.data.len() as u64;
+                s.layout = src.ring().unwrap_or_default().layout;
             }
             f.as_mut().map_or(Ok(()), |f| f.flush())
         }));
@@ -344,6 +352,7 @@ pub fn run(
                 "mbit_s": (s.bytes as f64 * 8.0 / wall / 1e4).round() / 100.0,
                 "max_pts_gap_ms": s.max_gap_us / 1000,
                 "last_pts_vs_clock_ms": (mono_now as i64 - s.last_pts as i64) / 1000,
+                "layout": s.layout.json(),
             })
         })
         .collect();

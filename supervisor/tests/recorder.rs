@@ -1082,7 +1082,9 @@ fn recorderd_wrapper_takes_the_ring_read_switch() {
     let script =
         std::fs::read_to_string(format!("{os}/rootfs_overlay/usr/sbin/dtt-recorderd")).unwrap();
     let start = script.find("\nVENC_READ=\n").unwrap() + 1;
-    let end = script.find("# writer_mb=N in the switch file").unwrap();
+    let end = script
+        .find("# venc_layout=trust|scan|verify in the switch file")
+        .unwrap();
     assert!(start < end);
     let part = &script[start..end];
     assert!(script.contains(" ${VENC_READ:+--venc-read \"$VENC_READ\"} "));
@@ -1158,6 +1160,92 @@ fn recorderd_wrapper_takes_the_ring_read_switch() {
     let lab = std::fs::read_to_string(format!("{os}/debug-sdlog/dtt-lab-recorderd")).unwrap();
     let services = std::fs::read_to_string(format!("{os}/recorder-services")).unwrap();
     assert!(!lab.contains("--venc-read") && !services.contains("--venc-read"));
+}
+
+/// dtt-recorderd takes `venc_layout=` from /data/recorder (recorderd/README.md "NAL units
+/// without a scan") and passes it on as `--venc-layout`. `trust` and `scan` work in every
+/// image; `verify`, the check that costs a full scan of every frame, only in a lab image.
+/// Anything else is said and recorderd is told nothing.
+#[cfg(unix)]
+#[test]
+fn recorderd_wrapper_takes_the_layout_switch_and_verify_only_in_lab_images() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
+    let script =
+        std::fs::read_to_string(format!("{os}/rootfs_overlay/usr/sbin/dtt-recorderd")).unwrap();
+    let start = script.find("\nVENC_LAYOUT=\n").unwrap() + 1;
+    let end = script.find("# writer_mb=N in the switch file").unwrap();
+    let part = &script[start..end];
+    assert!(script.contains("\t${VENC_LAYOUT:+--venc-layout \"$VENC_LAYOUT\"} \\\n"));
+
+    let dir = std::env::temp_dir().join(format!("recorderd-venc-layout-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (sw, mark) = (dir.join("recorder"), dir.join("dtt-debug-lab"));
+    std::fs::write(&mark, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&mark, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let none = dir.join("not-a-lab-image");
+    let not_one = "is not trust, scan or verify; recorderd's own choice";
+    let not_lab = "venc_layout=verify is for lab images; recorderd's own choice";
+    let said = "how the NAL units are found in the encoded frames";
+    // The switch file, what recorderd gets in a lab image and in another, and what is said.
+    let cases = [
+        (None, "", "", ["", ""]),
+        (Some("venc_read=verify\n"), "", "", ["", ""]),
+        (Some("venc_layout=\n"), "", "", ["", ""]),
+        (Some("venc_layout=trust\n"), "trust", "trust", [said, said]),
+        (
+            Some("recorder=recorderd\nvenc_layout = scan \r\n"),
+            "scan",
+            "scan",
+            [said, said],
+        ),
+        (Some("venc_layout=verify\n"), "verify", "", [said, not_lab]),
+        (
+            Some("venc_layout=scan\nvenc_layout=verify\n"),
+            "verify",
+            "",
+            [said, not_lab],
+        ),
+        (Some("venc_layout=Verify\n"), "", "", [not_one, not_one]),
+        (Some("venc_layout=1\n"), "", "", [not_one, not_one]),
+        (Some("venc_layout=*\n"), "", "", [not_one, not_one]),
+        (
+            Some("venc_layout=scan;reboot\n"),
+            "",
+            "",
+            [not_one, not_one],
+        ),
+        (Some("venc_layout=$(reboot)\n"), "", "", [not_one, not_one]),
+    ];
+    for (text, lab, other, says) in cases {
+        let _ = std::fs::remove_file(&sw);
+        if let Some(t) = text {
+            std::fs::write(&sw, t).unwrap();
+        }
+        for ((mark, want), says) in [(&mark, lab), (&none, other)].into_iter().zip(says) {
+            let prog = format!(
+                "SWITCH='{}'; LAB_MARK='{}'\n{part}echo \"=$VENC_LAYOUT\"\n",
+                sw.display(),
+                mark.display()
+            );
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(&prog)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let lines: Vec<&str> = stdout.lines().collect();
+            assert_eq!(lines.last(), Some(&&*format!("={want}")), "{text:?}");
+            assert_eq!(lines.len(), 1 + usize::from(!says.is_empty()), "{lines:?}");
+            assert!(lines[0].contains(says), "{text:?}: {lines:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    // The switch file decides, no launcher or service.
+    let lab = std::fs::read_to_string(format!("{os}/debug-sdlog/dtt-lab-recorderd")).unwrap();
+    let services = std::fs::read_to_string(format!("{os}/recorder-services")).unwrap();
+    assert!(!lab.contains("--venc-layout") && !services.contains("--venc-layout"));
 }
 
 /// dtt-recorderd gives group cardv-ctl (camweb) read-only access to the battery chip's NTC,

@@ -80,6 +80,9 @@ pub struct BackendConfig {
     /// How the stream sources copy out of the encoders' rings (`run --venc-read`,
     /// [`ringmap`]). The bench tools and the stills read the direct way.
     pub venc_read: crate::hal::RingRead,
+    /// How they find the NAL units in what they copied (`run --venc-layout`,
+    /// `hw-test --venc-layout`; [`crate::nalus`]).
+    pub venc_layout: crate::nalus::LayoutMode,
 }
 
 impl Default for BackendConfig {
@@ -95,6 +98,7 @@ impl Default for BackendConfig {
             display: false,
             display_rear: false,
             venc_read: crate::hal::RingRead::Direct,
+            venc_layout: crate::nalus::LayoutMode::Trust,
         }
     }
 }
@@ -309,12 +313,16 @@ impl Backend {
     /// One source per configured stream: front main, front low (if configured), rear main.
     /// The rear source exists even while the rear is faulted (D18); it delivers frames once
     /// the channel runs again. Each copies out of its ring as
-    /// [`BackendConfig::venc_read`] says.
+    /// [`BackendConfig::venc_read`] says and finds the NAL units as
+    /// [`BackendConfig::venc_layout`] does.
     pub fn venc_sources(&self) -> Vec<VencSource> {
         let c = self.config();
         let f = &c.front;
-        let source =
-            |chn, info| VencSource::new(self.api, chn, info).reading(self.api, c.venc_read);
+        let source = |chn, info| {
+            VencSource::new(self.api, chn, info)
+                .reading(self.api, c.venc_read)
+                .layout(c.venc_layout)
+        };
         let mut v = vec![source(
             pipeline::chn::FRONT_MAIN,
             venc::info(StreamId::FRONT_MAIN, f.width, f.height, f.main.fps),

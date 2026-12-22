@@ -34,6 +34,13 @@
 //! they are safe), and gives that mapping up with the descriptor: on every row of the table
 //! that says "closed", and when the source is dropped. The stills and the bench tools read
 //! the direct way.
+//!
+//! # The NAL units
+//!
+//! A feed's read ([`VideoSource::next_au`]) hands the copied bytes and what the encoder said
+//! of each pack to [`crate::nalus`], which finds the NAL units and writes their lengths over
+//! the start codes. [`VencSource::read`] does not: a JPEG, `hw-test`'s and `ab-test`'s
+//! `.h265` files are the encoder's own bytes ([`RawUnit`]).
 
 use std::io;
 use std::os::fd::RawFd;
@@ -42,7 +49,9 @@ use std::time::{Duration, Instant};
 use super::api::{Api, check};
 use super::ringmap::{MapCalls, RingMap};
 use super::types::{VencPack, VencStat, VencStream};
+use crate::h265::is_key_type;
 use crate::hal::{AccessUnit, RingRead, RingStat, StreamId, StreamInfo, VideoSource};
+use crate::nalus::{Layout, LayoutMode, NalNote, PACK_INFO, PackNote};
 
 /// Poll interval of `next_au`. It never gives up on a silent channel: a rear camera without
 /// signal is a D18 fault the engine reports and recovers from (it sees no frames for 2 s),
@@ -77,11 +86,6 @@ const EMPTY_WAKE_MS: u64 = 5;
 /// every time) is read at most 20 times a second, and the feed still notices a closed queue.
 const REPEATS_WAITED: u32 = 2;
 
-/// H.265 NAL types that start a decodable picture (BLA, IDR, CRA: 16–21) or carry a VPS.
-fn is_key_nal(t: u8) -> bool {
-    (16..=21).contains(&t) || t == 32
-}
-
 /// Whether an Annex-B access unit contains a key NAL unit. The first slice decides: every slice
 /// of a picture has the same type, and the parameter sets come before it, so the scan stops
 /// there instead of reading the whole frame (29 of 30 frames have no key NAL unit).
@@ -90,7 +94,7 @@ pub fn has_key(au: &[u8]) -> bool {
     while i + 3 < au.len() {
         if au[i] == 0 && au[i + 1] == 0 && au[i + 2] == 1 {
             let t = (au[i + 3] >> 1) & 0x3f;
-            if is_key_nal(t) {
+            if is_key_type(t) {
                 return true;
             }
             if t < 32 {
@@ -128,6 +132,38 @@ impl Calls {
     }
 }
 
+/// What an encoder handed out, byte for byte: an Annex-B access unit or a JPEG.
+#[derive(Debug, Clone)]
+pub struct RawUnit {
+    /// Presentation time.
+    pub pts_us: u64,
+    /// Whether it has a key NAL unit ([`has_key`]).
+    pub key: bool,
+    /// The bytes.
+    pub data: Vec<u8>,
+}
+
+/// What the encoder says of the NAL units in `p`, whose bytes lie at `from` in the access
+/// unit.
+fn note(p: &VencPack, from: usize) -> PackNote {
+    let mut n = PackNote {
+        from,
+        len: p.len as usize,
+        offset: p.offset,
+        nal_type: p.nal_type,
+        nal_count: p.nal_count,
+        info: [NalNote::default(); PACK_INFO],
+    };
+    for (to, i) in n.info.iter_mut().zip(&p.info) {
+        *to = NalNote {
+            nal_type: i.nal_type,
+            offset: i.offset,
+            len: i.len,
+        };
+    }
+    n
+}
+
 /// One H.265 VENC channel. The descriptor is opened lazily and reopened after a channel
 /// restart, so the source outlives a faulted rear camera (D18).
 pub struct VencSource {
@@ -136,6 +172,10 @@ pub struct VencSource {
     fd: Option<RawFd>,
     info: StreamInfo,
     packs: Vec<VencPack>,
+    /// What the encoder said of the packs of the access unit read last.
+    notes: Vec<PackNote>,
+    /// Finds the NAL units in it.
+    layout: Layout,
     /// The ring as the last read found it, and this source's error counts. Only kept here:
     /// the feed thread counts them ([`VideoSource::ring`]), so the reads of the still
     /// encoder and the bench captures through [`VencSource::read`] never reach the ledger.
@@ -198,12 +238,21 @@ impl VencSource {
         self
     }
 
+    /// The same source, finding the NAL units the way `mode` says ([`crate::nalus`]).
+    pub fn layout(mut self, mode: LayoutMode) -> Self {
+        self.layout = Layout::new(self.chn, mode);
+        self.ring.layout = self.layout.stat();
+        self
+    }
+
     fn with_calls(calls: Calls, chn: u32, info: StreamInfo) -> Self {
         Self {
             calls,
             chn,
             fd: None,
             packs: Vec::new(),
+            notes: Vec::new(),
+            layout: Layout::new(chn, LayoutMode::default()),
             ring: RingStat {
                 capacity_bytes: super::pipeline::h265_buf_size(info.width, info.height),
                 ..RingStat::default()
@@ -231,6 +280,7 @@ impl VencSource {
             if fd >= 0 {
                 self.fd = Some(fd);
                 self.held_since = Some(Instant::now());
+                self.layout.reopened();
                 if std::mem::replace(&mut self.opened, true) {
                     self.ring.reopens = self.ring.reopens.wrapping_add(1);
                 }
@@ -285,9 +335,12 @@ impl VencSource {
         Duration::from_millis(if fresh { ms.min(REOPEN_MS) } else { ms })
     }
 
-    /// One wait of up to `ms` for a frame: the access unit and what its release returned.
+    /// One wait of up to `ms` for a frame: its time and bytes as the encoder wrote them
+    /// ([`VencSource::notes`] says what of them came in which pack), and what its release
+    /// returned.
     /// `Ok(None)`: no frame this time (the module docs list the cases and their waits).
-    fn take(&mut self, ms: i32) -> io::Result<Option<(AccessUnit, io::Result<()>)>> {
+    #[allow(clippy::type_complexity)]
+    fn take(&mut self, ms: i32) -> io::Result<Option<((u64, Vec<u8>), io::Result<()>)>> {
         let Some(fd) = self.fd() else {
             std::thread::sleep(self.reopen_wait(ms));
             return Ok(None);
@@ -365,6 +418,7 @@ impl VencSource {
         let before = self.map.as_ref().map(RingMap::stats).unwrap_or_default();
         let t0 = Instant::now();
         let mut data = Vec::with_capacity(total);
+        self.notes.clear();
         let mut pts = 0u64;
         for (i, p) in packs.iter().enumerate() {
             if i == 0 {
@@ -372,6 +426,7 @@ impl VencSource {
             }
             if !p.data.is_null() && p.len > 0 {
                 let len = p.len as usize;
+                self.notes.push(note(p, data.len()));
                 match self.map.as_mut() {
                     // SAFETY: the library maps `len` bytes at `data` until ReleaseStream,
                     // and `phys` is where the pack lies; the release comes after this loop.
@@ -393,8 +448,6 @@ impl VencSource {
         } else {
             self.lost = None;
         }
-        let t2 = Instant::now();
-        let key = has_key(&data);
         let r = &mut self.ring;
         // The copy's own time: the calls that drop cache lines and the comparison are
         // counted apart. (A mapping, which is rare, stays in it.)
@@ -416,25 +469,38 @@ impl VencSource {
         }
         r.copied_bytes = r.copied_bytes.wrapping_add(data.len() as u64);
         r.copy_ns = r.copy_ns.wrapping_add(copy_ns);
-        r.scan_ns = r.scan_ns.wrapping_add(t2.elapsed().as_nanos() as u64);
-        let au = AccessUnit {
-            stream: self.info.stream,
-            pts_us: pts,
-            key,
-            data,
-        };
-        Ok(Some((au, released)))
+        Ok(Some(((pts, data), released)))
+    }
+
+    /// Runs `f` on the layout and counts its time and what it found.
+    fn scanned<R>(&mut self, f: impl FnOnce(&mut Layout, &[PackNote]) -> R) -> R {
+        let t = Instant::now();
+        let out = f(&mut self.layout, &self.notes);
+        self.ring.scan_ns = self
+            .ring
+            .scan_ns
+            .wrapping_add(t.elapsed().as_nanos() as u64);
+        self.ring.layout = self.layout.stat();
+        out
     }
 
     /// Waits up to `ms` for a frame; `Ok(None)` if none came. For the readers that are not a
     /// feed (the still encoder, `hw-test`, `ab-test`): a failed `MI_VENC_GetStream` or
     /// `MI_VENC_ReleaseStream` is an error, so a still ends its wait at once and a bench
-    /// capture stops.
-    pub fn read(&mut self, ms: i32) -> io::Result<Option<AccessUnit>> {
-        match self.take(ms)? {
-            Some((au, released)) => released.map(|()| Some(au)),
-            None => Ok(None),
-        }
+    /// capture stops. The bytes are the encoder's own. With [`LayoutMode::Verify`]
+    /// (`hw-test --venc-layout`) their NAL units are compared and counted.
+    pub fn read(&mut self, ms: i32) -> io::Result<Option<RawUnit>> {
+        let Some(((pts_us, data), released)) = self.take(ms)? else {
+            return Ok(None);
+        };
+        released?;
+        let key = self.scanned(|layout, notes| {
+            if layout.mode() == LayoutMode::Verify {
+                layout.compare(&data, notes);
+            }
+            has_key(&data)
+        });
+        Ok(Some(RawUnit { pts_us, key, data }))
     }
 }
 
@@ -464,14 +530,20 @@ impl VideoSource for VencSource {
     /// engine's restart of the channel, if the ring does not recover by itself).
     fn next_au(&mut self) -> io::Result<Option<AccessUnit>> {
         loop {
-            let Some((au, released)) = self.take(POLL_MS)? else {
+            let Some(((pts_us, data), released)) = self.take(POLL_MS)? else {
                 continue;
             };
-            let id = (au.pts_us, au.data.len());
+            let id = (pts_us, data.len());
             if self.last != Some(id) {
                 self.last = Some(id);
                 self.repeats = 0;
-                return Ok(Some(au));
+                let (data, key) = self.scanned(|layout, notes| layout.convert(data, notes));
+                return Ok(Some(AccessUnit {
+                    stream: self.info.stream,
+                    pts_us,
+                    key,
+                    data,
+                }));
             }
             self.ring.duplicates = self.ring.duplicates.wrapping_add(1);
             self.repeats = self.repeats.saturating_add(1);
@@ -755,7 +827,10 @@ mod tests {
             let pieces = chan(CHN, |c| c.pieces());
             let au = src.next_au().unwrap().expect("the frame");
             assert_eq!(au.pts_us, *pts);
-            assert!(au.data == *bytes, "frame {n} is not what the encoder wrote");
+            assert!(
+                au.data.bytes() == *bytes,
+                "frame {n} is not what the encoder wrote"
+            );
             let calls = ram.calls();
             let before = until_release(&calls);
             assert_eq!(calls.len(), before.len() + 1, "nothing after the release");
@@ -825,7 +900,7 @@ mod tests {
         let mut src = ring_source(CHN, ram, RingRead::Cached);
         let next = |src: &mut VencSource, n: usize| {
             let au = src.next_au().unwrap().expect("the frame");
-            assert!(au.data == frames[n].1, "frame {n}");
+            assert!(au.data.bytes() == frames[n].1, "frame {n}");
         };
         next(&mut src, 0);
         assert_eq!(ram.live().len(), 1);
@@ -894,7 +969,10 @@ mod tests {
             c.ram = Some(ram);
         });
         let mut src = source(CHN);
-        assert_eq!(src.next_au().unwrap().expect("the frame").data, frames[0].1);
+        assert_eq!(
+            src.next_au().unwrap().expect("the frame").data.bytes(),
+            frames[0].1
+        );
         let ring = src.ring().unwrap();
         assert_eq!(
             (ring.read, ring.cached, ring.cached_bytes),
@@ -902,11 +980,17 @@ mod tests {
         );
         drop(src);
         let mut src = source(CHN).with_read(RingRead::Direct, Some(model::CALLS));
-        assert_eq!(src.next_au().unwrap().expect("the frame").data, frames[1].1);
+        assert_eq!(
+            src.next_au().unwrap().expect("the frame").data.bytes(),
+            frames[1].1
+        );
         assert_eq!(src.ring().unwrap().read, RingRead::Direct);
         drop(src);
         let mut src = source(CHN).with_read(RingRead::Cached, None);
-        assert_eq!(src.next_au().unwrap().expect("the frame").data, frames[2].1);
+        assert_eq!(
+            src.next_au().unwrap().expect("the frame").data.bytes(),
+            frames[2].1
+        );
         let ring = src.ring().unwrap();
         assert_eq!(
             (ring.read, ring.cached, ring.fallbacks),
@@ -936,7 +1020,7 @@ mod tests {
         let mut src = ring_source(CHN, ram, RingRead::Cached);
         for (n, (_, bytes)) in frames.iter().enumerate() {
             let au = src.next_au().unwrap().expect("the frame");
-            assert!(au.data == *bytes, "frame {n}");
+            assert!(au.data.bytes() == *bytes, "frame {n}");
             let ring = src.ring().unwrap();
             let failed = (n as u32 + 1).min(GIVE_UP);
             assert_eq!(ring.fallbacks, failed, "frame {n}");
@@ -975,7 +1059,10 @@ mod tests {
             c.at = 4096 + 17;
         });
         let mut src = ring_source(CHN, ram, RingRead::Verify);
-        assert_eq!(src.next_au().unwrap().expect("the frame").data, frames[0].1);
+        assert_eq!(
+            src.next_au().unwrap().expect("the frame").data.bytes(),
+            frames[0].1
+        );
         let ring = src.ring().unwrap();
         assert_eq!(
             (ring.read, ring.cached, ring.mismatches),
@@ -983,8 +1070,14 @@ mod tests {
         );
         assert!(ring.cached_bytes > 0 && ring.verify_ns > 0);
         ram.invert();
-        assert_eq!(src.next_au().unwrap().expect("the frame").data, frames[1].1);
-        assert_eq!(src.next_au().unwrap().expect("the frame").data, frames[2].1);
+        assert_eq!(
+            src.next_au().unwrap().expect("the frame").data.bytes(),
+            frames[1].1
+        );
+        assert_eq!(
+            src.next_au().unwrap().expect("the frame").data.bytes(),
+            frames[2].1
+        );
         let ring = src.ring().unwrap();
         assert_eq!((ring.mismatches, ring.fallbacks), (2, 0));
         assert!(ring.cached, "a mismatch is reported, not acted on");
@@ -1040,7 +1133,7 @@ mod tests {
         });
         let mut src = source(CHN);
         let au = src.next_au().unwrap().expect("the copied access unit");
-        assert_eq!((au.pts_us, au.data.as_slice()), (1000, &[7u8; 64][..]));
+        assert_eq!((au.pts_us, au.data.bytes()), (1000, &[7u8; 64][..]));
         let ring = src.ring().unwrap();
         assert_eq!((ring.release_errors, ring.duplicates), (1, 0));
         assert_eq!(chan(CHN, |c| c.close_fd), 1, "reopened after the error");
@@ -1329,5 +1422,126 @@ mod tests {
         let ring = src.ring().unwrap();
         assert_eq!((ring.reopens, ring.get_errors, ring.duplicates), (1, 0, 0));
         assert!(src.lost.is_none());
+    }
+
+    /// An access unit as the encoder writes it: on a key frame VPS, SPS and PPS, then one
+    /// slice of `len` bytes, all behind start codes of four bytes.
+    fn annexb(n: u8, key: bool, len: usize) -> Vec<u8> {
+        let mut b = Vec::new();
+        if key {
+            for t in [32u8, 33, 34] {
+                b.extend([0, 0, 0, 1, t << 1, 1, 0xaa, n | 1]);
+            }
+        }
+        b.extend([0, 0, 0, 1, if key { 19 << 1 } else { 1 << 1 }, 1]);
+        b.extend((0..len).map(|i| (i as u8).wrapping_mul(29).wrapping_add(n) | 1));
+        b
+    }
+
+    /// The feed's read of real access units, cached and direct, round a ring where frames
+    /// come in two packs, one cut inside its parameter sets: the samples are what the old
+    /// conversion of the encoder's bytes gives, for both sample entries, and the first 64
+    /// access units after every open are checked with a scan. The cache lines are handled as
+    /// before: nothing is mapped or read behind the release, where the lengths are written.
+    #[test]
+    fn a_feed_s_samples_are_the_old_conversion_of_what_the_encoder_wrote() {
+        use crate::h265::split_annex_b;
+        use crate::mp4::write::{HevcEntry, hevc_sample};
+        for (chn, read) in [(920u32, RingRead::Cached), (921, RingRead::Direct)] {
+            const RING: usize = 32 * 4096;
+            let ram = Ram::new(64 * 4096);
+            let pipe = readable();
+            let frames: Vec<(u64, Vec<u8>)> = (0..80u8)
+                .map(|n| {
+                    let au = annexb(n, n % 10 == 0, 9_000 + 531 * usize::from(n));
+                    (1000 + 33_333 * u64::from(n), au)
+                })
+                .collect();
+            chan(chn, |c| {
+                c.fd = Some(pipe.0.as_raw_fd());
+                c.frames = frames.clone().into();
+                // The first frame wraps inside its SPS.
+                c.at = RING - 13;
+                c.ring_len = RING;
+            });
+            let mut src = ring_source(chn, ram, read);
+            let mut wrapped = 0;
+            for (n, (pts, bytes)) in frames.iter().enumerate() {
+                if n == 70 {
+                    // The descriptor is lost and opened again.
+                    chan(chn, |c| c.get_codes = [-1].into());
+                    assert!(src.next_au().is_err());
+                }
+                wrapped += usize::from(chan(chn, |c| c.pieces()).len() == 2);
+                let au = src.next_au().unwrap().expect("the frame");
+                assert_eq!((au.pts_us, au.key), (*pts, n % 10 == 0));
+                assert_eq!(au.data.len(), bytes.len(), "what the queues count");
+                let nals = split_annex_b(bytes);
+                for entry in [HevcEntry::Hvc1, HevcEntry::Hev1] {
+                    assert!(
+                        *au.data.sample(entry) == hevc_sample(&nals, entry)[..],
+                        "{n}"
+                    );
+                }
+                if read == RingRead::Cached {
+                    let calls = ram.calls();
+                    assert_eq!(calls.len(), until_release(&calls).len() + 1);
+                }
+            }
+            assert!(wrapped > 10, "{wrapped}");
+            assert_eq!(ram.kept(), 0);
+            let ring = src.ring().unwrap();
+            let l = ring.layout;
+            assert_eq!((l.fallbacks, l.mismatches, l.rebuilt), (0, 0, 0));
+            assert_eq!((l.checked, l.trusted), (64 + 10, 6));
+            assert_eq!(
+                ring.copied_bytes,
+                frames.iter().map(|f| f.1.len() as u64).sum::<u64>()
+            );
+            assert!(ring.scan_ns > 0);
+        }
+    }
+
+    /// The other readers get the encoder's own bytes: a JPEG or a `.h265` file has no length
+    /// written into it, also with `--venc-layout` (`hw-test`), which only counts.
+    #[test]
+    fn a_raw_read_keeps_the_encoder_s_bytes_and_verify_only_counts() {
+        const CHN: u32 = 922;
+        let ram = Ram::new(64 * 4096);
+        let pipe = readable();
+        let (key, p) = (annexb(1, true, 9000), annexb(2, false, 7000));
+        let jpeg = vec![0xff, 0xd8, 0, 0, 0, 1, 0x26, 1, 0xff, 0xd9];
+        let all = [key.clone(), p.clone(), jpeg.clone()];
+        let queue = || all.iter().cloned().map(|b| (1000, b)).collect();
+        chan(CHN, |c| {
+            c.fd = Some(pipe.0.as_raw_fd());
+            c.frames = queue();
+            c.at = 100;
+            c.ring_len = 12_000;
+        });
+        let mut src = ring_source(CHN, ram, RingRead::Direct);
+        for b in &all {
+            assert_eq!(src.read(100).unwrap().expect("the frame").data, *b);
+        }
+        assert_eq!(src.ring().unwrap().layout, Default::default());
+        drop(src);
+
+        chan(CHN, |c| c.frames = queue());
+        let mut src = ring_source(CHN, ram, RingRead::Direct).layout(LayoutMode::Verify);
+        for b in &all {
+            assert_eq!(src.read(100).unwrap().expect("the frame").data, *b);
+        }
+        let l = src.ring().unwrap().layout;
+        assert_eq!((l.units, l.wrong, l.unproven), (3, 0, 1), "the JPEG");
+        drop(src);
+
+        // In a feed: compared, and the samples come from the scan.
+        chan(CHN, |c| c.frames = [(1000, key), (2000, p)].into());
+        let mut src = ring_source(CHN, ram, RingRead::Direct).layout(LayoutMode::Verify);
+        assert!(src.next_au().unwrap().expect("the frame").key);
+        assert!(!src.next_au().unwrap().expect("the frame").key);
+        let l = src.ring().unwrap().layout;
+        assert_eq!((l.units, l.wrong, l.unproven, l.trusted), (2, 0, 0, 0));
+        assert_eq!(l.json()["mode"], "verify");
     }
 }

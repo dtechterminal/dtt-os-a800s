@@ -109,7 +109,7 @@ impl VideoSource for Load {
             stream: StreamId::FRONT_MAIN,
             pts_us: self.n * 33_333,
             key: self.n.is_multiple_of(GOP),
-            data: vec![0u8; 48 << 10],
+            data: vec![0u8; 48 << 10].into(),
         };
         self.n += 1;
         Ok(Some(au))

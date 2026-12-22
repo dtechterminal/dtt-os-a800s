@@ -2,6 +2,7 @@
 
 use crate::h265::{ParamSets, SpsInfo};
 use crate::hal::{AudioCodec, AudioConfig};
+use crate::nalus::SampleBytes;
 
 use super::{FLAGS_NON_SYNC, FLAGS_SYNC, VIDEO_TIMESCALE};
 
@@ -328,7 +329,7 @@ pub struct TrackParts {
     pub run: Run,
     /// The sample bytes, in order, in any number of buffers (one per video sample or audio
     /// frame as the clip writer collects them).
-    pub data: Vec<Vec<u8>>,
+    pub data: Vec<SampleBytes>,
 }
 
 /// The bytes of one fragment in file order, not joined into one buffer: the head (`moof` and
@@ -341,15 +342,22 @@ pub struct TrackParts {
 /// fragment's size per stream and second, each above glibc's mmap threshold.
 pub struct Parts {
     head: Vec<u8>,
-    samples: Vec<Vec<u8>>,
+    samples: Vec<SampleBytes>,
     len: usize,
 }
 
 impl Parts {
     /// `head`, then `samples` in order.
-    pub fn new(head: Vec<u8>, samples: Vec<Vec<u8>>) -> Self {
-        let len = head.len() + samples.iter().map(Vec::len).sum::<usize>();
+    pub fn new(head: Vec<u8>, samples: Vec<SampleBytes>) -> Self {
+        let len = head.len() + samples.iter().map(|s| s.len()).sum::<usize>();
         Self { head, samples, len }
+    }
+
+    /// Bytes of memory the buffers take: [`Parts::len`], and the parameter sets that lie
+    /// unused in front of a key frame's sample. What the queues' budgets count. (A buffer
+    /// live view shares is counted here only.)
+    pub fn held(&self) -> usize {
+        self.head.len() + self.samples.iter().map(SampleBytes::held).sum::<usize>()
     }
 
     /// Bytes in all buffers together: the fragment's length in the file.
@@ -367,7 +375,7 @@ impl Parts {
     /// sign of a card that takes no more.
     pub fn iter(&self) -> impl Iterator<Item = &[u8]> + Clone {
         std::iter::once(self.head.as_slice())
-            .chain(self.samples.iter().map(Vec::as_slice))
+            .chain(self.samples.iter().map(|s| &**s))
             .filter(|b| !b.is_empty())
     }
 
@@ -495,8 +503,7 @@ fn head<'a>(seq: u32, tracks: impl Iterator<Item = RunHead<'a>> + Clone, extra: 
 }
 
 /// `moof` + `mdat` for the given tracks (one `traf` each, data in the same order), in one
-/// buffer. Live view builds a viewer's fragments with it, one access unit each; clips are
-/// written from [`fragment_parts`].
+/// buffer. Clips and live view use [`fragment_parts`].
 pub fn fragment(seq: u32, tracks: &[TrackRun]) -> Vec<u8> {
     let data_len: usize = tracks.iter().map(|t| t.data.len()).sum();
     let runs = tracks.iter().map(|t| RunHead {
@@ -519,7 +526,7 @@ pub fn fragment_parts(seq: u32, tracks: Vec<TrackParts>) -> Parts {
         track_id: t.track_id,
         base_decode_time: t.base_decode_time,
         run: &t.run,
-        data_len: t.data.iter().map(Vec::len).sum(),
+        data_len: t.data.iter().map(|d| d.len()).sum(),
     });
     let head = head(seq, runs, 0);
     let mut samples = Vec::with_capacity(tracks.iter().map(|t| t.data.len()).sum());

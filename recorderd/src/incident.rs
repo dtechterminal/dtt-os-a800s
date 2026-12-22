@@ -493,7 +493,7 @@ impl Link {
             && let Some(b) = bytes
         {
             let st = &self.shared.stats;
-            let n = b.data.len() as u64;
+            let n = b.data.held() as u64;
             // Only this thread adds; the hasher only takes away: a 0 read here stays 0.
             let held = st.held.load(Relaxed);
             if held != 0 && held + n > self.shared.budget {

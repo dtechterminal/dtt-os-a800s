@@ -12,6 +12,7 @@
 //!               [--lab-front-mode 2160p30|1440p30|1080p60]
 //!               [--lab-card-stall on|MS@S[,MS@S…]] [--writeback paced|kernel]
 //!               [--writer-mb 16..64] [--venc-read cached|direct|verify]
+//!               [--venc-layout trust|scan|verify]
 //!                                                               (feature `sigmastar`)
 //! recorderd sim --sd DIR --data DIR [--media DIR] [--seconds N] [--speed X] [--socket PATH]
 //!               [--powerd PATH] [--audio aac|pcm|none] [--capacity-mb N]
@@ -23,7 +24,7 @@
 //! recorderd mi-probe [--lib DIR] [--sys-init]      (feature `sigmastar`, read-only)
 //! recorderd hw-test [--seconds N] [--out DIR] [--lib DIR] [--no-iq] [--no-osd] [--no-jpeg]
 //!                   [--no-mic] [--rear-display N] [--osd-load worst|idle] [--osd-format F]
-//!                   [--rgn-bench]                                   (feature `sigmastar`)
+//!                   [--rgn-bench] [--venc-layout]                   (feature `sigmastar`)
 //! recorderd ab-test [--variants "stock,sharper,night label:id=v,id=v"] [--settle S]
 //!                   [--seconds N] [--out DIR] [--lib DIR]           (feature `sigmastar`)
 //! recorderd ab-crops [--in DIR] [--frame N] [--width W] [--height H]   (on the Mac)
@@ -64,6 +65,7 @@ fn usage() -> ExitCode {
          hw-test     (sigmastar builds) bench capture of every stream, cardv stopped:\n\
                      [--seconds N] [--out DIR] [--no-iq] [--rear-display N]\n\
                      [--osd-load worst|idle] [--osd-format argb4444|i8|i4|i4hi] [--rgn-bench]\n\
+                     [--venc-layout]\n\
          ab-test     (sigmastar builds) picture A/B clips, cardv stopped:\n\
                      [--variants LIST] [--settle S] [--seconds N] [--out DIR]\n\
          ab-crops    side-by-side 100% crops of an ab-test run: [--in DIR] [--frame N]"
@@ -126,6 +128,26 @@ impl Args {
             Some(r) => Ok(Some(r)),
             None => Err(bad(format!(
                 "--venc-read: `{v}` is not cached, direct or verify"
+            ))),
+        }
+    }
+
+    /// `--venc-layout trust|scan|verify`: how the feeds find the NAL units in what they
+    /// copied (README "NAL units without a scan"). `None` without the option (`run` then
+    /// trusts the packs); any other value is an error, as with `--venc-read`.
+    #[cfg(any(test, feature = "sigmastar"))]
+    fn venc_layout(&self) -> std::io::Result<Option<recorderd::nalus::LayoutMode>> {
+        let bad = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, what);
+        let Some(v) = self.value("--venc-layout") else {
+            if self.0.iter().any(|a| a == "--venc-layout") {
+                return Err(bad("--venc-layout needs trust, scan or verify".into()));
+            }
+            return Ok(None);
+        };
+        match recorderd::nalus::LayoutMode::parse(&v) {
+            Some(m) => Ok(Some(m)),
+            None => Err(bad(format!(
+                "--venc-layout: `{v}` is not trust, scan or verify"
             ))),
         }
     }
@@ -290,6 +312,9 @@ fn main() -> ExitCode {
             }
             cfg.front.stills = !flag("--no-jpeg");
             cfg.rear.stills = !flag("--no-jpeg");
+            if flag("--venc-layout") {
+                cfg.venc_layout = recorderd::nalus::LayoutMode::Verify;
+            }
             let secs = a
                 .value("--seconds")
                 .and_then(|s| s.parse().ok())
@@ -813,6 +838,26 @@ mod camera {
                 " (no --venc-read)"
             }
         );
+        // How they find the NAL units in it (README "NAL units without a scan").
+        let asked_layout = a.venc_layout()?;
+        let venc_layout = asked_layout.unwrap_or_default();
+        eprintln!(
+            "recorderd: NAL layout {}: {}{}",
+            venc_layout.name(),
+            match venc_layout {
+                recorderd::nalus::LayoutMode::Trust =>
+                    "from the packs, checked by a scan of the first access units and of some \
+                     after them",
+                recorderd::nalus::LayoutMode::Scan => "every byte is searched for start codes",
+                recorderd::nalus::LayoutMode::Verify =>
+                    "every byte is searched, and compared with what the packs say",
+            },
+            if asked_layout.is_some() {
+                ""
+            } else {
+                " (no --venc-layout)"
+            }
+        );
         // The preflight line (the card's mount and scheduler, the CPU clock, the write-back
         // limits, a statvfs at the start), read on its own thread while the cameras come up.
         let mut preflight = recorderd::preflight::Preflight::start(&sd, writeback);
@@ -827,6 +872,7 @@ mod camera {
         let mut bcfg = BackendConfig {
             front: recorderd::hal::sigmastar::FrontConfig::for_mode(&settings.front_mode),
             venc_read,
+            venc_layout,
             ..BackendConfig::default()
         };
         bcfg.front.mirror = settings.front_mirror;
@@ -1291,6 +1337,35 @@ mod tests {
             &["run", "--venc-read"],
         ] {
             let e = args(bad).venc_read().unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{bad:?}");
+        }
+    }
+
+    /// `--venc-layout` takes `trust`, `scan` or `verify`; without it `run` trusts the packs.
+    /// Anything else is an error and starts nothing.
+    #[test]
+    fn the_layout_option_takes_three_values_and_refuses_the_rest() {
+        use recorderd::nalus::LayoutMode;
+        let none = args(&["run", "--sd", "/mnt/mmc"]);
+        assert_eq!(none.venc_layout().unwrap(), None);
+        assert_eq!(LayoutMode::default(), LayoutMode::Trust);
+        for (value, mode) in [
+            ("trust", LayoutMode::Trust),
+            ("scan", LayoutMode::Scan),
+            ("verify", LayoutMode::Verify),
+        ] {
+            let a = args(&["run", "--venc-layout", value, "--sd", "/mnt/mmc"]);
+            assert_eq!(a.venc_layout().unwrap(), Some(mode));
+            assert_eq!(mode.name(), value);
+        }
+        for bad in [
+            &["run", "--venc-layout", "on"][..],
+            &["run", "--venc-layout", "Verify"],
+            &["run", "--venc-layout", ""],
+            &["run", "--venc-layout", "--sd", "/mnt/mmc"],
+            &["run", "--venc-layout"],
+        ] {
+            let e = args(bad).venc_layout().unwrap_err();
             assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{bad:?}");
         }
     }

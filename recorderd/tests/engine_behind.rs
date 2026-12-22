@@ -42,7 +42,7 @@ impl VideoSource for Delivered {
             stream: StreamId::REAR_MAIN,
             pts_us: self.n * 33_333,
             key: false,
-            data: vec![0; 64],
+            data: vec![0; 64].into(),
         }))
     }
 }

@@ -2,6 +2,8 @@
 //!
 //! - [`hal`]: the hardware traits, the simulation backend and (feature `sigmastar`) the
 //!   SigmaStar MI backend.
+//! - [`nalus`]: an access unit's NAL units, found without a scan and shared by the clip and
+//!   live view.
 //! - [`mp4`], [`clip`], [`recovery`]: append-only fragmented MP4 clips and the boot-time
 //!   repair that makes them power-safe.
 //! - [`storage`]: folders, the clip index, loop deletion, write latency.
@@ -39,6 +41,7 @@ pub mod labrestart;
 pub mod ledger;
 pub mod live;
 pub mod mp4;
+pub mod nalus;
 pub mod perfcard;
 pub mod pipeline;
 pub mod policy;
