@@ -13,7 +13,8 @@
 //! - Calls block; run them off the UI thread. [`ApiClient`] is `Send + Sync`.
 //! - Long-lived streams (the events socket, live view) can be ended from another thread at
 //!   once with a [`SocketCloser`]; downloads and uploads stop when the progress callback
-//!   returns `false`.
+//!   returns `false`: at the next bytes, a ranged download into a file
+//!   ([`ApiClient::download_range_to_file`]) also when none come.
 
 mod live;
 mod net;
@@ -25,6 +26,7 @@ use std::io::{self, Read as _, Seek as _, SeekFrom, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs as _};
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
@@ -65,7 +67,7 @@ pub const SPEEDCAMS_MAX_BYTES: usize = 2_000_000;
 use crate::auth::{AuthError, ClientSigner, ResponseMeta, encode_component, header};
 use crate::encoding::{b64u, hex, is_lower_hex, unb64u};
 use crate::events::{self, Event, Message, ResumeCursor};
-use crate::media::{self, Camera, GpsPoint};
+use crate::media::{self, Camera, ClipIndex, GpsPoint};
 use crate::pairing::{PairingClient, PairingError, PairingPassword, PairingResult};
 use crate::pairing_qr::PairingQr;
 use crate::time::unix_now;
@@ -79,6 +81,10 @@ const UPDATE_BUSY_POLL: Duration = Duration::from_secs(2);
 pub const UPDATE_CHUNK_BYTES: usize = 4 << 20;
 /// Least time between two progress reports of a transfer.
 pub const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+/// Read size of a download: what ureq holds of a connection at most.
+const DOWNLOAD_BUFFER: usize = 128 * 1024;
+/// Buffers of a ranged download between the thread that receives and the one that writes.
+const RANGE_BUFFERS: usize = 4;
 
 /// The clip watermark setting's id (API.md §10.1): `ON` puts the DTT OS logo on every clip,
 /// `OFF` leaves clips blank. Its `apply` is `restart`: it takes effect the next time the camera
@@ -504,7 +510,7 @@ fn copy_with_progress(
             cancelled: true,
         });
     }
-    let mut buf = vec![0u8; 64 * 1024];
+    let mut buf = vec![0u8; DOWNLOAD_BUFFER];
     let mut last = Instant::now();
     loop {
         let n = match d.body.read(&mut buf) {
@@ -534,12 +540,155 @@ fn copy_with_progress(
     })
 }
 
+/// What the receiving thread of [`ApiClient::download_range_to_file`] sends.
+enum Part {
+    /// The response head (its body stays with the thread).
+    Head(DownloadInfo),
+    /// A buffer and how many bytes in it.
+    Data(Vec<u8>, usize),
+    /// The end of the body, or why it ended early.
+    End(Result<(), ClientError>),
+}
+
+/// Reads `d` into the buffers that come back through `free` until its end. The other side being
+/// gone ends it too.
+fn receive_parts(
+    mut d: Download,
+    parts: &mpsc::SyncSender<Part>,
+    free: &mpsc::Receiver<Vec<u8>>,
+) -> Result<(), ClientError> {
+    if parts.send(Part::Head(d.info(0))).is_err() {
+        return Ok(());
+    }
+    while let Ok(mut buf) = free.recv() {
+        let n = loop {
+            match d.body.read(&mut buf) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                r => break r?,
+            }
+        };
+        if n == 0 || parts.send(Part::Data(buf, n)).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// `bytes a-b/total` → (a, total).
 fn parse_content_range(v: &str) -> Option<(u64, Option<u64>)> {
     let rest = v.trim().strip_prefix("bytes ")?;
     let (range, total) = rest.split_once('/')?;
     let (a, _) = range.split_once('-')?;
     Some((a.trim().parse().ok()?, total.trim().parse().ok()))
+}
+
+/// The part of a file asked for.
+struct RangeWanted<'a> {
+    start: u64,
+    end: Option<u64>,
+    if_range: Option<&'a str>,
+}
+
+impl RangeWanted<'_> {
+    /// Checks the response head; how many bytes have to follow, if it says.
+    fn check(&self, head: &DownloadInfo) -> Result<Option<u64>, ClientError> {
+        let changed = match head.status {
+            206 => self.if_range.is_some() && head.etag.as_deref() != self.if_range,
+            // The whole file, which is what was asked for only without any limit.
+            _ => {
+                self.start > 0
+                    || self.end.is_some()
+                    || self.if_range.is_some() && head.etag.as_deref() != self.if_range
+            }
+        };
+        if changed {
+            return Err(ClientError::Api {
+                status: 412,
+                code: "file_changed".into(),
+                message: "the file on the camera is no longer the same".into(),
+                retry_after_s: None,
+            });
+        }
+        if head.start != self.start {
+            return Err(ClientError::Protocol("another range than asked for".into()));
+        }
+        Ok(head.total_size.map(|total| {
+            let end = self.end.map_or(total, |e| total.min(e.saturating_add(1)));
+            end.saturating_sub(self.start)
+        }))
+    }
+}
+
+/// The calling thread's side of [`ApiClient::download_range_to_file`]: writes what arrives and
+/// reports. Returning drops both channels, which ends the receiving thread.
+fn write_parts(
+    parts: mpsc::Receiver<Part>,
+    free: mpsc::Sender<Vec<u8>>,
+    dest: &Path,
+    wanted: &RangeWanted<'_>,
+    progress: &mut dyn FnMut(&TransferProgress) -> bool,
+) -> Result<DownloadInfo, ClientError> {
+    // What is known before the head is there.
+    let mut info = DownloadInfo {
+        status: 0,
+        bytes_written: 0,
+        start: wanted.start,
+        total_size: None,
+        etag: None,
+    };
+    let mut expected = None;
+    let mut file: Option<File> = None;
+    let mut last = Instant::now();
+    loop {
+        let mut report = false;
+        match parts.recv_timeout(PROGRESS_INTERVAL.saturating_sub(last.elapsed())) {
+            Ok(Part::Head(head)) => {
+                expected = wanted.check(&head)?;
+                let mut f = OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(false)
+                    .open(dest)?;
+                f.seek(SeekFrom::Start(head.start))?;
+                file = Some(f);
+                info = head;
+                report = true;
+            }
+            Ok(Part::Data(buf, n)) => {
+                if let Some(f) = &mut file {
+                    f.write_all(&buf[..n])?;
+                }
+                info.bytes_written += n as u64;
+                let _ = free.send(buf);
+            }
+            Ok(Part::End(r)) => {
+                r?;
+                if expected.is_some_and(|n| n != info.bytes_written) {
+                    return Err(ClientError::Transport("the download ended early".into()));
+                }
+                progress(&reached(&info));
+                return Ok(info);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(ClientError::Transport("the download stopped".into()));
+            }
+        }
+        if report || last.elapsed() >= PROGRESS_INTERVAL {
+            last = Instant::now();
+            if !progress(&reached(&info)) {
+                return Ok(info);
+            }
+        }
+    }
+}
+
+fn reached(info: &DownloadInfo) -> TransferProgress {
+    TransferProgress {
+        bytes_done: info.start + info.bytes_written,
+        total_bytes: info.total_size,
+        etag: info.etag.clone(),
+    }
 }
 
 impl ApiClient {
@@ -956,6 +1105,17 @@ impl ApiClient {
         range: Option<(u64, Option<u64>)>,
         if_range: Option<&str>,
     ) -> Result<Download, ClientError> {
+        self.open_download_on(&self.agent, path, range, if_range)
+    }
+
+    /// [`Self::open_download`] through `agent`.
+    fn open_download_on(
+        &self,
+        agent: &ureq::Agent,
+        path: &str,
+        range: Option<(u64, Option<u64>)>,
+        if_range: Option<&str>,
+    ) -> Result<Download, ClientError> {
         let mut r = Req::new("GET", segments_path("media", path));
         if let Some((start, end)) = range {
             let end = end.map(|e| e.to_string()).unwrap_or_default();
@@ -964,7 +1124,7 @@ impl ApiClient {
                 r.headers.push(("If-Range", tag.to_owned()));
             }
         }
-        let resp = self.signed_call(&r)?;
+        let resp = self.signed_call_on(agent, &r)?;
         let status = resp.status().as_u16();
         let etag = header_str(&resp, "ETag").map(str::to_owned);
         let (start, total_size) = match status {
@@ -1333,6 +1493,67 @@ impl ApiClient {
         let out = copy_with_progress(&mut d, &mut file, progress);
         file.sync_all()?;
         out
+    }
+
+    /// Downloads the bytes `start..=end` of `path` (to the end of the file without `end`) into
+    /// `dest`, each at its own offset. `dest` is created if it is missing, never shortened and
+    /// not synced, so parts can be fetched in any order, also at the same time into one file.
+    ///
+    /// `if_range` is the `ETag` the other parts have ([`ClipIndex::etag`]). When the file is no
+    /// longer that one, or the camera sends all of it instead of the part, the error is `Api`
+    /// 412 `file_changed`; nothing is written then, nor on any other error of the camera's.
+    ///
+    /// `progress` is called about every [`PROGRESS_INTERVAL`] from the start, also while nothing
+    /// arrives, once after the response head and once at the end. `bytes_done` is the offset
+    /// reached (`start` at first); `total_bytes` and `etag` are `None` until the head is there.
+    /// Returning `false` ends the download at once, also when the link has stalled (only a
+    /// connection still being made is waited for): the connection is closed, which frees its
+    /// place on the camera (§8.4), and the result has the bytes written so far. Each call has a connection of its own.
+    pub fn download_range_to_file(
+        &self,
+        path: &str,
+        dest: &Path,
+        start: u64,
+        end: Option<u64>,
+        if_range: Option<&str>,
+        progress: &mut dyn FnMut(&TransferProgress) -> bool,
+    ) -> Result<DownloadInfo, ClientError> {
+        if end.is_some_and(|e| e < start) {
+            return Err(ClientError::InvalidInput("range".into()));
+        }
+        let closer = SocketCloser::new();
+        let agent = self.stream_agent(&closer);
+        let (parts_tx, parts) = mpsc::sync_channel(RANGE_BUFFERS);
+        let (free_tx, free) = mpsc::channel();
+        for _ in 0..RANGE_BUFFERS {
+            let _ = free_tx.send(vec![0u8; DOWNLOAD_BUFFER]);
+        }
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("dtt-download".into())
+                .spawn_scoped(scope, move || {
+                    let r = self
+                        .open_download_on(&agent, path, Some((start, end)), if_range)
+                        .and_then(|d| receive_parts(d, &parts_tx, &free));
+                    let _ = parts_tx.send(Part::End(r));
+                })?;
+            let wanted = RangeWanted {
+                start,
+                end,
+                if_range,
+            };
+            let r = write_parts(parts, free_tx, dest, &wanted, progress);
+            // Wakes the thread if it still waits for the camera; the scope ends with it.
+            closer.close();
+            r
+        })
+    }
+
+    /// `GET /api/v1/index/{path}` (§8.8, feature `clip_index`): where the fragments of a
+    /// recording are. Errors: 422 `not_fragmented` (a clip of the stock recorder, or none
+    /// finished yet), 503 `sd_busy`, 404 `not_found`.
+    pub fn clip_index(&self, path: &str) -> Result<ClipIndex, ClientError> {
+        read_json(self.signed_call(&Req::new("GET", segments_path("index", path)))?)
     }
 
     /// After a 416 on resume: `HEAD` the file; complete when the size equals `have` and the

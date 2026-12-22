@@ -354,6 +354,16 @@ fn media_ranges_etags_slots_and_sd_latency() {
             .and_then(|a| a.downloads),
         Some(2)
     );
+    // A player that seeks closes one and opens the next at once: it is let in every time,
+    // whether or not the camera has seen the first one end.
+    let mut b2 = b2;
+    for i in 0..20u64 {
+        drop(b2);
+        let from = format!("bytes={}-", i << 20);
+        let (st, _, b) = signed_open(&ts, &s, &mp, &[("Range", &from)]);
+        assert_eq!(st, 206, "seek {i}");
+        b2 = b;
+    }
     // Closing one frees its slot.
     drop(b2);
     let t0 = Instant::now();

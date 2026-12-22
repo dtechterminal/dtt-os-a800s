@@ -47,7 +47,14 @@ pub fn answer_timeout(op: &str) -> Duration {
 }
 
 /// The features recorderd adds to Phase 1's (`hello.features`).
-pub const FEATURES: &[&str] = &["still", "thumbs", "moments", "not_event", "incident"];
+pub const FEATURES: &[&str] = &[
+    "still",
+    "thumbs",
+    "clip_index",
+    "moments",
+    "not_event",
+    "incident",
+];
 
 /// A connection-per-call client for recorderd's framed socket.
 #[derive(Debug, Clone)]

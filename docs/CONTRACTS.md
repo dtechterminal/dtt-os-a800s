@@ -50,6 +50,7 @@ Names every component and the app agree on. Change them here first. The API that
 | Browser session cookie | `dtt_session` (43-character base64url token; `HttpOnly; SameSite=Strict; Path=/`; 30 days) | camweb, web UI |
 | Events WebSocket | `GET /api/v1/events`, subprotocol `dtt-events.v1`, resume with `?stream=<16 hex>&since=<seq>`. Close codes 4000 shutdown, 4001 replaced, 4002 revoked, 4003 too slow | camweb, core, web UI |
 | Live stream | `GET /api/v1/live/{front\|rear}`: streaming HTTP, frames `[kind u8][len u32 BE][payload]`. Kinds: 1 meta JSON, 2 init segment, 3 fragment, 4 error JSON, 5 key-frame fragment | camweb, core, web UI |
+| Clip index | `GET /api/v1/index/{path}` (feature `clip_index`): JSON, fragments as `[offset, size, start_ticks, duration_ticks, key]` of the video track, `etag` as the download's (API.md §8.8) | camweb, core, app |
 | Camera names in paths | `front`, `rear` (folders `Front`, `Back`; clip letters `F`, `B`) | all |
 
 ## Storage
