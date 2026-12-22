@@ -1373,6 +1373,7 @@ impl Engine {
             hasher: Some(link.clone()),
             writeback: cfg.writeback,
             stage: crate::stage::global(),
+            direct_behind: None,
         };
         let (io, io_events) = if cfg.writer_thread {
             Io::thread(env)?

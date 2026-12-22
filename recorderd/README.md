@@ -1226,6 +1226,11 @@ is in lab images only. The default is `cached`.
 - **Falling back.** If the module refuses anything about a file, or its sizes are not what they should be,
   the rest of that file goes through the page cache, and the file is byte for byte the same.
   An error of the card itself is one, as before.
+- **A writer that is behind.** A direct write is one request that has to end before the next is
+  asked for. While another program keeps the card's queue full, each waits behind all of it: with
+  the acceptance run's `dd` beside it the queue reached 57 MiB and 1,754 low-resolution frames
+  were dropped (22 Dec 2026; none through the page cache). So with more than 12 MiB queued the
+  rest of that file goes through the page cache; the next clip begins directly again.
 - **What it costs.** Up to 48 MiB of memory from the start, in place of the same frames on the
   heap, and at most 4 KiB more per fragment.
 

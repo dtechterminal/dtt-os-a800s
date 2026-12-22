@@ -1140,6 +1140,8 @@ pub struct Worker {
     pacer: Pacer,
     /// Joins the fragments of files that are written directly.
     gather: Option<Gather>,
+    /// Media bytes queued above which a file leaves the direct way.
+    direct_behind: u64,
     /// Whether the card's file system takes direct writes: asked at the first file.
     direct_ok: Option<bool>,
     /// Tests: the wait for a range of this clip fails, as a card that did not take it, and so
@@ -1412,7 +1414,11 @@ impl Worker {
         Ok(waited)
     }
 
-    /// One fragment of a file that is written directly. False: not such a file.
+    /// One fragment of a file that is written directly. False: not such a file, or no longer:
+    /// with more than `direct_behind` queued the rest of the file goes through the page cache.
+    /// A direct write is one request the card has to finish before the next is asked for. While
+    /// somebody else keeps the card's queue full, each waits behind all of that, and the writer
+    /// falls further behind; from the page cache many requests wait side by side.
     fn write_direct(&mut self, id: u64, bytes: &Parts, offset: u64) -> io::Result<bool> {
         let (Some(g), Some(f)) = (&mut self.gather, self.files.get_mut(&id)) else {
             return Ok(false);
@@ -1421,6 +1427,13 @@ impl Worker {
             return Ok(false);
         }
         let stage = g.stage().clone();
+        let queued = self.stats.queued.load(Ordering::Relaxed);
+        if queued > self.direct_behind {
+            let why = format!("{} KiB wait for the card", queued >> 10);
+            f.leave_direct(&stage, &why, offset)?;
+            f.file.seek(SeekFrom::Start(offset))?;
+            return Ok(false);
+        }
         let mut pos = offset;
         g.join(bytes.iter(), |chunk| {
             let t = Instant::now();
@@ -1831,7 +1844,14 @@ pub struct WorkerEnv {
     pub writeback: Writeback,
     /// Where main files are joined for direct writes; `None`: through the page cache.
     pub stage: Option<Arc<Stage>>,
+    /// Media bytes queued above which a file is not written directly any more; `None`:
+    /// [`DIRECT_BEHIND`].
+    pub direct_behind: Option<u64>,
 }
+
+/// About three seconds of the front camera: more than a sync or a busy moment of the card
+/// makes, and well under what makes the queue drop low-resolution frames.
+pub const DIRECT_BEHIND: u64 = 12 << 20;
 
 impl WorkerEnv {
     fn worker(self, events: mpsc::Sender<Event>, stats: Arc<IoStats>) -> Worker {
@@ -1848,6 +1868,7 @@ impl WorkerEnv {
             writeback: self.writeback,
             pacer: Pacer::default(),
             gather: self.stage.and_then(Gather::new),
+            direct_behind: self.direct_behind.unwrap_or(DIRECT_BEHIND),
             direct_ok: None,
             #[cfg(test)]
             wait_fails: None,

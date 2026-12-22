@@ -755,13 +755,30 @@ fn record_staged(
     script: &Arc<stage::fake::Script>,
     abs: &Path,
 ) -> (recorderd::clip::Closed, Arc<Stage>, Vec<u8>) {
+    record_queued(case, writeback, script, abs, None)
+}
+
+/// The same, or with `behind` on the card writer's thread: with more bytes than that queued a
+/// file is not written directly any more.
+fn record_queued(
+    case: &Case,
+    writeback: Writeback,
+    script: &Arc<stage::fake::Script>,
+    abs: &Path,
+    behind: Option<u64>,
+) -> (recorderd::clip::Closed, Arc<Stage>, Vec<u8>) {
     let (ps, _) = params();
     let stage = stage::fake::stage(20, script.clone());
-    let (io, _events) = Io::direct(WorkerEnv {
+    let env = WorkerEnv {
         writeback,
         stage: Some(stage.clone()),
+        direct_behind: behind,
         ..WorkerEnv::default()
-    });
+    };
+    let (io, _events) = match behind {
+        Some(_) => Io::thread(env).unwrap(),
+        None => Io::direct(env),
+    };
     let mut fill = Fill::default();
     let mut layout = Layout::new(0, LayoutMode::Scan);
     let mut unit = |b: &[u8]| {
@@ -776,6 +793,7 @@ fn record_staged(
     };
     let inputs = case.inputs(&ps);
     let closed = record_as(case, &inputs, &io, abs, None, None, &mut unit);
+    io.barrier();
     drop(io);
     drop(fill);
     let file = std::fs::read(abs).unwrap();
@@ -857,6 +875,28 @@ fn a_file_that_leaves_the_direct_way_is_the_same_file() {
             let refused = script.raises.load(on);
             let raised = script.raised.lock().unwrap().len() as u64;
             assert!(refused == 0 || raised == refused, "{name}: {raised} raised");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A card writer that is behind: the rest of the file goes through the page cache, and the file
+/// is the same. One that keeps up writes all of it directly.
+#[test]
+fn a_file_leaves_the_direct_way_while_the_writer_is_behind() {
+    let dir = tempdir("writev-stage-behind");
+    let case = &CASES[4];
+    let want = record_staged(case, MODES[0], &Arc::default(), &dir.join("want.mp4")).2;
+    for writeback in MODES {
+        // The fragment being written counts as queued: with 0 the writer is always behind.
+        for (behind, left) in [(0, 1), (u64::MAX, 0)] {
+            let abs = dir.join(format!("{behind} {}.mp4", writeback.name()));
+            let (_, stage, got) =
+                record_queued(case, writeback, &Arc::default(), &abs, Some(behind));
+            assert!(got == want, "{behind}, {}", writeback.name());
+            let s = stage.json();
+            assert_eq!(s["left"], left, "{behind}");
+            assert_eq!(s["writes"] == 0, left == 1, "{behind}: {s}");
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
