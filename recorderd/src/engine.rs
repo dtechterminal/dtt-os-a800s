@@ -5098,6 +5098,8 @@ impl Engine {
             }
             Command::SettingsPatch { values, by } => match self.settings.patch(&values) {
                 Ok(changed) => {
+                    // Before the save: a setting that could not be saved counts all the same.
+                    crate::runner::set_sound_recorded(self.settings.audio);
                     if let Err(e) = self
                         .settings
                         .save(&self.cfg.data_dir.join("recorderd.json"))
@@ -5107,7 +5109,6 @@ impl Engine {
                     self.shared
                         .speaker_volume
                         .store(self.settings.speaker_volume, Ordering::Relaxed);
-                    crate::runner::set_sound_recorded(self.settings.audio);
                     self.detector.threshold_g = if self.parking {
                         self.settings.parking_threshold()
                     } else {
@@ -5663,6 +5664,8 @@ impl Engine {
             "reset_settings" => {
                 let old = self.settings.values();
                 self.settings = Settings::default();
+                // Before the save: a setting that could not be saved counts all the same.
+                crate::runner::set_sound_recorded(self.settings.audio);
                 if let Err(e) = self
                     .settings
                     .save(&self.cfg.data_dir.join("recorderd.json"))
@@ -5672,7 +5675,6 @@ impl Engine {
                 self.shared
                     .speaker_volume
                     .store(self.settings.speaker_volume, Ordering::Relaxed);
-                crate::runner::set_sound_recorded(self.settings.audio);
                 self.detector.threshold_g = if self.parking {
                     self.settings.parking_threshold()
                 } else {
