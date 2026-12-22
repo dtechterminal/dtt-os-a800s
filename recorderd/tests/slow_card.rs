@@ -8,7 +8,9 @@
 //! budget is small, so the engine must drop. Every file written must still decode without a
 //! single error (ffprobe) and hold a complete reference chain (test-side GOP check); drops are
 //! whole GOPs, low-resolution streams first, counted and reported; the engine never waits on
-//! the card; the marked and impacted sets are protected with valid Incident manifests.
+//! the card; the marked and impacted sets are protected with valid Incident manifests. The
+//! card is slow in the recording's time and not in the test host's ([`HeldCard`]), so what is
+//! dropped does not depend on how fast the host is.
 //!
 //! The card writer's queue carries card work only (S08): a JPEG encoder that takes 1.5 s
 //! for a clip's thumbnail, or a still request that holds the encoder, delays no fragment.
@@ -21,13 +23,13 @@
 mod common;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{gop_chain, mp4s, probe, tempdir};
 use dtt_core::media::Camera;
 use recorderd::engine::{Command, Engine};
-use recorderd::hal::{JpegEncoder, JpegSize};
+use recorderd::hal::{CardStep, JpegEncoder, JpegSize};
 use recorderd::runner::{Hook, SimOptions, queue, run_merged};
 use serde_json::Value;
 
@@ -445,6 +447,89 @@ fn a_whole_camera_stop_writes_no_thumbnail() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// How long the slow card holds one fragment's write, in the recording's time: several
+/// seconds of video queue behind it, more than the budget of the test takes.
+const HOLD_US: u64 = 4_800_000;
+
+/// How long a held write waits for a recording clock that stands still. An engine input that
+/// waits for the card never lets the clock go on, however long this is.
+const CLOCK_STOPPED: Duration = Duration::from_secs(20);
+
+#[derive(Default)]
+struct Held {
+    /// The recording's time.
+    now_us: u64,
+    /// The card writer is held in a write until then.
+    until_us: Option<u64>,
+    /// The clock stood still under a held write: an engine input waited for the card.
+    engine_waited: bool,
+}
+
+/// A card that is slow in the recording's time. While `slow_ms` is set, each fragment's write
+/// ends [`HOLD_US`] of the recording after it began (and takes `slow_ms` of real time on the
+/// card writer, for the instruments). While it is not, the card keeps up, whatever the test
+/// host's own `fdatasync` takes: before every frame the recording waits, outside the engine,
+/// until the card writer has written what is queued or is held.
+///
+/// The test used to run at twelve times real time against 400 ms of real time per write.
+/// Then the host's own disk was too slow a card all the time (on a Mac a mean of 40 ms per
+/// write and 25 ms per `fdatasync`, where three streams left 28 ms for a fragment), and in
+/// some runs the low-resolution stream found no room at any key frame of the second clip
+/// set: all of its frames there were dropped, rightly, and that set had no
+/// low-resolution file.
+#[derive(Default)]
+struct HeldCard {
+    state: Mutex<Held>,
+    moved: Condvar,
+}
+
+impl HeldCard {
+    /// On the card writer: a fragment was written, and the slow card is not done with it.
+    fn hold(&self) {
+        let mut s = self.state.lock().unwrap();
+        let until = s.now_us + HOLD_US;
+        s.until_us = Some(until);
+        while s.now_us < until && !s.engine_waited {
+            let before = s.now_us;
+            let (next, wait) = self.moved.wait_timeout(s, CLOCK_STOPPED).unwrap();
+            s = next;
+            s.engine_waited |= wait.timed_out() && s.now_us == before;
+        }
+        s.until_us = None;
+    }
+
+    /// Between two engine inputs: the recording's time is `at_us` now.
+    fn advance(&self, e: &Engine, at_us: u64) {
+        self.settle(e);
+        self.state.lock().unwrap().now_us = at_us;
+        self.moved.notify_all();
+        self.settle(e);
+    }
+
+    /// Waits until no media is queued, or the card writer is held in a write.
+    fn settle(&self, e: &Engine) {
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            {
+                let s = self.state.lock().unwrap();
+                if s.until_us.is_some_and(|t| t > s.now_us) {
+                    return;
+                }
+            }
+            let w = e.pipeline_status()["writer"].take();
+            if w["bytes"] == 0 {
+                return;
+            }
+            assert!(Instant::now() < end, "the card writer is stuck: {w}");
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
+
+    fn engine_waited(&self) -> bool {
+        self.state.lock().unwrap().engine_waited
+    }
+}
+
 #[test]
 fn marks_and_protects_on_a_slow_card_drop_whole_gops_and_never_stall_the_engine() {
     let dir = tempdir("slow-card");
@@ -457,6 +542,13 @@ fn marks_and_protects_on_a_slow_card_drop_whole_gops_and_never_stall_the_engine(
     let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
     let mut engine = env.engine;
     let latency = env.storage.latency_ms.clone();
+    let card: Arc<HeldCard> = Arc::default();
+    let (c, slow_ms) = (card.clone(), latency.clone());
+    *env.storage.on_step.lock().unwrap() = Some(Box::new(move |step: &CardStep<'_>| {
+        if matches!(step, CardStep::Written { .. }) && slow_ms.load(Ordering::Relaxed) > 0 {
+            c.hold();
+        }
+    }));
     let slow = |at: u64, ms: u64| -> Hook {
         let l = latency.clone();
         (
@@ -478,16 +570,37 @@ fn marks_and_protects_on_a_slow_card_drop_whole_gops_and_never_stall_the_engine(
             }),
         )
     };
-    let hooks: Vec<Hook> = vec![
+    // A status poll, as the shell and the phone make them: also while a write is held.
+    let poll = |at: u64, into: &Arc<Mutex<Value>>| -> Hook {
+        let into = into.clone();
+        (
+            at,
+            Box::new(move |e: &mut Engine| {
+                let mut st = e.command(Command::Status { detail: false });
+                *into.lock().unwrap() = st["status"]["pipeline"].take();
+            }),
+        )
+    };
+    let (before, during): (Arc<Mutex<Value>>, Arc<Mutex<Value>>) = Default::default();
+    // The recording's time goes on frame by frame.
+    let mut hooks: Vec<Hook> = (0..75 * 30)
+        .map(|i| -> Hook {
+            let (at, c) = (i * 1_000_000 / 30, card.clone());
+            (at, Box::new(move |e: &mut Engine| c.advance(e, at)))
+        })
+        .collect();
+    hooks.extend([
+        poll(15_000_000, &before),
         slow(15_000_000, 400),
         mark(20_000_000),
         mark(24_000_000),
         slow(30_000_000, 0),
         slow(42_000_000, 400),
+        poll(52_000_000, &during),
         slow(54_000_000, 0),
         // Covers the next set from its start (protected from byte 0).
         mark(58_000_000),
-    ];
+    ]);
     let (_tx, rx) = queue();
     run_merged(
         &mut engine,
@@ -496,7 +609,6 @@ fn marks_and_protects_on_a_slow_card_drop_whole_gops_and_never_stall_the_engine(
         &rx,
         SimOptions {
             hooks,
-            speed: Some(12.0),
             ..Default::default()
         },
     )
@@ -521,17 +633,21 @@ fn marks_and_protects_on_a_slow_card_drop_whole_gops_and_never_stall_the_engine(
     assert!(p["dropped_aus"].as_u64().unwrap() >= low + main);
     assert_eq!(p["writer"]["thread"], true);
     assert!(p["writer"]["max_bytes"].as_u64().unwrap() > 0);
-    // The report line names streams and GOPs.
-    let report = p["last_report"].as_str().unwrap_or_default();
+    // Only the slow card made it drop.
+    let before = before.lock().unwrap();
+    assert_eq!(before["dropped_aus"], 0, "{before}");
+    // The report line of the second slow window names streams and GOPs.
+    let during = during.lock().unwrap();
+    let report = during["last_report"].as_str().unwrap_or_default();
     assert!(
         report.contains("front-low AUs (") && report.contains("at the card writer"),
         "{report}"
     );
-    // The engine never waited on the card: each slow write took 400 ms on the writer, so one
-    // input that waited for one would take that long. (Alone this runs well under 100 ms; the
-    // margin is for a loaded test host.)
-    let worst = p["engine"]["slowest"]["ms"].as_f64().unwrap();
-    assert!(worst < 250.0, "engine stalled {worst} ms: {p}");
+    // The engine never waited on the card: a held write goes on only between two inputs, so
+    // an input that waited for one would have stood there until the write gave up.
+    // (Not judged by the longest input: with stderr in a file on the disk that is being
+    // synced, the engine's own log lines took up to 470 ms on the test host.)
+    assert!(!card.engine_waited(), "the engine waited for the card: {p}");
     assert!(
         p["writer"]["slowest"]["ms"].as_f64().unwrap() >= 100.0,
         "{p}"
@@ -651,13 +767,32 @@ fn marks_and_protects_on_a_slow_card_drop_whole_gops_and_never_stall_the_engine(
 
     // Every file: a complete reference chain and an error-free decode.
     let files = mp4s(&sd);
-    assert!(files.len() >= 6, "{files:?}");
+    let mut names: Vec<_> = files
+        .iter()
+        .map(|f| f.strip_prefix(&sd).unwrap().to_string_lossy())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "Event/.s_Front/EV20261218-090000-000001F.mp4",
+            "Event/.s_Front/EV20261218-090100-000002F.mp4",
+            "Event/Back/EV20261218-090000-000001B.mp4",
+            "Event/Back/EV20261218-090100-000002B.mp4",
+            "Event/Front/EV20261218-090000-000001F.mp4",
+            "Event/Front/EV20261218-090100-000002F.mp4",
+        ]
+    );
     let mut gaps = 0;
     let mut in_files = std::collections::BTreeMap::<&str, u64>::new();
     for f in &files {
         let c = gop_chain(f, 30, 30).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
         assert!(c.samples > 0, "{}", f.display());
         gaps += c.gaps;
+        // The second set began after the card had caught up: all of its 15 s are there.
+        if f.to_string_lossy().contains("-000002") {
+            assert_eq!((c.samples, c.gaps), (15 * 30, 0), "{}", f.display());
+        }
         let pr = probe(f);
         assert_eq!(pr.video_frames, c.samples, "{}", f.display());
         let path = f.to_string_lossy();
@@ -684,11 +819,6 @@ fn marks_and_protects_on_a_slow_card_drop_whole_gops_and_never_stall_the_engine(
     for m in moments["items"].as_array().unwrap() {
         assert_eq!(m["state"], "saved", "{moments}");
     }
-    let event: Vec<_> = files
-        .iter()
-        .filter(|f| f.to_string_lossy().contains("/Event/"))
-        .collect();
-    assert!(event.len() >= 6, "{event:?}");
     let manifests: Vec<_> = walk(&sd)
         .into_iter()
         .filter(|p| p.to_string_lossy().ends_with(".manifest.json"))
