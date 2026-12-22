@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,7 +22,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -43,7 +46,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalConfiguration
@@ -61,7 +63,12 @@ import dtt.a800s.camera.ClipCategory
 import dtt.a800s.camera.logic.TrackGeo
 import dtt.a800s.camera.logic.Trips
 import dtt.a800s.ui.common.Badge
+import dtt.a800s.ui.common.BlobIcon
+import dtt.a800s.ui.common.BlobShapes
+import dtt.a800s.ui.common.BlobTone
+import dtt.a800s.ui.common.BoardGroup
 import dtt.a800s.ui.common.BoardIcons
+import dtt.a800s.ui.common.BoardRow
 import dtt.a800s.ui.common.BoardText
 import dtt.a800s.transfer.Destination
 import dtt.a800s.ui.common.DeviceFiles
@@ -70,6 +77,7 @@ import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.common.GroupButton
 import dtt.a800s.ui.common.JpegImage
 import dtt.a800s.ui.common.PictureIconButton
+import dtt.a800s.ui.common.groupShape
 import dtt.a800s.ui.map.MapContent
 import dtt.a800s.ui.map.MapMarker
 import dtt.a800s.ui.map.TrackMap
@@ -84,7 +92,7 @@ import kotlin.math.roundToInt
 
 /**
  * Viewer board: the clip's pictures with the rear inset and peak g, its timeline with the impact
- * marked, the title with its lock badge, speed / g / time figures, the route map, Save front + rear
+ * marked, the title with its lock badge, speed and g, the route map (else the files), Save front + rear
  * (split: front only, rear only), Share and Unlock (Not an event, UI-8) or Lock.
  *
  * Play (over the front picture, or a tap on the rear inset) fetches that camera's file to the
@@ -104,10 +112,14 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
     val statusTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
     val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
     val impact = c?.let { impactOffset(it, ui.place) }
+    val screen = LocalConfiguration.current
+    // The whole picture at the screen's width; where that leaves too little below (landscape), lower.
+    val pictureHeight = minOf(screen.screenWidthDp * 9f / 16f, screen.screenHeightDp * 0.42f).dp
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            Pictures(ui, c, statusTop + 234.dp, statusTop, onBack, onPack = vm::incidentPack, onPlay = { side -> vm.play(side) }, onFullQuality = { side, ms -> vm.play(side, fullQuality = true, fromMs = ms) }, onPlayerError = { vm.stopPlayback(it) })
-            c?.durationS?.let { Timeline(it, impact) }
+            Pictures(ui, c, pictureHeight, statusTop, onBack, onPack = vm::incidentPack, onPlay = { side -> vm.play(side) }, onFullQuality = { side, ms -> vm.play(side, fullQuality = true, fromMs = ms) }, onPlayerError = { vm.stopPlayback(it) })
+            // The player has its own seek bar in this place; it does not show the impact.
+            if (ui.playback?.file == null || impact != null) c?.durationS?.let { Timeline(it, impact) }
             Column(
                 Modifier.fillMaxWidth().weight(1f).padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = maxOf(28.dp, navBottom + 12.dp)),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -122,6 +134,7 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
                 }
                 val place = ui.place
                 if (c != null && place != null) ClipMap(c, place, onTrip, Modifier.fillMaxWidth().weight(1f).heightIn(min = 120.dp))
+                else if (c != null) ClipFacts(c, ui.noPlace, Modifier.weight(1f))
                 else Spacer(Modifier.weight(1f))
                 ui.busy?.let { b ->
                     Column {
@@ -157,8 +170,9 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
 }
 
 /**
- * The picture block: front thumbnail full width, rear inset bottom right, peak g bottom left, Play
- * in the middle; while a camera plays, its video instead, with Switch camera beside More.
+ * The picture block, under the status bar: front thumbnail full width, rear inset bottom right, peak
+ * g bottom left, Play in the middle; while a camera plays, its video in the same place with the
+ * controls under it, and Switch camera beside More. [height]: the picture's own.
  */
 @Composable
 private fun Pictures(
@@ -172,26 +186,24 @@ private fun Pictures(
     onFullQuality: (CameraSide, fromMs: Long) -> Unit,
     onPlayerError: (String) -> Unit,
 ) {
-    val fixed = LocalFixedColors.current
     val pb = ui.playback
     val file = pb?.file
-    Box(Modifier.fillMaxWidth().height(height).background(Color.Black)) {
-        if (file != null) {
-            val which = if (pb.side == CameraSide.FRONT) "Front camera" else "Rear camera"
-            ClipVideo(
-                file, pb.startMs, "$which video" + if (pb.lowRes) ", preview quality" else "", onPlayerError,
-                Modifier.fillMaxSize().padding(top = statusTop + 60.dp),
-            ) { ms ->
-                // The camera burns its stamp into the full files only; the preview copy is clean.
-                if (pb.lowRes && c != null) {
-                    Stamp(c.localTime.plusNanos(ms * 1_000_000), ui.speedAt(ms), Modifier.align(Alignment.BottomStart).padding(start = 8.dp, bottom = 56.dp))
-                    PreviewPill(onClick = { onFullQuality(pb.side, ms) }, Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 56.dp))
+    Box(Modifier.fillMaxWidth()) {
+        Column {
+            Box(Modifier.fillMaxWidth().height(statusTop).background(Color.Black))
+            if (file != null) {
+                val which = if (pb.side == CameraSide.FRONT) "Front camera" else "Rear camera"
+                ClipVideo(file, pb.startMs, height, "$which video" + if (pb.lowRes) ", preview quality" else "", onPlayerError) { ms ->
+                    // The camera burns its stamp into the full files only; the preview copy is clean.
+                    if (pb.lowRes && c != null) {
+                        Stamp(c.localTime.plusNanos(ms * 1_000_000), ui.speedAt(ms), Modifier.align(Alignment.BottomStart).padding(8.dp))
+                        PreviewPill(onClick = { onFullQuality(pb.side, ms) }, Modifier.align(Alignment.BottomEnd).padding(end = 8.dp))
+                    }
                 }
+            } else {
+                Box(Modifier.fillMaxWidth().height(height).background(Color.Black)) { FirstFrames(ui, c, onPlay) }
             }
-        } else {
-            JpegImage(ui.front, contentDescription = "Front camera, first frame", modifier = Modifier.fillMaxSize())
         }
-        Box(Modifier.fillMaxWidth().height(statusTop + 102.dp).background(Brush.verticalGradient(listOf(fixed.pictureShade, Color.Transparent))))
         PictureIconButton(BoardIcons.Back, "Back to Library", onBack, Modifier.padding(start = 8.dp, top = statusTop + 6.dp))
         if (c != null) {
             Row(Modifier.align(Alignment.TopEnd).padding(end = 8.dp, top = statusTop + 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -202,40 +214,46 @@ private fun Pictures(
                 MoreMenu(c, ui, onPack, Modifier)
             }
         }
-        if (file == null) {
-            if (ui.rear != null) {
-                val rearPlays = CameraSide.REAR in ui.playable
-                JpegImage(
-                    ui.rear, contentDescription = if (rearPlays) "Rear camera, first frame. Play the rear camera" else "Rear camera, first frame",
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).fillMaxWidth(0.3f).aspectRatio(16f / 9f)
-                        .border(2.dp, Color.White, RoundedCornerShape(12.dp)).padding(2.dp).clip(RoundedCornerShape(10.dp))
-                        .then(if (rearPlays) Modifier.clickable(role = Role.Button, onClickLabel = "Play the rear camera") { onPlay(CameraSide.REAR) } else Modifier),
-                )
-            }
-            when {
-                pb != null && pb.fetching -> {
-                    val pct = pb.fraction?.let { " ${(it * 100).roundToInt()} %" } ?: ""
-                    val what = if (pb.side == CameraSide.FRONT) (if (pb.lowRes) "front preview" else "full-quality front") else "rear"
-                    FetchingNote("Getting the $what from the camera…$pct", Modifier.padding(top = statusTop))
-                }
-                CameraSide.FRONT in ui.playable -> PictureIconButton(
-                    BoardIcons.Play, "Play the front camera", { onPlay(CameraSide.FRONT) }, Modifier.align(Alignment.Center), iconSize = 28.dp,
-                )
-                CameraSide.REAR in ui.playable -> PictureIconButton(
-                    BoardIcons.Play, "Play the rear camera", { onPlay(CameraSide.REAR) }, Modifier.align(Alignment.Center), iconSize = 28.dp,
-                )
-            }
+    }
+}
+
+/** Both cameras' first frames, with Play or how far the fetch is. */
+@Composable
+private fun BoxScope.FirstFrames(ui: ViewerUi, c: Clip?, onPlay: (CameraSide) -> Unit) {
+    val fixed = LocalFixedColors.current
+    val pb = ui.playback
+    JpegImage(ui.front, contentDescription = "Front camera, first frame", modifier = Modifier.fillMaxSize())
+    if (ui.rear != null) {
+        val rearPlays = CameraSide.REAR in ui.playable
+        JpegImage(
+            ui.rear, contentDescription = if (rearPlays) "Rear camera, first frame. Play the rear camera" else "Rear camera, first frame",
+            modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).fillMaxWidth(0.3f).aspectRatio(16f / 9f)
+                .border(2.dp, Color.White, RoundedCornerShape(12.dp)).padding(2.dp).clip(RoundedCornerShape(10.dp))
+                .then(if (rearPlays) Modifier.clickable(role = Role.Button, onClickLabel = "Play the rear camera") { onPlay(CameraSide.REAR) } else Modifier),
+        )
+    }
+    when {
+        pb != null && pb.fetching -> {
+            val pct = pb.fraction?.let { " ${(it * 100).roundToInt()} %" } ?: ""
+            val what = if (pb.side == CameraSide.FRONT) (if (pb.lowRes) "front preview" else "full-quality front") else "rear"
+            FetchingNote("Getting the $what from the camera…$pct")
         }
-        c?.gPeak?.takeIf { file == null }?.let { g ->
-            Row(
-                Modifier.align(Alignment.BottomStart).padding(12.dp).clip(RoundedCornerShape(8.dp)).background(fixed.scrim)
-                    .padding(start = 6.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Icon(BoardIcons.Bolt, contentDescription = null, tint = fixed.eventIcon, modifier = Modifier.size(14.dp))
-                Txt(Format.g(g), style = Dt.style(12f, 700), color = fixed.onScrim)
-            }
+        CameraSide.FRONT in ui.playable -> PictureIconButton(
+            BoardIcons.Play, "Play the front camera", { onPlay(CameraSide.FRONT) }, Modifier.align(Alignment.Center), iconSize = 28.dp,
+        )
+        CameraSide.REAR in ui.playable -> PictureIconButton(
+            BoardIcons.Play, "Play the rear camera", { onPlay(CameraSide.REAR) }, Modifier.align(Alignment.Center), iconSize = 28.dp,
+        )
+    }
+    c?.gPeak?.let { g ->
+        Row(
+            Modifier.align(Alignment.BottomStart).padding(12.dp).clip(RoundedCornerShape(8.dp)).background(fixed.scrim)
+                .padding(start = 6.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Icon(BoardIcons.Bolt, contentDescription = null, tint = fixed.eventIcon, modifier = Modifier.size(14.dp))
+            Txt(Format.g(g), style = Dt.style(12f, 700), color = fixed.onScrim)
         }
     }
 }
@@ -345,6 +363,7 @@ private fun impactOffset(c: Clip, p: TrackGeo.ClipPlace?): Long? {
 @Composable
 private fun Heading(c: Clip, ui: ViewerUi) {
     val s = MaterialTheme.colorScheme
+    val locale = LocalConfiguration.current.locales[0]
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Txt(Format.dayTime(c.localTime, LocalDate.now()), style = Dt.style(28f, 500, width = 112, lineHeight = 1.2f), maxLines = 1)
@@ -355,6 +374,9 @@ private fun Heading(c: Clip, ui: ViewerUi) {
             }
         }
         val parts = buildList {
+            // The title says "Today": the date belongs beside it.
+            val day = c.localTime.toLocalDate()
+            if (day >= LocalDate.now().minusDays(1)) add(day.format(DateTimeFormatter.ofPattern("EEE d MMM", locale)))
             val trip = ui.place?.trip
             when {
                 ui.place?.parked == true -> add("Parked")
@@ -377,19 +399,16 @@ private fun lockBadge(c: Clip): String? = when {
     else -> null
 }
 
-/** Speed (at the impact, else mid-clip), peak g and the time, with hairlines between; only what is known. */
+/** Speed (at the impact, else mid-clip) and peak g, with a hairline between; only what is known. */
 @Composable
 private fun Figures(c: Clip, p: TrackGeo.ClipPlace?, atImpact: Boolean) {
-    val h24 = android.text.format.DateFormat.is24HourFormat(LocalContext.current)
     val locale = LocalConfiguration.current.locales[0]
     data class Fig(val value: String, val unit: String?, val label: String)
     val figs = buildList {
         p?.point?.speed?.takeIf { !p.parked }?.let { add(Fig("${it.roundToInt()}", "km/h", if (atImpact) "speed at impact" else "speed")) }
         c.gPeak?.let { add(Fig(String.format(locale, "%.1f", it), "g", "peak force")) }
-        val day = c.localTime.format(DateTimeFormatter.ofPattern("d MMM", locale))
-        if (h24) add(Fig(c.localTime.format(DateTimeFormatter.ofPattern("HH:mm")), null, day))
-        else add(Fig(c.localTime.format(DateTimeFormatter.ofPattern("h:mm")), null, c.localTime.format(DateTimeFormatter.ofPattern("a", locale)) + " · " + day))
     }
+    if (figs.isEmpty()) return
     val line = MaterialTheme.colorScheme.outlineVariant
     // CSS flex: the 14 dp padding beside each hairline sits outside the equal shares.
     Row(Modifier.fillMaxWidth()) {
@@ -408,6 +427,27 @@ private fun Figures(c: Clip, p: TrackGeo.ClipPlace?, atImpact: Boolean) {
                 Txt(f.label, style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
         }
+    }
+}
+
+/** In the map's place when there is none: the clip's files, and why there is no map once that is known. */
+@Composable
+private fun ClipFacts(c: Clip, noPlace: Boolean, modifier: Modifier) {
+    val files = c.files.sortedBy { it.camera != CameraSide.FRONT }
+    val count = files.size + if (noPlace) 1 else 0
+    BoardGroup(modifier.verticalScroll(rememberScrollState())) {
+        files.forEachIndexed { i, f ->
+            BoardRow(
+                if (f.camera == CameraSide.FRONT) "Front video" else "Rear video", groupShape(i, count),
+                subtitle = Format.bytes(f.sizeBytes) + if (f.growing) " · still recording" else "",
+                leading = { BlobIcon(BoardIcons.Videocam, BlobShapes.Cookie, BlobTone.Primary) },
+            )
+        }
+        if (noPlace) BoardRow(
+            "No position", groupShape(count - 1, count),
+            subtitle = "The GPS logs have none for this time, so there is no map.",
+            leading = { BlobIcon(BoardIcons.Navigate, BlobShapes.Clover, BlobTone.Secondary) },
+        )
     }
 }
 

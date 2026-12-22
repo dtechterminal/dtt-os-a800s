@@ -587,7 +587,8 @@ The Library shows clips and pictures at once when opened; the camera's list come
 - **Stamp and full quality in the Viewer.** The camera burns its stamp into the full files only; the
   preview copy that Play fetches is clean, as it also feeds the live view. The app draws time and
   date over the preview, and the speed when the GPS log has a fix within 2 s. "Play full quality"
-  fetches the camera's own file and goes on from the same second; nothing is drawn over that one.
+  fetches the camera's own file and goes on from the same second; nothing is drawn over that one, and
+  the player's controls sit under the picture, not on it, or they would hide the stamp.
 - **Ahead of time.** While the Library is open, the missing pictures of the newest 300 clips are
   fetched, one at a time and only while no tile waits. While the app is on screen, the first 60
   clips and 21 pictures are fetched once per connection. A start without a screen (Android Auto,

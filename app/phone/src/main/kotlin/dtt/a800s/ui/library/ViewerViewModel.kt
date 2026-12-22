@@ -53,6 +53,8 @@ data class ViewerUi(
     val gone: Boolean = false,
     /** Where the clip was recorded, from the GPS logs (null: no fix near the clip's time). */
     val place: TrackGeo.ClipPlace? = null,
+    /** The GPS logs were read and say nothing of the clip's place. */
+    val noPlace: Boolean = false,
     /** When [clip] began, Unix seconds. */
     val startS: Long? = null,
     /** Not connected (A35): the clip loads once the camera is back. */
@@ -235,15 +237,14 @@ class ViewerViewModel(
         val from = startOf(c).epochSecond
         val to = from + (c.durationS ?: 60.0).toLong()
         val parked = c.category == ClipCategory.PARKING || c.reason == "parking"
-        val place = try {
-            t.placeOf(from, to, parked)
+        try {
+            val place = t.placeOf(from, to, parked)
+            _ui.update { it.copy(place = place, noPlace = place == null) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             AppLog.w("DttLibrary", "clip place: ${e.message}")
-            null
         }
-        _ui.update { it.copy(place = place) }
     }
 
     /** When the clip began: its name is the camera's local time (docs/CONTRACTS.md "Camera clock"). */

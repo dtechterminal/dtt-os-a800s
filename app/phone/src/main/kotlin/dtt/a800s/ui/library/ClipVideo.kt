@@ -7,11 +7,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -30,6 +36,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -44,7 +51,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import dtt.a800s.diag.AppLog
 import dtt.a800s.ui.common.BoardIcons
-import dtt.a800s.ui.common.PictureIconButton
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.LocalFixedColors
 import dtt.a800s.ui.theme.Txt
@@ -54,14 +60,15 @@ import java.util.Locale
 
 /**
  * Plays a clip file from the phone (the Viewer's copy, [PlayCache]) with Media3's ExoPlayer on a
- * SurfaceView: play/pause, a seek bar and the time. Starts at [startMs] (a Performance result's
+ * SurfaceView of [height], and under it, so that nothing covers what the camera burned into the
+ * picture: play/pause, a seek bar and the time. Starts at [startMs] (a Performance result's
  * run). Pauses when the screen goes to the background and releases the player when it leaves.
- * [over] is drawn on the video, above the controls, with the position played, ms into the clip.
+ * [over] is drawn on the video, with the position played, ms into the clip.
  * Audio follows the media rules: it asks for audio focus, so music pauses while a clip plays.
  */
 @OptIn(UnstableApi::class)
 @Composable
-fun ClipVideo(file: File, startMs: Long, label: String, onError: (String) -> Unit, modifier: Modifier = Modifier, over: @Composable BoxScope.(positionMs: Long) -> Unit = {}) {
+fun ClipVideo(file: File, startMs: Long, height: Dp, label: String, onError: (String) -> Unit, modifier: Modifier = Modifier, over: @Composable BoxScope.(positionMs: Long) -> Unit = {}) {
     val context = LocalContext.current
     val player = remember(file) {
         ExoPlayer.Builder(context).build().apply {
@@ -104,27 +111,28 @@ fun ClipVideo(file: File, startMs: Long, label: String, onError: (String) -> Uni
     }
     LaunchedEffect(player) {
         while (true) {
-            if (dragging == null) position = player.currentPosition
             if (player.duration != C.TIME_UNSET) duration = player.duration
+            // At the end the player's position can lie a little past the length.
+            if (dragging == null) position = player.currentPosition.let { if (duration > 0) it.coerceAtMost(duration) else it }
             delay(200)
         }
     }
-    val fixed = LocalFixedColors.current
-    Box(modifier.background(Color.Black)) {
-        AndroidView(
-            factory = { SurfaceView(it).also { v -> player.setVideoSurfaceView(v) } },
-            modifier = Modifier.align(Alignment.Center).aspectRatio(aspect).semantics { contentDescription = label },
-            onRelease = { v -> player.clearVideoSurfaceView(v) },
-        )
-        over(dragging?.let { (it * duration).toLong() } ?: position)
+    Column(modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().height(height).background(Color.Black)) {
+            AndroidView(
+                factory = { SurfaceView(it).also { v -> player.setVideoSurfaceView(v) } },
+                modifier = Modifier.align(Alignment.Center).aspectRatio(aspect).semantics { contentDescription = label },
+                onRelease = { v -> player.clearVideoSurfaceView(v) },
+            )
+            over(dragging?.let { (it * duration).toLong() } ?: position)
+        }
         Row(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(fixed.scrim).padding(horizontal = 8.dp),
+            Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            PictureIconButton(
-                if (playing) BoardIcons.Pause else BoardIcons.Play, if (playing) "Pause" else "Play",
-                {
+            IconButton(
+                onClick = {
                     if (player.isPlaying) player.pause()
                     else {
                         if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
@@ -132,7 +140,8 @@ fun ClipVideo(file: File, startMs: Long, label: String, onError: (String) -> Uni
                     }
                     playing = !playing
                 },
-            )
+                modifier = Modifier.size(48.dp),
+            ) { Icon(if (playing) BoardIcons.Pause else BoardIcons.Play, if (playing) "Pause" else "Play", Modifier.size(24.dp)) }
             val total = duration.coerceAtLeast(1)
             Slider(
                 value = dragging ?: (position.toFloat() / total).coerceIn(0f, 1f),
@@ -144,7 +153,7 @@ fun ClipVideo(file: File, startMs: Long, label: String, onError: (String) -> Uni
                 enabled = duration > 0,
                 modifier = Modifier.weight(1f).semantics { stateDescription = "${clock(position)} of ${clock(duration)}" },
             )
-            Txt("${clock(position)} / ${clock(duration)}", style = Dt.style(12f, 600, tabular = true), color = fixed.onScrim)
+            Txt("${clock(position)} / ${clock(duration)}", style = Dt.style(12f, 600, tabular = true), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
