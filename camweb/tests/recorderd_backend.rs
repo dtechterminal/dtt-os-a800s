@@ -408,6 +408,20 @@ fn the_phones_country_sets_the_anti_flicker_until_someone_chooses() {
     assert_eq!(flicker(), "off");
 }
 
+/// Not an event and a delete are answered when the card has done them. camweb waits longer than
+/// recorderd's own 30 s, so the owner gets that answer, and not an error to tap again on while
+/// the clips are still being moved. The rest is answered at once or not at all.
+#[test]
+fn clips_on_a_busy_card_get_their_answer() {
+    use camweb::v1::recorder::answer_timeout;
+    for op in ["not_event", "delete"] {
+        let wait = answer_timeout(op).as_secs();
+        assert!(wait > 30, "{op}: {wait} s, recorderd waits 30 s");
+        assert!(wait < 40, "{op}: {wait} s, the app waits 40 s");
+    }
+    assert_eq!(answer_timeout("status").as_secs(), 5);
+}
+
 #[test]
 fn recorderd_down_is_a_503() {
     let dir = TempDir::new();

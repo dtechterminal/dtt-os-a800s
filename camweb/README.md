@@ -400,7 +400,7 @@ With `-recorderd /tmp/recorderd.sock` (the recorder switch's services file, os/R
 | live view | `live` (as `-recorderd-live`) |
 | screen settings (ctl `settings`, `setting <id> <value>`) | `settings_get`/`settings_patch`, the text typed by the schema |
 
-`hello.features` adds `still`, `thumbs`, `moments`, `not_event` and `incident`. recorderd's errors pass through with their code, details and `Retry-After`; recorderd not answering is 503 `recorder_unavailable`.
+`hello.features` adds `still`, `thumbs`, `moments`, `not_event` and `incident`. recorderd's errors pass through with their code, details and `Retry-After`; recorderd not answering is 503 `recorder_unavailable`: after 5 s, or 35 s for Not an event and delete, which are answered when the card has done them.
 
 **Carry-over.** At the first start with recorderd, camweb copies the owner's cardv settings (the persisted nvconf store, `/config/cgi_config.bin`) into recorderd's, once (`/data/camweb/recorderd-migrated`; retried every 10 s for 10 min while recorderd starts): clip length, microphone, G-sensor and parking sensitivity, front resolution (from the next start), anti-flicker (`50HZ` only: `60HZ` is the stock factory value, set whether or not anyone chose it), speed and GPS stamps, speed unit, date format, and the DTT logo from camweb's watermark setting. Only values recorderd's schema allows are sent.
 
