@@ -1511,7 +1511,8 @@ impl Worker {
         let t = Instant::now();
         let direct = self.write_direct(id, bytes, offset)?;
         let wait_ms = match self.writeback {
-            _ if direct => 0.0,
+            // All of a direct write is the wait for the card.
+            _ if direct => ms(t.elapsed()),
             Writeback::Paced => self.write_paced(id, bytes, offset)?,
             Writeback::Kernel => {
                 let f = self

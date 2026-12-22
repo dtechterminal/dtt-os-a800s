@@ -133,7 +133,8 @@ pub struct WriteStat {
     /// its slices are part of it.
     pub write_ms: f64,
     /// Of the `write`, the waits for the write-back of earlier slices, milliseconds (0
-    /// unless the write-back is paced, and for a fragment too small to make a wait due).
+    /// unless the write-back is paced, and for a fragment too small to make a wait due). A
+    /// fragment written directly ([`crate::stage`]) waits for the card all along.
     pub wait_ms: f64,
     /// The `fdatasync` of the fragment's own file, milliseconds (0 if none ran).
     pub sync_ms: f64,
