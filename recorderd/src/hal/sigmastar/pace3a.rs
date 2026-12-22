@@ -19,7 +19,7 @@
 //! - Init, release, run and ctrl are called with the lock held: ours call no function of the
 //!   library that takes it.
 //! - A setting made while the status is 0 does not reach the algorithm: `libmi_isp.so` then
-//!   hands it to the kernel, which answers for it. Hence [`Pace3a::hold`].
+//!   hands it to the kernel, which answers for it. Hence [`Pace3a::hold`] and [`Pace3a::set`].
 //! - Destroying the VPE channel releases the slot in use, joins `3A_Proc` and clears both
 //!   slots; creating it takes slot 0 into use with the vendor's functions. So every start of
 //!   the front installs again, and should the library start anew under a running front, the
@@ -244,6 +244,9 @@ struct Ctl {
     thread: Option<JoinHandle<()>>,
 }
 
+/// A setting to be made once more ([`Pace3a::set`]).
+type Again = Box<dyn FnOnce() + Send>;
+
 /// The exposure and white balance runs of the front camera, one per process: the library
 /// keeps its address.
 pub struct Pace3a {
@@ -265,6 +268,9 @@ pub struct Pace3a {
     seen_mode: AtomicU8,
     /// Calls inside [`Pace3a::hold`].
     holding: AtomicU32,
+    /// What was set while an algorithm was not initialised, to be set again by the pacer once
+    /// both are: before it parks anything, for a hold starts the count of steady runs anew.
+    again: Mutex<Option<Again>>,
     /// The guard ended pacing for this start.
     tripped: AtomicBool,
     pacing: AtomicBool,
@@ -288,6 +294,7 @@ pub struct Pace3a {
     awb_computed: AtomicU32,
     parks: AtomicU32,
     holds: AtomicU32,
+    late: AtomicU32,
     guard: AtomicU32,
 }
 
@@ -301,6 +308,11 @@ fn get(c: &AtomicU32) -> u32 {
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Both algorithms are initialised.
+fn up(lib: &dyn Cus3a) -> bool {
+    BOTH.iter().all(|a| lib.status(*a) == 1)
 }
 
 /// `a` is within 2 % of `b`.
@@ -407,6 +419,7 @@ impl Pace3a {
             keep: AtomicBool::new(false),
             seen_mode: AtomicU8::new(tune.ae() as u8),
             holding: AtomicU32::default(),
+            again: Mutex::new(None),
             tripped: AtomicBool::new(false),
             pacing: AtomicBool::new(false),
             period_us: AtomicU64::new(33_333),
@@ -426,6 +439,7 @@ impl Pace3a {
             awb_computed: AtomicU32::default(),
             parks: AtomicU32::default(),
             holds: AtomicU32::default(),
+            late: AtomicU32::default(),
             guard: AtomicU32::default(),
         }))
     }
@@ -595,8 +609,7 @@ impl Pace3a {
                 lib.sleep_us(5_000);
             }
         };
-        let up = || BOTH.iter().all(|a| lib.status(*a) == 1);
-        wait(&up)?;
+        wait(&|| up(lib))?;
         for a in BOTH {
             let v = lib.vendor(a);
             let whole = !v.data.is_null()
@@ -627,7 +640,7 @@ impl Pace3a {
             put[a as usize] = true;
         }
         let res = res.and_then(|()| {
-            wait(&|| up() && get(&self.ae_runs) != ae && get(&self.awb_runs) != awb)
+            wait(&|| up(lib) && get(&self.ae_runs) != ae && get(&self.awb_runs) != awb)
         });
         if res.is_err() && res != Err(Why::Stopped) {
             for a in BOTH {
@@ -789,11 +802,46 @@ impl Pace3a {
         Some(until)
     }
 
+    /// What waits to be set again, then [`Pace3a::step`]. Returns as that does.
+    fn look(&self, now: u64) -> Option<u64> {
+        let waits = self.set_again();
+        let next = self.step(now);
+        if !waits {
+            return next;
+        }
+        let soon = now + self.period_us.load(Ordering::Relaxed);
+        Some(next.map_or(soon, |n| n.min(soon)))
+    }
+
+    /// Sets what waits in `again`, if both algorithms are initialised. `true`: it still waits.
+    fn set_again(&self) -> bool {
+        let f = {
+            let mut again = locked(&self.again);
+            if again.is_none() {
+                return false;
+            }
+            if !self.lib.get().is_some_and(|l| up(l.as_ref())) {
+                return true;
+            }
+            again.take()
+        };
+        let Some(f) = f else { return false };
+        self.hold_with(|reached| {
+            if reached {
+                f();
+                eprintln!("recorderd: 3a: frames again: the picture settings are set");
+            } else {
+                locked(&self.again).get_or_insert(f);
+            }
+            !reached
+        })
+    }
+
     /// The pacer's thread, until the front is stopped.
     fn pace(&self, start: u32) {
         let Some(lib) = self.lib.get() else { return };
         while self.start.load(Ordering::SeqCst) == start {
-            match self.step(lib.now_us()) {
+            match self.look(lib.now_us()) {
                 None => std::thread::park(),
                 Some(t) => {
                     let us = t.saturating_sub(lib.now_us());
@@ -809,35 +857,67 @@ impl Pace3a {
         }
     }
 
-    /// Waits until both algorithms are initialised, at most [`HOLD_US`].
-    fn settle(&self) {
-        let Some(lib) = self.lib.get() else { return };
+    /// Waits until both algorithms are initialised, at most [`HOLD_US`]. `false`: they are not.
+    fn settle(&self) -> bool {
+        let Some(lib) = self.lib.get() else {
+            return true;
+        };
         let end = lib.now_us().saturating_add(HOLD_US);
-        while BOTH.iter().any(|a| lib.status(*a) != 1) && lib.now_us() < end {
+        while !up(lib.as_ref()) {
+            if lib.now_us() >= end {
+                return false;
+            }
             lib.sleep_us(2_000);
         }
+        true
     }
 
-    /// Runs `f`, which sets or reads the picture through the MI ISP functions, with both
-    /// algorithms in use and initialised: they answer for exposure and white balance, and what
-    /// is set while they are not is lost to them. Nothing is parked until it returns. Without
-    /// our slots it only calls `f`.
+    /// Runs `f` with both algorithms in use and initialised: they answer for exposure and
+    /// white balance, and what is set while they are not is lost to them. Nothing is parked
+    /// until it returns. Without our slots it only calls `f`. What sets the picture while
+    /// recording goes through [`Pace3a::set`].
     pub fn hold<R>(&self, f: impl FnOnce() -> R) -> R {
+        self.hold_with(|_| f())
+    }
+
+    /// [`Pace3a::hold`] for `f`, which sets the whole picture through the MI ISP functions. If
+    /// no frame comes to initialise the algorithms in time, `f` runs all the same, and `again`
+    /// once more on the pacer's thread when they are; it replaces one that still waits. A stop
+    /// of the front drops it: every start sets the picture itself.
+    pub fn set<R>(&self, f: impl FnOnce() -> R, again: impl FnOnce() + Send + 'static) -> R {
+        self.hold_with(|reached| {
+            let r = f();
+            let late = (!reached).then(|| Box::new(again) as Again);
+            let waited = std::mem::replace(&mut *locked(&self.again), late).is_some();
+            if !reached {
+                add(&self.late);
+                if !waited {
+                    eprintln!(
+                        "recorderd: 3a: no frame for {} ms: the picture settings are set again \
+                         when frames come",
+                        HOLD_US / 1000
+                    );
+                }
+            }
+            r
+        })
+    }
+
+    /// `f` is told whether both algorithms are initialised.
+    fn hold_with<R>(&self, f: impl FnOnce(bool) -> R) -> R {
         self.holding.fetch_add(1, Ordering::SeqCst);
         let _held = Held(self);
+        let mut reached = true;
         if self.installed() {
             add(&self.holds);
             let mut c = locked(&self.ctl);
-            let ours = self.ours_still(&c);
-            if ours {
+            if self.ours_still(&c) {
                 self.full(&mut c);
             }
             drop(c);
-            if ours {
-                self.settle();
-            }
+            reached = self.settle();
         }
-        f()
+        f(reached)
     }
 
     /// Before the front's pipeline is stopped: every frame has its runs again, the pacer has
@@ -860,6 +940,7 @@ impl Pace3a {
         if let Some(t) = thread {
             let _ = t.join();
         }
+        *locked(&self.again) = None;
         if ours {
             // The library releases only what is initialised.
             self.settle();
@@ -923,6 +1004,7 @@ impl Pace3a {
             "awb_computed": n(&self.awb_computed),
             "parks": n(&self.parks),
             "holds": n(&self.holds),
+            "late": n(&self.late),
             "guard": n(&self.guard),
         });
         if state == "vendor" {
@@ -1431,7 +1513,7 @@ mod tests {
                 let t = self.wake.min(end);
                 self.lib.run_to(t.max(self.lib.now_us()));
                 if self.wake <= self.lib.now_us() {
-                    let next = self.pace.step(self.lib.now_us());
+                    let next = self.pace.look(self.lib.now_us());
                     self.wake = next.unwrap_or(u64::MAX);
                     assert!(self.wake > self.lib.now_us(), "a pacer that does not sleep");
                 }
@@ -1768,6 +1850,122 @@ mod tests {
             r.wake = r.pace.step(r.lib.now_us()).unwrap();
         }
         assert!(!r.lib.set_ev(5));
+    }
+
+    /// The frames stop at any phase of the pacer, for longer than a hold waits, and a setting
+    /// is made meanwhile: the algorithm has it once frames come, and pacing goes on.
+    #[test]
+    fn a_setting_without_frames_is_made_again() {
+        let mut lost = 0;
+        for i in 0..24 {
+            let mut r = Rig::installed("pace");
+            r.frames(100);
+            let end = r.lib.now_us() + i * 8_000;
+            while r.wake <= end {
+                r.lib.run_to(r.wake);
+                r.wake = r.pace.look(r.lib.now_us()).unwrap();
+            }
+            r.lib.run_to(end);
+            r.lib.live.store(false, Ordering::SeqCst);
+            let set = |ev: u32| {
+                let l = r.lib.clone();
+                r.pace
+                    .set(|| r.lib.set_ev(ev), move || assert!(l.set_ev(ev)))
+            };
+            // The last one counts.
+            let reached = [3, 4].map(set);
+            lost += reached.iter().filter(|r| !**r).count();
+            // Also when only AWB was not initialised.
+            let late = r.n("late");
+            assert!(late == 2 || (late == 0 && reached == [true; 2]), "{i}");
+            r.poke();
+            r.frames(30);
+            assert_eq!(locked(&r.pace.again).is_some(), late > 0, "{i}");
+            r.lib.live.store(true, Ordering::SeqCst);
+            r.frames(3);
+            assert_eq!(get(&r.lib.alg.ev), 4, "{i}");
+            assert!(locked(&r.pace.again).is_none());
+            r.frames(40);
+            assert_eq!(r.pace.counters()["pacing"], true, "{i}");
+            assert_eq!((r.n("late"), r.n("guard")), (late, 0));
+            assert_eq!(r.calls(), [[2, 1], [2, 1]]);
+        }
+        assert!(lost >= 12, "the stall hit no parked run: {lost}");
+    }
+
+    /// Stopped with a run parked, and a setting made that waits.
+    fn waiting(r: &Rig, ev: u32) {
+        r.lib.live.store(false, Ordering::SeqCst);
+        assert!(r.pace.switch(&mut locked(&r.pace.ctl), Algo::Ae, false));
+        let l = r.lib.clone();
+        let again = move || assert!(l.set_ev(ev));
+        assert!(!r.pace.set(|| r.lib.set_ev(ev), again));
+        assert_eq!(r.n("late"), 1);
+    }
+
+    /// A setting that waits is dropped by a stop of the front (each start sets the picture)
+    /// and by a later one that arrived; `ae` set to `count` meanwhile does not lose it.
+    #[test]
+    fn a_waiting_setting_ends() {
+        let mut r = Rig::installed("pace");
+        waiting(&r, 3);
+        r.pace.stop();
+        assert!(locked(&r.pace.again).is_none());
+
+        r = Rig::installed("pace");
+        waiting(&r, 3);
+        r.lib.live.store(true, Ordering::SeqCst);
+        assert!(r.pace.set(|| r.lib.set_ev(5), || panic!("it arrived")));
+        r.poke();
+        r.frames(5);
+        assert_eq!(get(&r.lib.alg.ev), 5);
+
+        r = Rig::installed("pace");
+        waiting(&r, 3);
+        r.tune.set("ae=count").unwrap();
+        r.poke();
+        r.frames(5);
+        r.lib.live.store(true, Ordering::SeqCst);
+        r.frames(3);
+        assert_eq!(get(&r.lib.alg.ev), 3);
+        assert_eq!(r.wake, u64::MAX, "the pacer sleeps again");
+    }
+
+    /// The real pacer thread sets it.
+    #[test]
+    fn the_pacer_thread_sets_what_waits() {
+        let r = Rig::new("pace");
+        let lib = r.lib.clone();
+        let n = r.pace.begin();
+        r.pace.install(n, 30, || Ok(Box::new(lib)));
+        waiting(&r, 3);
+        r.lib.live.store(true, Ordering::SeqCst);
+        for _ in 0..5_000 {
+            if get(&r.lib.alg.ev) == 3 {
+                break;
+            }
+            r.lib.run_to(r.lib.now_us() + FRAME / 2);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(get(&r.lib.alg.ev), 3);
+        r.pace.stop();
+    }
+
+    /// The start: the hold is there before the slots, so nothing is parked before the IQ file
+    /// and the settings are in, however late they come.
+    #[test]
+    fn nothing_is_parked_before_the_first_settings() {
+        let mut r = Rig::new("pace");
+        let pace = r.pace;
+        pace.hold(|| {
+            r.install();
+            assert_eq!(runs(&r.frames(60)), 60);
+            r.lib.live.store(false, Ordering::SeqCst);
+            r.frames(30);
+            assert!(r.lib.set_ev(3));
+        });
+        assert_eq!(get(&r.lib.alg.ev), 3);
+        assert_eq!(r.n("parks"), 0);
     }
 
     /// `ae` set while recording, both ways, in one start.

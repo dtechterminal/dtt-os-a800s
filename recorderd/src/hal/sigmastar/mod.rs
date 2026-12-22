@@ -277,8 +277,9 @@ impl Backend {
             std::thread::Builder::new()
                 .name("iq-load".into())
                 .spawn(move || {
-                    b2.pace.install(start, fps, || pace3a::open(b2.api));
+                    // Around the install too: nothing is parked before the settings are in.
                     b2.pace.hold(|| {
+                        b2.pace.install(start, fps, || pace3a::open(b2.api));
                         if let Some(path) = iq_file {
                             let r = pipeline::load_iq_when_ready(b2.api, &path)
                                 .map_err(|e| e.to_string());
@@ -311,6 +312,19 @@ impl Backend {
                 *self.pristine.lock().expect("pristine") = Some(p);
             }
             Err(e) => eprintln!("recorderd: ISP tables: {e}"),
+        }
+    }
+
+    /// The picture part of the last tuning again, for [`pace3a::Pace3a::set`]. The tuning is
+    /// read under the lock [`VencControl`] sets the picture under: the newest one stays.
+    fn picture_again(&self) {
+        let pristine = self.pristine.lock().expect("pristine");
+        let t = *self.tuning.lock().expect("tuning");
+        if let (Some(p), Some(t)) = (pristine.as_ref(), t) {
+            for (id, why) in isp::apply(self.api, p, &t.picture) {
+                eprintln!("recorderd: setting {id} not applied: {why}");
+                *self.applied.lock().expect("applied") = None;
+            }
         }
     }
 
@@ -650,7 +664,11 @@ impl EncoderControl for VencControl {
         if plan.picture
             && let Some(p) = b.pristine.lock().expect("pristine").as_ref()
         {
-            failed.extend(b.pace.hold(|| isp::apply(b.api, p, &t.picture)));
+            let b2 = b.clone();
+            failed.extend(b.pace.set(
+                || isp::apply(b.api, p, &t.picture),
+                move || b2.picture_again(),
+            ));
         }
         *b.applied.lock().expect("applied") = failed.is_empty().then_some(*t);
         failed

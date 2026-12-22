@@ -86,7 +86,7 @@ The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the
 | `tests/feed_read_mode.rs` | `pipeline.feeds.<stream>.read` from the feed's start ("Cached ring read"). Four sources that deliver nothing (as the rear source does while the rear camera has no channel): right after `start_media_feeds` each stream shows the read its source was asked for (`verify`, `cached`, and `direct` for a source without a ring), whether the cached mapping is there, and the ring's size, with `fed` 0. Before, all four read `direct`, `false` and a ring of 0 bytes until a first access unit or error. |
 | `tests/stamp_speed.rs` | The stamp's speed follows every GPS fix: a fix whose speed reads differently on the stamp goes to the backend between the once-a-second frames, a fix that reads the same does not, nor any while not recording or with the speed off. |
 | `tests/encryption.rs` | S7 prototype: round trip, cut files open to a playable prefix, tampering, reordering and record transplant are detected. |
-| `hal/sigmastar/pace3a.rs` (unit tests, feature `sigmastar`) | The exposure runs against a model of `libcus3a.so` in virtual time: its lock (a callback that takes it fails), two slots, statuses, init and release, settings lost while not initialised. `off` looks nothing up; an install changes no result; one that fails at any call, gets no frames or is stopped leaves the vendor's; `filter`'s ten and 30th; in steady light exactly every third AE and every sixth AWB; a change brings every frame back at once, a drift under 2 % a step too; two more runs after new values; a setting in every phase reaches the algorithm; the guard, a refused switch, a front without frames, a library started anew; 24 front restarts release what was started exactly once; the pacer thread ends. |
+| `hal/sigmastar/pace3a.rs` (unit tests, feature `sigmastar`) | The exposure runs against a model of `libcus3a.so` in virtual time: its lock (a callback that takes it fails), two slots, statuses, init and release, settings lost while not initialised. `off` looks nothing up; an install changes no result; one that fails at any call, gets no frames or is stopped leaves the vendor's; `filter`'s ten and 30th; in steady light exactly every third AE and every sixth AWB; a change brings every frame back at once, a drift under 2 % a step too; two more runs after new values; a setting in every phase reaches the algorithm, one made while no frames come as soon as they do (also by the real thread); nothing is parked before the first settings; the guard, a refused switch, a front without frames, a library started anew; 24 front restarts release what was started exactly once; the pacer thread ends. |
 
 ## Architecture
 
@@ -1244,7 +1244,12 @@ changes. **Not run on the camera yet.**
   kernel instead of the algorithm. The IQ load, `picture_ready` and the picture part of
   `VencControl::tune` therefore run in `Pace3a::hold`: both algorithms in use and initialised,
   nothing left out until it returns. It costs at most a few frames' wait. (`mi-probe` is another
-  process and only reads.)
+  process and only reads.) At the start of the front the hold begins before the install.
+- **A setting while the front delivers no frames.** After a switch only a frame initialises the
+  algorithm. If none comes within 200 ms the setting is made all the same, the log says so once,
+  and `pace3a` makes the newest picture settings again as soon as both algorithms are
+  initialised; nothing is left out until then. The reply says `live`, as without pacing. A front
+  restart sets the picture itself.
 - **What ends it by itself**, each with one log line, `recorderd: 3a: …`: another build of the
   library (the build id where it is loaded, and the place of each function; no file is read), a
   function that is missing, no run within 2 s of either step of the install, or a refused call:
@@ -1259,7 +1264,8 @@ changes. **Not run on the camera yet.**
   `installed`), `why`, `pacing` (runs are being left out now), `ae_runs`, `ae_changed` (the vendor
   marked a change), `ae_same` (marked, with the same values), `ae_filtered`, `ae_skipped` (frames
   without an AE run), `awb_runs`, `awb_computed` (the vendor's AWB computes in every third call;
-  while pacing it is called until it has), `parks`, `holds`, `guard`.
+  while pacing it is called until it has), `parks`, `holds`, `late` (settings made without
+  frames, to be made again), `guard`.
 - **What to expect of `filter`: little.** Read in the disassembly of the kernel's `mhal.ko`: after
   the first change of a boot it writes shutter and gain to the sensor at every result, marked
   changed or not. `filter` saves the gain compensation and the ISP's brightness values, which
