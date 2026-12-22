@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108">
+  <!-- The app's adaptive launcher icon (app/phone/src/main/res/drawable/ic_launcher_foreground.xml
+       on @color/launcher_background), drawn as a rounded square. -->
+  <rect width="108" height="108" rx="26" fill="#4355B9"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M39,38h30a9,9 0 0 1 9,9v16a9,9 0 0 1 -9,9h-30a9,9 0 0 1 -9,-9v-16a9,9 0 0 1 9,-9z"/>
+    <path d="M44,55a10,10 0 1,0 20,0a10,10 0 1,0 -20,0"/>
+    <path d="M40 38l4-6h20l4 6"/>
+  </g>
+  <circle cx="71" cy="45" r="3" fill="#E5484D"/>
+</svg>
