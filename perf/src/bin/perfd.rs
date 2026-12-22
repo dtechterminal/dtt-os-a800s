@@ -241,7 +241,7 @@ fn mux(uart: PathBuf, socket: PathBuf, seconds: u64) -> ExitCode {
     let end = Instant::now() + Duration::from_secs(seconds);
     while !STOP.load(Ordering::Relaxed) && Instant::now() < end {
         if m.step(200) {
-            std::thread::sleep(perf::muxd::CHIP_BATCH);
+            std::thread::sleep(m.batch());
         }
     }
     m.put_back();
