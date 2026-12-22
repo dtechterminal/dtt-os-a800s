@@ -263,7 +263,8 @@ app/
   - `Network.getNetworkHandle()` passed to the repository;
   - Android 14+: a `LocalOnlyConnectionFailureListener` added for each join and removed after it;
     a failure ends the join at once with a `JoinFailure` (A53). `JoinRetry`: a passphrase refused
-    twice in a row stops the loop until "Pair again" (or the user's own Connect); a cancelled
+    for a whole minute stops the loop until "Pair again" (or the user's own Connect), not sooner:
+    a camera that has just started refuses the right one too (CAMERA-ISSUES A60); a cancelled
     system dialog (16+) stops it until the user or a car trigger starts it; every other reason
     backs off as before. Screens, the notification and the widget say the reason
     (`JoinFailureWords`);

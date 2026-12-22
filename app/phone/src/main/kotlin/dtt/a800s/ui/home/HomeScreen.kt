@@ -242,7 +242,7 @@ private fun connectionLine(ui: HomeUi): String = when (val c = ui.connection) {
     is ConnectionState.Disconnected -> when {
         c.needsPairing -> "Removed from the camera"
         c.wifiOff -> "Not connected · ${WifiOffWords.SHORT}"
-        c.joinFailure != null -> "Not connected · ${JoinFailureWords.title(c.joinFailure)}"
+        c.joinFailure != null -> "Not connected · ${JoinFailureWords.title(c.joinFailure, c.retrying)}"
         else -> c.lastSeen?.let { "Not connected · last seen ${Format.time(it)}" } ?: "Not connected"
     }
     ConnectionState.NotPaired -> "Not paired"

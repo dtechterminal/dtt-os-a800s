@@ -46,15 +46,15 @@ class JoinFailureTest {
 
     @Test
     fun retryPolicy() {
-        assertEquals(JoinRetry.Next.RETRY, JoinRetry.next(null, null), "no reason (Android 10–13): as before")
-        assertEquals(JoinRetry.Next.RETRY, JoinRetry.next(JoinFailure.NOT_FOUND, JoinFailure.NOT_FOUND), "camera off: keep looking")
+        assertEquals(JoinRetry.Next.RETRY, JoinRetry.next(null, 0), "no reason (Android 10–13): as before")
+        assertEquals(JoinRetry.Next.RETRY, JoinRetry.next(JoinFailure.NOT_FOUND, 0), "camera off: keep looking")
         for (f in listOf(JoinFailure.UNKNOWN, JoinFailure.ASSOCIATION, JoinFailure.IP_PROVISIONING, JoinFailure.NO_RESPONSE)) {
-            assertEquals(JoinRetry.Next.RETRY, JoinRetry.next(f, f), "$f")
+            assertEquals(JoinRetry.Next.RETRY, JoinRetry.next(f, 0), "$f")
         }
-        assertEquals(JoinRetry.Next.RETRY, JoinRetry.next(JoinFailure.AUTHENTICATION, null), "one refusal can be a dropped handshake")
-        assertEquals(JoinRetry.Next.RETRY, JoinRetry.next(JoinFailure.AUTHENTICATION, JoinFailure.NOT_FOUND))
-        assertEquals(JoinRetry.Next.WAIT_FOR_PAIRING, JoinRetry.next(JoinFailure.AUTHENTICATION, JoinFailure.AUTHENTICATION))
-        assertEquals(JoinRetry.Next.WAIT_FOR_USER, JoinRetry.next(JoinFailure.USER_REJECT, null))
+        assertEquals(JoinRetry.Next.RETRY, JoinRetry.next(JoinFailure.AUTHENTICATION, 0), "one refusal can be a dropped handshake")
+        assertEquals(JoinRetry.Next.RETRY, JoinRetry.next(JoinFailure.AUTHENTICATION, JoinRetry.WRONG_AFTER_S - 1), "the camera may still be starting")
+        assertEquals(JoinRetry.Next.WAIT_FOR_PAIRING, JoinRetry.next(JoinFailure.AUTHENTICATION, JoinRetry.WRONG_AFTER_S))
+        assertEquals(JoinRetry.Next.WAIT_FOR_USER, JoinRetry.next(JoinFailure.USER_REJECT, 0))
 
         assertTrue(JoinRetry.resumes(JoinFailure.AUTHENTICATION, byUser = true), "the user's own Connect tries anyway")
         assertFalse(JoinRetry.resumes(JoinFailure.AUTHENTICATION, byUser = false), "a car trigger can't fix a passphrase")
@@ -62,13 +62,14 @@ class JoinFailureTest {
     }
 
     @Test
-    fun wrongPasswordStopsAfterTwoAndAsksToPairAgain() = runTest {
+    fun wrongPasswordStopsAfterAMinuteAndAsksToPairAgain() = runTest {
         val rig = TestRig(this)
         rig.pairDirectly()
         rig.link.failJoinsWith = JoinFailure.AUTHENTICATION
         rig.manager.want(Want.UI)
         advanceTimeBy(10 * 60_000L)
-        assertEquals(2, rig.link.joins, "two refusals, then no more tries")
+        val tries = rig.link.joins
+        assertTrue(tries in 4..10, "refused for a minute, then no more tries: $tries")
         val c = assertIs<ConnectionState.Disconnected>(rig.manager.connection.value)
         assertEquals(JoinFailure.AUTHENTICATION, c.joinFailure)
         assertFalse(c.retrying)
@@ -77,7 +78,7 @@ class JoinFailureTest {
         val note = assertNotNull(Offline.note(c))
         assertEquals("Wrong camera Wi-Fi password", note.title)
         assertEquals(OfflineNote.Action.PAIR_AGAIN, note.action)
-        assertEquals("Wrong camera Wi-Fi password — pair again", JoinFailureWords.short(JoinFailure.AUTHENTICATION))
+        assertEquals("Wrong camera Wi-Fi password — pair again", JoinFailureWords.short(JoinFailure.AUTHENTICATION, retrying = false))
 
         // Screens and the car wanting the link don't start the loop again.
         rig.manager.release(Want.UI)
@@ -85,7 +86,7 @@ class JoinFailureTest {
         rig.manager.want(Want.SERVICE)
         rig.manager.resume(byUser = false)
         advanceTimeBy(60_000)
-        assertEquals(2, rig.link.joins)
+        assertEquals(tries, rig.link.joins)
         assertTrue(assertIs<ConnectionState.Disconnected>(rig.manager.connection.value).wrongPassword)
 
         // Pairing again (a new passphrase) connects.
@@ -101,11 +102,11 @@ class JoinFailureTest {
         rig.pairDirectly()
         rig.link.failJoinsWith = JoinFailure.AUTHENTICATION
         rig.manager.want(Want.UI)
-        advanceTimeBy(60_000)
-        assertEquals(2, rig.link.joins)
+        advanceTimeBy(5 * 60_000L)
+        val tries = rig.link.joins
         rig.manager.reconnect()
-        advanceTimeBy(60_000)
-        assertEquals(4, rig.link.joins, "two more, then stopped again")
+        advanceTimeBy(5 * 60_000L)
+        assertEquals(2 * tries, rig.link.joins, "another minute of tries, then stopped again")
         rig.link.failJoinsWith = null
         rig.manager.resume(byUser = true)
         advanceTimeBy(100)
@@ -113,7 +114,7 @@ class JoinFailureTest {
     }
 
     @Test
-    fun aRefusalThenSuccessIsNoStop() = runTest {
+    fun refusalsOfAStartingCameraAreNoStop() = runTest {
         val rig = TestRig(this)
         rig.pairDirectly()
         rig.link.failJoinsWith = JoinFailure.AUTHENTICATION
@@ -122,9 +123,14 @@ class JoinFailureTest {
         assertEquals(1, rig.link.joins)
         val c = assertIs<ConnectionState.Disconnected>(rig.manager.connection.value)
         assertTrue(c.retrying && !c.wrongPassword, "first refusal: retrying")
-        assertEquals("The camera's Wi-Fi refused the password. Trying once more.", Offline.note(c)?.detail)
+        val note = assertNotNull(Offline.note(c))
+        assertEquals("The camera's Wi-Fi isn't ready yet", note.title)
+        assertEquals(OfflineNote.Action.RECONNECT, note.action)
+        // The camera's own Wi-Fi refuses for its first 25 s or so.
+        advanceTimeBy(25_000)
+        assertTrue(rig.link.joins >= 4, "keeps trying: ${rig.link.joins}")
         rig.link.failJoinsWith = null
-        advanceTimeBy(1_100)
+        advanceTimeBy(16_000)
         assertIs<ConnectionState.Connected>(rig.manager.connection.value)
     }
 

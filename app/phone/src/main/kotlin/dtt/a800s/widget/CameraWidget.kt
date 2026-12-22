@@ -149,7 +149,7 @@ class CameraWidget : GlanceAppWidget() {
             is ConnectionState.Connecting -> "Connecting…"
             ConnectionState.NotPaired -> "Open the app to pair"
             is ConnectionState.Disconnected -> if (c.wifiOff) WifiOffWords.SHORT
-            else if (c.joinFailure != null) dtt.a800s.connection.JoinFailureWords.short(c.joinFailure)
+            else if (c.joinFailure != null) dtt.a800s.connection.JoinFailureWords.short(c.joinFailure, c.retrying)
             else (c.lastSeen?.toEpochMilli() ?: lastSeenMs)?.let { "Last seen " + Format.time(java.time.Instant.ofEpochMilli(it)) } ?: "Tap Connect"
         }.ifEmpty { context.getString(dtt.a800s.R.string.camera_model) }
 
