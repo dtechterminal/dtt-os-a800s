@@ -766,6 +766,8 @@ pub struct Engine {
     jpeg: Arc<Mutex<Box<dyn JpegEncoder>>>,
     key: Arc<DeviceKey>,
     camera_id: String,
+    /// The `device.json` that `key` and `camera_id` are from ([`Engine::check_device_key`]).
+    key_stamp: crate::identity::Stamp,
     hasher: Hasher,
     log: ActivityLog,
     /// Why the last entry is not in the activity log (status `pipeline.activity_error`).
@@ -1322,6 +1324,8 @@ impl Engine {
                 next_moment: 1,
                 ..Persist::default()
             });
+        // Before the read: a file replaced in between is read again.
+        let key_stamp = crate::identity::stamp(&cfg.data_dir);
         let ident = crate::identity::load_or_create(&cfg.data_dir);
         let key = Arc::new(ident.device_key);
         // Nothing about the log keeps the recorder from starting.
@@ -1390,6 +1394,7 @@ impl Engine {
             jpeg,
             key,
             camera_id: ident.camera_id,
+            key_stamp,
             hasher,
             log,
             log_error: None,
@@ -2878,6 +2883,7 @@ impl Engine {
         if !self.ensure_space(true) {
             return false;
         }
+        self.check_device_key();
         if let Some(prev) = self.sets.back_mut()
             && prev.end_us.is_none()
         {
@@ -2930,6 +2936,36 @@ impl Engine {
         });
         self.step("new_set", t);
         true
+    }
+
+    /// Signs with camweb's device key: a factory reset replaces `device.json`, and the phone
+    /// that is paired after it knows the new key only. One `stat` at each clip set's start.
+    /// Manifests begun before are finished with the key they name ([`Hasher::set_key`]).
+    fn check_device_key(&mut self) {
+        let stamp = crate::identity::stamp(&self.cfg.data_dir);
+        // While there is no file the reset is not done.
+        if stamp.is_none() || stamp == self.key_stamp {
+            return;
+        }
+        self.key_stamp = stamp;
+        let id = match crate::identity::reload(&self.cfg.data_dir) {
+            Ok(id) => id,
+            Err(e) => {
+                eprintln!("recorderd: device key: {e}; signing with the one before");
+                return;
+            }
+        };
+        self.camera_id = id.camera_id;
+        if id.device_key.key_id() == self.key.key_id() {
+            return;
+        }
+        self.key = Arc::new(id.device_key);
+        self.hasher.set_key(self.key.clone());
+        eprintln!("recorderd: new device key {}", self.key.key_id());
+        // The activity log's checkpoints are one key's in one file, as at a start.
+        let (at, valid) = (self.now_str(), self.clock.valid());
+        let res = self.log.rotate_if_due(&at, valid, &self.key);
+        self.log_result(res.map(|_| String::new()));
     }
 
     fn set_mut(&mut self, index: u32) -> Option<&mut SetRec> {

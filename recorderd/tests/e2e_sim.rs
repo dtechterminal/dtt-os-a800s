@@ -356,3 +356,82 @@ fn activity_log_detects_tampering() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A factory reset in the middle of a drive: camweb has another `device.json` then, and the
+/// phone paired after it gets that key. The clip that was protected before is signed with the
+/// key its manifest names, however late the hasher is done with it; from the next clip set on
+/// it is the new key and camera id.
+#[test]
+fn a_new_device_key_signs_from_the_next_clip_set_on() {
+    let dir = tempdir("e2e-new-key");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let camweb = data.join("camweb");
+    std::fs::create_dir_all(&camweb).unwrap();
+    // As camweb's store writes it.
+    let put = move |n: u8| {
+        let hex = format!("{n:02}");
+        let text = format!(
+            r#"{{"v":1,"camera_id":"{}","device_key":"{}"}}"#,
+            hex.repeat(8),
+            hex.repeat(32)
+        );
+        std::fs::write(camweb.join("device.tmp"), text).unwrap();
+        std::fs::rename(camweb.join("device.tmp"), camweb.join("device.json")).unwrap();
+    };
+    put(1);
+    let mut spec = common::spec(130);
+    spec.impacts = vec![(30_000_000, 3.0), (90_000_000, 3.0)];
+    // The first clip's manifest comes long after the change of key.
+    spec.writer_thread = true;
+    spec.writer_bytes = 1 << 30;
+    spec.hasher.slow_bytes_per_s = Some(4 << 20);
+    let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
+    let mut engine = env.engine;
+    let hooks: Vec<Hook> = vec![
+        (40_000_000, Box::new(move |_: &mut Engine| put(2))),
+        (
+            50_000_000,
+            Box::new(|e: &mut Engine| assert_eq!(e.camera_id(), "01".repeat(8))),
+        ),
+        (
+            70_000_000,
+            Box::new(|e: &mut Engine| assert_eq!(e.camera_id(), "02".repeat(8))),
+        ),
+    ];
+    let (_tx, rx) = queue();
+    run_merged(
+        &mut engine,
+        &env.clock,
+        env.sources,
+        &rx,
+        SimOptions {
+            hooks,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    engine.shutdown();
+    let public = |n: u8| dtt_core::incident::DeviceKey::from_seed(&[n; 32]).public_key();
+    for (n, set) in [(1, "090000-000001"), (2, "090100-000002")] {
+        for (folder, letter) in [("Front", 'F'), ("Back", 'B')] {
+            let clip = format!("EV20261218-{set}{letter}.mp4");
+            let m = sd.join(format!("Event/.h_{folder}/{clip}.manifest.json"));
+            let body = std::fs::read(&m).unwrap();
+            let v = dtt_core::incident::verify(
+                &body,
+                &std::fs::read(m.with_extension("sig")).unwrap(),
+                &public(n),
+                &std::fs::read(sd.join(format!("Event/{folder}/{clip}"))).unwrap(),
+            );
+            assert!(v.is_valid(), "{clip}: {v:?}");
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["camera_id"], format!("{n:02}").repeat(8), "{clip}");
+        }
+    }
+    // Each file of the activity log is one key's.
+    for (name, n) in [("activity.1.jsonl", 1), ("activity.jsonl", 2)] {
+        let v = recorderd::activity::verify_file(&data.join(name), Some(&public(n))).unwrap();
+        assert!(v.ok(), "{name}: {v:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

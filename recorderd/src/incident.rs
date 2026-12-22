@@ -345,6 +345,9 @@ pub enum Job {
     },
     /// Forget a job (Not an event); the card writer removes its files.
     Cancel(u64),
+    /// The manifests of headers that name this key are signed with it from here on
+    /// ([`Hasher::set_key`]).
+    Key(Arc<DeviceKey>),
     /// Replies once every earlier job is done and nothing is left to read back.
     Barrier(mpsc::Sender<()>),
     /// Replies as soon as every earlier job is taken: each fragment that came with its bytes
@@ -1052,7 +1055,7 @@ impl Hasher {
     ) -> Self {
         let run = HasherThread {
             files: BTreeMap::new(),
-            key,
+            keys: vec![key],
             clock,
             shared: link.shared.clone(),
             io,
@@ -1076,6 +1079,12 @@ impl Hasher {
     /// [`Link::cancel_file`].
     pub fn cancel_file(&self, file: &Path, before_job: u64) {
         self.link.cancel_file(file, before_job);
+    }
+
+    /// Another device key (camweb made a new one at a factory reset). Each manifest is signed
+    /// with the key its header names: one begun before this is finished with the key before.
+    pub fn set_key(&self, key: Arc<DeviceKey>) {
+        self.send(Job::Key(key));
     }
 
     /// Queues a job at once, past the card writer (a cancel).
@@ -1126,7 +1135,8 @@ fn pace(slow: Option<u64>, stop: &AtomicBool, n: usize) {
 
 struct HasherThread {
     files: BTreeMap<u64, FileState>,
-    key: Arc<DeviceKey>,
+    /// The device keys of this run, the newest last.
+    keys: Vec<Arc<DeviceKey>>,
     clock: Arc<dyn Clock>,
     shared: Arc<Shared>,
     io: Io,
@@ -1259,6 +1269,7 @@ impl HasherThread {
                 }
             }
             Job::Cancel(id) => self.gone(id),
+            Job::Key(key) => self.keys.push(key),
             Job::Barrier(_) | Job::Reached(_) | Job::Stop => {}
         }
     }
@@ -1455,6 +1466,11 @@ impl HasherThread {
         // that step only: after `cancel_file` returns nothing of a covered job is put in
         // place. The signing, the temp files and the syncs happen without it, so the card
         // writer's journals and its cancels never wait for them.
+        let key = self
+            .keys
+            .iter()
+            .find(|k| k.key_id() == c.header.device_key_id)
+            .ok_or_else(|| io::Error::other("its header names another device key"))?;
         let (cancelled, file) = (&self.shared.cancelled, &st.file);
         let gate = |what: Placing, step: &mut dyn FnMut() -> io::Result<()>| {
             let mut guard = cancelled.lock().expect("cancelled");
@@ -1472,7 +1488,7 @@ impl HasherThread {
             }
             Ok(true)
         };
-        let placed = write_signed_gated(&m, &self.key, &c.manifest, Some(&c.journal), gate)?;
+        let placed = write_signed_gated(&m, key, &c.manifest, Some(&c.journal), gate)?;
         if !placed {
             // Cancelled meanwhile: the one who cancelled removes what was put in place.
             return Ok(true);
