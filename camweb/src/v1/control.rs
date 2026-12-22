@@ -555,6 +555,10 @@ pub fn action(s: &AppState, req: &Req) -> HResult {
             .fifo(cmd)
             .map_err(|e| super::http::internal(format!("recorder: {e}")))
     };
+    if name == "format_sd" {
+        // A file open here would keep the card from being unmounted.
+        s.v1.lengths.close_for_format();
+    }
     if let Some(r) = recorder::of(s)
         && matches!(name, "record_start" | "record_stop" | "photo" | "format_sd")
     {

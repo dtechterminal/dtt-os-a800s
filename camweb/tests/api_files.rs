@@ -994,6 +994,10 @@ fn settings_actions_network_update_and_factory_reset() {
     )
     .expect("format");
     assert!(fifo().iter().any(|l| l.ends_with("fifo: app 14")));
+    assert!(
+        !ts.state.v1.lengths.reading(),
+        "no clip is opened while cardv formats"
+    );
     let e = c
         .call_json("POST", &["actions", "dance"], &[], None)
         .expect_err("unknown");

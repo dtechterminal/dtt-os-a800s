@@ -56,15 +56,19 @@ const NEXT_READ: usize = 1024;
 /// for it, see [`crate::lengths`].
 pub fn mp4_duration(name: &Path) -> Result<f64, String> {
     File::open(name)
-        .and_then(|f| clip_length(&f))
+        .and_then(|f| clip_length(&f, || true))
         .map_err(|e| e.to_string())
 }
 
 /// [`mp4_duration`] of an open file. An error of kind `InvalidData` or `UnexpectedEof` is
-/// about what the file holds and stays until it changes; any other is the card's.
-pub fn clip_length(f: &File) -> io::Result<f64> {
+/// about what the file holds and stays until it changes; any other is the card's, or `go`,
+/// asked before each read, has said no.
+pub fn clip_length(f: &File, mut go: impl FnMut() -> bool) -> io::Result<f64> {
     let size = f.metadata()?.len();
     length_of(&mut Window::new(size, |off, buf: &mut [u8]| {
+        if !go() {
+            return Err(io::Error::other("stopped"));
+        }
         f.read_exact_at(buf, off)
     }))
 }

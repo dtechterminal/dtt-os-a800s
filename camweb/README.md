@@ -219,8 +219,13 @@ below was taken from firmware 2.2.31ww and the official app's DR2800 configurati
   and each sidecar folder of its clips once, asks for the size and date of its own files, and
   reads the first kilobyte of each saved clip's manifest (`reason`). Clip lengths it does not
   know are left out and read afterwards on a thread that exists only for that: one clip at a
-  time, newest first, 100 ms apart, nice 19 and idle I/O class, not while the recorder's writes
-  are slow, at most 400 waiting. They are kept in memory only, by size and date of the file.
+  time, newest first, 100 ms apart, nice 19 and idle I/O class, at most 400 waiting. It goes by
+  the status's `sd.state` (sampled every 2 s; recorderd's own, while with cardv nothing says
+  `slow`): while that is `slow` no further clip is opened (after 30 s of it the waiting ones are
+  dropped), and in any state but `ok`, `full` and `slow` the clip being read is closed at its next
+  read and the rest are dropped. `format_sd` does the same first, waits up to 2 s for the file to
+  be closed, and no clip is opened for 30 s, so that the card can be unmounted. Lengths are kept
+  in memory only, by size and date of the file.
 * **Time:** `PUT /api/v1/time` takes UTC plus offset, sets the system clock and the RTC to UTC
   and writes the zone file `utc_offset_s` in the data directory (CONTRACTS "Camera clock"). In
   recorderd boots camweb asks recorderd (`clock`) at start, after each clock jump and every 30 s

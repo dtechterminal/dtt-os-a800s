@@ -5,15 +5,18 @@
 //!
 //! They are read on one thread, a clip at a time with a pause in between, at the lowest CPU
 //! and idle I/O priority: the recorder writes to the same card. The thread exists only while
-//! something is asked for; nothing starts it but a listing. Lengths are kept in memory (not on
-//! the flash or the card), by path, size and modification time.
+//! something is asked for; nothing starts it but a listing. It waits while the recorder says the
+//! card is slow, and has no file open while the card is formatted ([`Lengths::card_state`],
+//! [`Lengths::close_for_format`]). Lengths are kept in memory (not on the flash or the card), by
+//! path, size and modification time.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{File, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::files::clip_length;
@@ -29,6 +32,11 @@ const PAUSE: Duration = Duration::from_millis(100);
 /// that waits is dropped (as a paused download, API.md §8.4).
 const SLOW_POLL: Duration = Duration::from_millis(250);
 const SLOW_MAX: Duration = Duration::from_secs(30);
+/// No clip is opened for this long after a format was asked for. The recorder answers before it
+/// unmounts the card and tries that for 3 s; by the end of this its status says how it went.
+const FORMAT_TIME: Duration = Duration::from_secs(30);
+/// How long a format waits for the clips being read to be closed: a read or two of a slow card.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
 /// A file modified this recently may still grow: its length is not read for the listing.
 const SETTLED: Duration = Duration::from_secs(10);
 
@@ -71,6 +79,17 @@ pub enum Length {
     Growing,
 }
 
+/// What the card's state allows.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Card {
+    #[default]
+    Free,
+    /// The recorder's writes are slow: what waits goes on waiting.
+    Slow,
+    /// Being formatted, missing or failing: nothing is opened, and what waits is dropped.
+    Away,
+}
+
 #[derive(Default)]
 struct Inner {
     kept: HashMap<PathBuf, (Stamp, Option<f64>)>,
@@ -78,25 +97,79 @@ struct Inner {
     waiting: BTreeSet<(String, PathBuf)>,
     /// The thread runs. Changed only under the lock, with `waiting` empty when it ends.
     running: bool,
+    card: Card,
+    /// A format was asked for ([`FORMAT_TIME`]).
+    closed_until: Option<Instant>,
+    /// Clips open now.
+    open: usize,
+}
+
+impl Inner {
+    /// No clip may be open.
+    fn closed(&self) -> bool {
+        self.card == Card::Away || self.closed_until.is_some_and(|t| Instant::now() < t)
+    }
 }
 
 /// The lengths read so far and the clips waiting to be read.
 #[derive(Default)]
 pub struct Lengths {
     inner: Mutex<Inner>,
-    /// The recorder's write latency (`V1::sd_latency_ms`).
-    latency_ms: Arc<AtomicU64>,
+    /// A clip was closed.
+    clip_closed: Condvar,
     #[cfg(test)]
-    reads: std::sync::atomic::AtomicUsize,
+    reads: AtomicUsize,
+}
+
+/// A clip is open; dropped after its file.
+struct Open<'a>(&'a Lengths);
+
+impl Drop for Open<'_> {
+    fn drop(&mut self) {
+        self.0.lock().open -= 1;
+        self.0.clip_closed.notify_all();
+    }
 }
 
 impl Lengths {
-    /// `latency_ms`: the recorder's write latency; nothing is read while the card is slow.
-    pub fn new(latency_ms: Arc<AtomicU64>) -> Lengths {
-        Lengths {
-            latency_ms,
-            ..Lengths::default()
+    /// The card's state as the status has it (`sd.state`, API.md §5.2), at every sample.
+    pub fn card_state(&self, state: &str) {
+        let mut g = self.lock();
+        g.card = match state {
+            "ok" | "full" => Card::Free,
+            "slow" => Card::Slow,
+            _ => Card::Away,
+        };
+        if g.card == Card::Away {
+            g.waiting.clear();
         }
+    }
+
+    /// Before the card is formatted: drops what waits, has the clips being read closed (at the
+    /// next read of each) and opens none for [`FORMAT_TIME`].
+    pub fn close_for_format(&self) {
+        let mut g = self.lock();
+        g.closed_until = Some(Instant::now() + FORMAT_TIME);
+        g.waiting.clear();
+        let _ = self
+            .clip_closed
+            .wait_timeout_while(g, CLOSE_WAIT, |g| g.open > 0);
+    }
+
+    /// Whether clips are read now: the card is neither slow nor away, and no format is due.
+    pub fn reading(&self) -> bool {
+        let g = self.lock();
+        g.card == Card::Free && !g.closed()
+    }
+
+    /// Announces a clip about to be opened; `None` when none may be.
+    fn open(&self) -> Option<Open<'_>> {
+        let mut g = self.lock();
+        if g.closed() {
+            return None;
+        }
+        g.open += 1;
+        Some(Open(self))
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -120,6 +193,12 @@ impl Lengths {
 
     /// The length, read now if it is not known (a request for one clip).
     pub fn read(&self, path: &Path) -> Option<f64> {
+        self.read_with(path, || {})
+    }
+
+    /// [`Lengths::read`]; `before` is called before each read of the file.
+    fn read_with(&self, path: &Path, mut before: impl FnMut()) -> Option<f64> {
+        let _open = self.open()?;
         // One open file from here on: its state and its contents belong together.
         let f = File::open(path).ok()?;
         let md = f.metadata().ok()?;
@@ -131,7 +210,11 @@ impl Lengths {
         random_access(&f);
         #[cfg(test)]
         self.reads.fetch_add(1, Ordering::Relaxed);
-        let d = match clip_length(&f) {
+        let go = || {
+            before();
+            !self.lock().closed()
+        };
+        let d = match clip_length(&f, go) {
             Ok(d) => Some(d),
             Err(e)
                 if matches!(
@@ -141,7 +224,7 @@ impl Lengths {
             {
                 None
             }
-            // The card's fault, not the clip's: the next listing asks again.
+            // The card's fault, or stopped for a format: the next listing asks again.
             Err(_) => return None,
         };
         let stamp = Stamp::of(&md);
@@ -173,6 +256,9 @@ impl Lengths {
     /// Queues `paths`. True when the caller has to start the thread.
     fn add(&self, paths: Vec<PathBuf>) -> bool {
         let mut g = self.lock();
+        if g.closed() {
+            return false;
+        }
         for p in paths {
             let when = p
                 .file_name()
@@ -216,11 +302,12 @@ impl Lengths {
         }
     }
 
-    /// Waits while the recorder's writes are slow; false if they stay so.
+    /// Waits while the recorder's writes are slow; false if they stay so, or no clip may be
+    /// opened.
     fn card_is_free(&self) -> bool {
         let since = Instant::now();
-        while self.latency_ms.load(Ordering::Relaxed) > crate::v1::SD_LATENCY_LIMIT_MS {
-            if since.elapsed() >= SLOW_MAX {
+        while !self.reading() {
+            if self.lock().closed() || since.elapsed() >= SLOW_MAX {
                 return false;
             }
             std::thread::sleep(SLOW_POLL);
@@ -439,14 +526,90 @@ pub(crate) mod tests {
     #[test]
     fn nothing_is_read_while_the_card_is_slow() {
         let d = Dir::new("slow");
-        let latency = Arc::new(AtomicU64::new(crate::v1::SD_LATENCY_LIMIT_MS + 1));
-        let l = Arc::new(Lengths::new(latency.clone()));
+        let l = Arc::new(Lengths::default());
         let a = d.clip(1, 60);
+        l.card_state("slow");
         l.want(vec![a.clone()]);
         std::thread::sleep(PAUSE);
         assert_eq!(l.reads(), 0);
-        latency.store(0, Ordering::Relaxed);
+        // A full card is read as any other.
+        l.card_state("full");
         l.wait_idle();
         assert_eq!(known(&l, &a), Length::Known(60.0));
+    }
+
+    #[test]
+    fn a_card_that_is_away_ends_the_reading_and_takes_no_new_clips() {
+        let d = Dir::new("away");
+        let a = d.clip(1, 60);
+        for state in ["formatting", "missing", "error", "needs_format"] {
+            let l = Arc::new(Lengths::default());
+            assert!(l.add(vec![a.clone()]));
+            l.card_state(state);
+            assert!(l.lock().waiting.is_empty(), "{state}");
+            assert!(!l.add(vec![a.clone()]), "{state}");
+            // The thread, which had taken the clip already.
+            assert!(!l.card_is_free(), "{state}");
+            assert_eq!(l.read(&a), None, "{state}");
+            assert_eq!(l.next(), None);
+            assert_eq!(l.reads(), 0);
+            l.card_state("ok");
+            l.want(vec![a.clone()]);
+            l.wait_idle();
+            assert_eq!(known(&l, &a), Length::Known(60.0), "{state}");
+        }
+    }
+
+    #[test]
+    fn a_clip_being_read_is_closed_at_its_next_read() {
+        let d = Dir::new("midway");
+        let l = Lengths::default();
+        // Boxes too far apart for one read: `moov` is the last of ten.
+        let far = [(4096u32).to_be_bytes().as_slice(), b"free", &[0; 4088]].concat();
+        let p = d.clip(1, 60);
+        std::fs::write(&p, [far.repeat(10), mp4(60)].concat()).unwrap();
+        set_age(&p, OLD);
+        let mut asked = 0;
+        let got = l.read_with(&p, || {
+            asked += 1;
+            if asked == 3 {
+                l.card_state("formatting");
+            }
+        });
+        assert_eq!((got, asked), (None, 3));
+        assert_eq!(l.lock().open, 0);
+        // Nothing wrong is kept of it.
+        l.card_state("ok");
+        assert_eq!(known(&l, &p), Length::Unread);
+        assert_eq!(l.read(&p), Some(60.0));
+    }
+
+    #[test]
+    fn a_format_waits_until_the_open_clip_is_closed() {
+        let d = Dir::new("format");
+        let l = Lengths::default();
+        let a = d.clip(1, 60);
+        assert!(l.add(vec![a.clone()]));
+        let open = l.open().unwrap();
+        std::thread::scope(|s| {
+            let format = s.spawn(|| {
+                l.close_for_format();
+                l.lock().open
+            });
+            while l.reading() {
+                std::thread::yield_now();
+            }
+            drop(open);
+            assert_eq!(format.join().unwrap(), 0, "went on with a clip open");
+        });
+        assert!(l.lock().waiting.is_empty());
+        // The status may still say `ok`: the format has only been asked for.
+        l.card_state("ok");
+        assert!(!l.add(vec![a.clone()]));
+        assert_eq!(l.read(&a), None);
+        assert_eq!(l.reads(), 0);
+        // Its time is over.
+        l.lock().closed_until = Some(Instant::now());
+        assert_eq!(l.read(&a), Some(60.0));
     }
 }
