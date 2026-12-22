@@ -1194,7 +1194,10 @@ fn delete_on_card(
         drop_hashes(w, root, files, before_job);
     }
     files.append(&mut clip.twins);
-    files.sort_by_key(|f| f.starts_with("Event/"));
+    let (event, mut first): (Vec<String>, Vec<String>) =
+        files.drain(..).partition(|f| f.starts_with("Event/"));
+    first.extend(event);
+    *files = first;
     for f in files.iter() {
         let _ = std::fs::remove_file(root.join(f));
     }
