@@ -343,6 +343,9 @@ pub trait AudioSource: Send {
     /// The next frame (blocking); `None` at the end. An error is retried like a video
     /// source's ([`VideoSource::next_au`]).
     fn next_frame(&mut self) -> io::Result<Option<AudioFrame>>;
+    /// The feed left the source unread for a while (sound recording off, `mic_idle`) and
+    /// reads on: what has waited in it since is old sound, not to be handed out.
+    fn resumed(&mut self) {}
 }
 
 /// The hardware JPEG encoder (on the I6E: an `MI_VENC` channel in JPEG mode fed from a VPE

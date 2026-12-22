@@ -347,16 +347,28 @@ pub fn uptime() -> String {
 pub static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 extern "C" fn on_stop_signal(_sig: libc::c_int) {
-    // Only an atomic store: async-signal-safe.
+    // Async-signal-safe: an atomic store, and one write(2) to the engine's bell, whose
+    // `errno` the interrupted code must not see.
     STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+    // SAFETY: the thread's own errno, valid for as long as the thread runs.
+    unsafe {
+        #[cfg(target_os = "linux")]
+        let errno = libc::__errno_location();
+        #[cfg(not(target_os = "linux"))]
+        let errno = libc::__error();
+        let kept = *errno;
+        crate::bell::ring_engine();
+        *errno = kept;
+    }
 }
 
 /// Makes SIGTERM (supervisor stop) and SIGINT set [`STOP`] instead of killing the process,
-/// so the camera run can close its files and tear the MI pipelines down.
+/// so the camera run can close its files and tear the MI pipelines down. An engine that
+/// waits out a batch sees it at once ([`crate::bell`]).
 pub fn install_stop_signals() {
     let handler: extern "C" fn(libc::c_int) = on_stop_signal;
     for sig in [libc::SIGTERM, libc::SIGINT] {
-        // SAFETY: installs a handler that only stores to an atomic.
+        // SAFETY: installs a handler that only does what a handler may.
         unsafe {
             libc::signal(sig, handler as libc::sighandler_t);
         }

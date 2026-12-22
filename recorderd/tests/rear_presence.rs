@@ -14,6 +14,7 @@ use common::{mp4s, probe, tempdir};
 use dtt_core::events::EventKind;
 use dtt_core::media::Camera;
 use recorderd::engine::{Engine, Input, Push};
+use recorderd::hal::StreamId;
 use recorderd::presence::{PresenceConfig, Prompter, Rear};
 use recorderd::runner::{Hook, SimOptions, queue, run_merged};
 use serde_json::Value;
@@ -434,5 +435,56 @@ fn an_unplugged_rear_is_not_counted_as_writer_drops() {
         seen[2].2 > seen[1].2,
         "the front is still budgeted: {seen:?}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What the engine sees with `engine_batch_ms`: none of the frames of a rear that is not
+/// recorded, and as the first one after the camera is back the key frame its new file
+/// begins with. The time without a camera is no gap in the files, though no skipped frame
+/// said so.
+#[test]
+fn a_rear_that_is_back_with_a_key_frame_follows_no_other_frame() {
+    let dir = tempdir("rear-key");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let env = recorderd::simulation::build(&common::spec(20), &sd, &data).unwrap();
+    let mut e = env.engine;
+    e.set_rear_presence(status_only());
+    let mut rear = Vec::new();
+    let mut front = Vec::new();
+    for mut v in env.sources.video {
+        let stream = v.info().stream;
+        while let Some(au) = v.next_au().unwrap() {
+            match stream {
+                s if s == StreamId::REAR_MAIN => rear.push(au),
+                s if s == StreamId::FRONT_MAIN => front.push(au),
+                _ => {}
+            }
+        }
+    }
+    // The poller's reads from 0 to 5 s say 2, to 10 s 1, then 2 again.
+    let (mut rear, mut next) = (rear.into_iter().peekable(), 0);
+    for f in front {
+        let t = f.pts_us;
+        while next <= t {
+            let on = !(5_000_000..10_000_000).contains(&next);
+            e.handle(Input::RearSignal(next, Some(if on { 2 } else { 1 })));
+            next += 500_000;
+        }
+        let begins = f.key;
+        e.handle(Input::Video(f));
+        while let Some(r) = rear.next_if(|r| r.pts_us <= t) {
+            let rejoins = r.key && begins;
+            let recorded = e.rear_presence() == Rear::Connected
+                && (rejoins || e.ledger_status(true)["streams"]["rear_main"]["in_flight"] != 0);
+            if recorded {
+                e.handle(Input::Video(r));
+            }
+        }
+    }
+    let row = e.ledger_status(true)["streams"]["rear_main"].clone();
+    e.shutdown();
+    assert_eq!(mp4s(&sd.join("Normal/Back")).len(), 2, "{row}");
+    assert_eq!(row["not_recorded"], 0, "every frame it was given: {row}");
+    assert_eq!(row["file_pts"]["gaps"], 0, "{row}");
     let _ = std::fs::remove_dir_all(&dir);
 }
