@@ -1558,6 +1558,13 @@ impl Shell {
                 body: msg.body.clone(),
                 keys: ok_key,
             },
+            Screen::Wait => Page {
+                band: self.ruled("FORGET ALL PHONES"),
+                lead: Lead::Word("PLEASE WAIT".into()),
+                line: Some("Forgetting all phones.".into()),
+                body: vec!["This can take a few seconds.".into()],
+                keys: [None, None, None, None],
+            },
             Screen::Info(i) => self.info_page(*i, back_key),
             Screen::Home
             | Screen::Menu(_)

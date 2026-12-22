@@ -879,6 +879,7 @@ pub fn run(cfg: Config) -> io::Result<()> {
         settings,
         Some(cfg.settings.clone()),
     );
+    shell.set_clock(move || now(start).mono_ms);
     // The key device, and whether its events carry the time `start_mono` is on.
     let mut keys: Option<(File, bool)> = None;
     let mut keys_retry = Instant::now();

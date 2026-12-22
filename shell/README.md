@@ -280,7 +280,9 @@ is not known: the A800S has four keys under the screen and a power key. `k3` is 
 does it, camweb asks). The answer page says "The Wi-Fi password changed." only when camweb says
 `"rotated":true`, else "The Wi-Fi password did not change." and to do it again, which works with no
 phone left in the list too. The page that asks promises the change only while netd's `wifi`
-section is there. *Show* on the Wi-Fi page asks for the password each time.
+section is there. While camweb works (seconds, when netd is busy) the screen says "Please wait", and
+keys pressed before the answer page shows are ignored, so they cannot close it unread (by the
+kernel's event times; a driver that refuses that clock gives none). *Show* on the Wi-Fi page asks for the password each time.
 
 ## Phase 0 items
 

@@ -1781,6 +1781,99 @@ fn forget_all_without_an_answer_does_not_say_it_is_done() {
     assert!(has(&s, "The Wi-Fi password may not have changed."));
 }
 
+/// A slow answer: the screen says to wait, and a key pressed meanwhile does not close the page
+/// with the answer, whichever way *Forget all* was asked for. A press after it does.
+#[test]
+fn keys_pressed_while_forget_all_waits_do_not_close_its_answer() {
+    use crate::sim::FakeCtl;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    /// camweb takes 6 s; `shown` is what the panel showed meanwhile.
+    struct Slow {
+        fakes: FakeCtl,
+        clock: Rc<Cell<u64>>,
+        panel: Rc<RefCell<crate::sim::Panel>>,
+        shown: Rc<RefCell<Vec<u8>>>,
+    }
+    impl Ctl for Slow {
+        fn send(&mut self, to: Service, cmd: &str) -> io::Result<Value> {
+            if cmd == "forget-all" {
+                *self.shown.borrow_mut() = self.panel.borrow().fb.clone();
+                self.clock.set(self.clock.get() + 6_000);
+            }
+            self.fakes.send(to, cmd)
+        }
+    }
+
+    for hold in [false, true] {
+        let st = Settings {
+            forget_all_hold: true,
+            ..Settings::default()
+        };
+        let mut s = Sim::new(PixelFormat::Argb4444, st);
+        netd_runs(&mut s);
+        s.fakes.borrow_mut().rotates = false;
+        if !hold {
+            ask_forget_all(&mut s);
+        }
+        let clock = Rc::new(Cell::new(0));
+        let shown = Rc::new(RefCell::new(Vec::new()));
+        s.shell.ctl = Box::new(Slow {
+            fakes: FakeCtl(s.fakes.clone()),
+            clock: clock.clone(),
+            panel: s.panel.clone(),
+            shown: shown.clone(),
+        });
+        let c = clock.clone();
+        s.shell.set_clock(move || c.get());
+        let at = |ms: u64| Now {
+            mono_ms: ms,
+            unix_s: crate::sim::T0_UNIX + (ms / 1000) as i64,
+        };
+        let t = s.t + if hold { 10_000 } else { 100 };
+        clock.set(t);
+        if hold {
+            s.shell.on_key(Key::K3, true, at(s.t));
+            s.shell.on_timer(at(t));
+            s.shell.on_key_at(Key::K3, false, t + 500, at(t + 6_010));
+        } else {
+            s.shell.on_key(Key::K4, true, at(s.t));
+            s.shell.on_key(Key::K4, false, at(t));
+        }
+        assert!(sent(&s, "Camweb forget-all"));
+
+        // Pressed during the wait, read after it; the last one is let go after the answer.
+        let late = at(t + 6_020);
+        for (key, down, up) in [
+            (Key::K4, 1_000, 1_100),
+            (Key::Power, 2_000, 2_100),
+            (Key::K4, 5_900, 6_015),
+        ] {
+            s.shell.on_key_at(key, true, t + down, late);
+            s.shell.on_key_at(key, false, t + up, late);
+        }
+        s.shell.on_timer(late);
+        assert!(s.panel.borrow().on);
+        assert!(
+            has(&s, "The Wi-Fi password did not change."),
+            "{:?}",
+            texts(&s)
+        );
+        // The answer has been read.
+        s.shell.on_key_at(Key::K4, true, t + 7_000, at(t + 7_000));
+        s.shell.on_key_at(Key::K4, false, t + 7_100, at(t + 7_100));
+        assert!(!matches!(s.shell.screen(), Screen::Message { .. }));
+        assert!(!s.shell.stack.contains(&Screen::Wait));
+
+        // While it waited the panel showed the page that says so.
+        s.shell.push(Screen::Wait);
+        s.shell.on_timer(at(t));
+        assert!(has(&s, "PLEASE WAIT"), "{:?}", texts(&s));
+        assert!(*shown.borrow() == s.panel.borrow().fb, "the wait page");
+    }
+}
+
 /// Without netd nobody can change the password: the page that asks does not promise it.
 #[test]
 fn forget_all_promises_a_new_password_only_with_netd() {
