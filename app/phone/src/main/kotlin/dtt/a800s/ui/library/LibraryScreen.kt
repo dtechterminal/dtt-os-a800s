@@ -69,6 +69,8 @@ import dtt.a800s.ui.common.SavedFiles
 import dtt.a800s.ui.common.SubScreen
 import dtt.a800s.ui.common.rememberUserGate
 import dtt.a800s.ui.haptics.HapticEvent
+import dtt.a800s.ui.haptics.HapticOutcomes
+import dtt.a800s.ui.haptics.onClick
 import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.LocalFixedColors
@@ -110,12 +112,13 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
         rows.place(old, visible)?.let { list.requestScrollToItem(it.item, it.offset) }
     }
     LaunchedEffect(vm) { vm.share.collect { context.startActivity(files.share(it, "video/mp4")) } }
+    HapticOutcomes(vm.outcomes)
     SubScreen(
         title = "Library",
         onBack = if (ui.selecting) vm::clearSelection else onBack,
         scroll = false,
         actions = {
-            if (!ui.selecting) IconButton(onClick = { haptics.perform(HapticEvent.Tick); onPlace() }, modifier = Modifier.size(48.dp)) {
+            if (!ui.selecting) IconButton(onClick = onPlace, modifier = Modifier.size(48.dp)) {
                 Icon(
                     DttIcons.Gps, contentDescription = "Find clips near a place", modifier = Modifier.size(22.dp),
                     tint = if (ui.near != null) MaterialTheme.colorScheme.primary else LocalContentColor.current,
@@ -138,7 +141,7 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
     ) {
         LazyRow(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ui.near?.let { n -> item(key = "near") { PlacePill(n, onPlace) { haptics.perform(HapticEvent.Tick); vm.clearPlace() } } }
-            items(LibraryFilter.entries) { f -> FilterPill(f.label, ui.filter == f) { haptics.perform(HapticEvent.Tick); vm.setFilter(f) } }
+            items(LibraryFilter.entries) { f -> FilterPill(f.label, ui.filter == f) { vm.setFilter(f) } }
         }
         ui.busy?.let { b ->
             Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
@@ -172,7 +175,7 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
                     if (ui.saved.isNotEmpty()) {
                         item(key = LibraryRows.SAVED) { GroupHeader("Saved on this phone", if (ui.saved.size == 1) "1 file" else "${ui.saved.size} files") }
                         items(ui.saved, key = { LibraryRows.savedKey(it.name) }) { f ->
-                            SavedRow(f) { runCatching { context.startActivity(files.open(f.file)) } }
+                            SavedRow(f) { haptics.perform(HapticEvent.Press); runCatching { context.startActivity(files.open(f.file)) } }
                         }
                     }
                 }
@@ -256,7 +259,8 @@ private fun SavedRow(f: SavedFiles.Saved, onOpen: () -> Unit) {
 @Composable
 internal fun FilterPill(label: String, on: Boolean, onClick: () -> Unit) {
     val s = MaterialTheme.colorScheme
-    Box(Modifier.padding(vertical = 4.dp).clickable(role = Role.Tab, onClick = onClick).semantics { selected = on }) {
+    val haptics = rememberHaptics()
+    Box(Modifier.padding(vertical = 4.dp).clickable(role = Role.Tab) { if (!on) haptics.perform(HapticEvent.Tick); onClick() }.semantics { selected = on }) {
         Row(
             Modifier.height(36.dp).clip(RoundedCornerShape(10.dp))
                 .then(if (on) Modifier.background(s.secondaryContainer) else Modifier.border(1.dp, s.outline, RoundedCornerShape(10.dp)))
@@ -340,7 +344,8 @@ private fun Tile(
         modifier.aspectRatio(1f).clip(shape).background(if (picture == null) s.surfaceContainerHigh else Color.Black)
             .combinedClickable(
                 onClickLabel = if (selecting) "Select" else "Open", onLongClickLabel = "Select", role = Role.Button,
-                onLongClick = onLongClick, onClick = onClick,
+                // [onLongClick] gives its own.
+                onLongClick = onLongClick, hapticFeedbackEnabled = false, onClick = onClick,
             )
             .semantics { this.selected = selected; contentDescription = description },
     ) {
@@ -407,7 +412,7 @@ private fun SelectionBar(label: String, modifier: Modifier, onSave: () -> Unit, 
 @Composable
 private fun BarIcon(icon: ImageVector, description: String, onClick: () -> Unit) {
     Box(
-        Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = description },
+        Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = rememberHaptics().onClick(action = onClick)).semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(22.dp)) }
 }

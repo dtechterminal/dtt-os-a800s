@@ -47,6 +47,7 @@ import dtt.a800s.ui.common.GroupButton
 import dtt.a800s.ui.common.SubScreen
 import dtt.a800s.ui.common.groupShape
 import dtt.a800s.ui.common.rememberUserGate
+import dtt.a800s.ui.haptics.HapticOutcomes
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.Txt
 import kotlinx.coroutines.Dispatchers
@@ -56,10 +57,11 @@ import kotlinx.coroutines.withContext
 /**
  * One result: the time, GPS quality and what lowered it, the road grade with a level-road
  * estimate, speed graphs, splits (and a timeslip for distance tests), a power estimate for the
- * garage car, laps, the clips that recorded it, and share, export and delete.
+ * garage car, laps, the clips that recorded it, and share, export and delete. [onDeleted]: the
+ * result is gone, so the screen closes by itself.
  */
 @Composable
-fun PerfResultScreen(vm: PerfResultViewModel, files: DeviceFiles, onBack: () -> Unit, onClip: (clipId: String, atS: Double) -> Unit) {
+fun PerfResultScreen(vm: PerfResultViewModel, files: DeviceFiles, onBack: () -> Unit, onDeleted: () -> Unit = onBack, onClip: (clipId: String, atS: Double) -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val gate = rememberUserGate()
@@ -67,7 +69,8 @@ fun PerfResultScreen(vm: PerfResultViewModel, files: DeviceFiles, onBack: () -> 
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(vm) { vm.share.collect { context.startActivity(files.share(listOf(it.file), it.mime)) } }
     LaunchedEffect(vm) { vm.messages.collect { snackbar.showSnackbar(it) } }
-    LaunchedEffect(ui.deleted) { if (ui.deleted) onBack() }
+    HapticOutcomes(vm.outcomes)
+    LaunchedEffect(ui.deleted) { if (ui.deleted) onDeleted() }
     val s = MaterialTheme.colorScheme
     Box(Modifier.fillMaxSize()) {
         SubScreen(ui.detail?.result?.let(PerfFormat::title) ?: "Result", onBack) {

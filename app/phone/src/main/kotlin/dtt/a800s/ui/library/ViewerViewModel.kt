@@ -25,6 +25,7 @@ import dtt.a800s.transfer.TransferPath
 import dtt.a800s.transfer.TransferStatus
 import dtt.a800s.transfer.TransferWords
 import dtt.a800s.ui.common.DeviceFiles
+import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.trips.TripsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -124,6 +125,14 @@ data class PlaybackUi(
     val fetching: Boolean get() = !playing && error == null
 }
 
+/** The full quality took the preview's place, or did not come; or nothing plays at all. */
+internal fun playbackHaptic(before: PlaybackUi?, now: PlaybackUi?): HapticEvent? = when {
+    now == null -> null
+    now.error != null -> if (before?.error == null) HapticEvent.Error else null
+    before?.upgrading != true || now.upgrading || !now.playing || now.side != before.side -> null
+    else -> if (now.lowRes) HapticEvent.Error else HapticEvent.Success
+}
+
 /** Video that must be there before a clip that still downloads takes the place of the picture. */
 private const val AHEAD_MS = 1_500L
 
@@ -187,6 +196,9 @@ class ViewerViewModel(
     val ui: StateFlow<ViewerUi> = _ui.asStateFlow()
     private val _share = MutableSharedFlow<Pair<List<File>, String>>(extraBufferCapacity = 1)
     val share: SharedFlow<Pair<List<File>, String>> = _share.asSharedFlow()
+    private val _outcomes = MutableSharedFlow<HapticEvent>(extraBufferCapacity = 4)
+    /** What the user asked for is done or failed, to be felt; playing is [playbackHaptic]'s. */
+    val outcomes: SharedFlow<HapticEvent> = _outcomes.asSharedFlow()
 
     init {
         viewModelScope.launch { session.features.collect { f -> _ui.update { it.copy(features = f) } } }
@@ -438,6 +450,7 @@ class ViewerViewModel(
             else -> null
         }
         _ui.update { it.copy(busy = null, progress = null, message = message ?: it.message) }
+        if (s is TransferStatus.Done) _outcomes.tryEmit(HapticEvent.Success) else if (s is TransferStatus.Failed) _outcomes.tryEmit(HapticEvent.Error)
         if (thenShare && s is TransferStatus.Done) _share.tryEmit(s.saved.mapNotNull { it.file } to "video/mp4")
     }
 
@@ -451,11 +464,13 @@ class ViewerViewModel(
             try {
                 val pack = repo.buildIncidentPack(listOf(c.id), dir.sink(file))
                 _ui.update { it.copy(busy = null, pack = pack) }
+                _outcomes.tryEmit(if (pack.allVerified) HapticEvent.Success else HapticEvent.Error)
                 if (pack.allVerified) _share.tryEmit(listOf(file) to "application/zip")
                 else _ui.update { it.copy(message = "Verification failed: the pack was not shared") }
             } catch (e: CameraApiException) {
                 AppLog.w("DttLibrary", "incident pack: ${e.message}")
                 _ui.update { it.copy(busy = null, message = "Incident pack failed (${e.code})") }
+                _outcomes.tryEmit(HapticEvent.Error)
             }
         }
     }
@@ -466,6 +481,7 @@ class ViewerViewModel(
             try {
                 val r = repo.notAnEvent(listOf(c.id))
                 val newId = r.moved[c.id]
+                _outcomes.tryEmit(if (newId != null) HapticEvent.Success else HapticEvent.Error)
                 if (newId != null) {
                     clipId = newId
                     _ui.update { it.copy(message = "Moved back to normal clips; it can be overwritten") }
@@ -478,6 +494,7 @@ class ViewerViewModel(
             } catch (e: CameraApiException) {
                 AppLog.w("DttLibrary", "unlock: ${e.message}")
                 _ui.update { it.copy(message = "Couldn't unlock (${e.code})") }
+                _outcomes.tryEmit(HapticEvent.Error)
             }
         }
     }
@@ -489,9 +506,11 @@ class ViewerViewModel(
                 val at = startOf(c).plusSeconds(((c.durationS ?: 60.0) / 2).toLong())
                 repo.markMoment(at = at)
                 _ui.update { it.copy(message = "Locking this clip, front and rear") }
+                _outcomes.tryEmit(HapticEvent.Success)
             } catch (e: CameraApiException) {
                 AppLog.w("DttLibrary", "lock: ${e.message}")
                 _ui.update { it.copy(message = "Couldn't lock (${e.code})") }
+                _outcomes.tryEmit(HapticEvent.Error)
             }
         }
     }

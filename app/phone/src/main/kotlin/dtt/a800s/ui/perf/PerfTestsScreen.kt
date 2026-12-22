@@ -37,6 +37,8 @@ import dtt.a800s.ui.common.GroupButton
 import dtt.a800s.ui.common.Segmented
 import dtt.a800s.ui.common.SubScreen
 import dtt.a800s.ui.common.groupShape
+import dtt.a800s.ui.haptics.HapticEvent
+import dtt.a800s.ui.haptics.HapticOutcomes
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.Txt
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -85,6 +87,9 @@ class PerfTestsViewModel(
     val done: SharedFlow<Unit> = _done.asSharedFlow()
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
+    private val _outcomes = MutableSharedFlow<HapticEvent>(extraBufferCapacity = 4)
+    /** The camera took or refused the test, to be felt. */
+    val outcomes: SharedFlow<HapticEvent> = _outcomes.asSharedFlow()
 
     val ui: StateFlow<TestsUi> = combine(session.state, store.settings, form, busy) { s, set, f, b ->
         TestsUi(set.speedUnit, s?.performance?.test, f, b)
@@ -110,8 +115,10 @@ class PerfTestsViewModel(
             busy.value = true
             try {
                 repo.setPerformanceTest(t)
+                _outcomes.tryEmit(HapticEvent.Success)
                 _done.tryEmit(Unit)
             } catch (e: CameraApiException) {
+                _outcomes.tryEmit(HapticEvent.Error)
                 _messages.tryEmit(e.message?.substringAfter(": ")?.takeIf { e.code == "invalid_value" } ?: PerfMath.errorText(e.code))
             } finally {
                 busy.value = false
@@ -134,10 +141,12 @@ class PerfTestsViewModel(
     }
 }
 
+/** [onChosen]: the camera has the test, so the screen closes by itself. */
 @Composable
-fun PerfTestsScreen(vm: PerfTestsViewModel, onBack: () -> Unit, onMessage: (String) -> Unit = {}) {
+fun PerfTestsScreen(vm: PerfTestsViewModel, onBack: () -> Unit, onChosen: () -> Unit = onBack, onMessage: (String) -> Unit = {}) {
     val ui by vm.ui.collectAsStateWithLifecycle()
-    LaunchedEffect(vm) { vm.done.collect { onBack() } }
+    HapticOutcomes(vm.outcomes)
+    LaunchedEffect(vm) { vm.done.collect { onChosen() } }
     LaunchedEffect(vm) { vm.messages.collect(onMessage) }
     SubScreen("Tests", onBack) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -219,8 +228,8 @@ private fun Stepper(label: String, value: Int, unit: String, step: Int, onChange
             Txt("$value $unit", Dt.style(22f, 650, tabular = true), color = s.onSurface)
         }
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            GroupButton("−", null, { onChange((value - step).coerceAtLeast(0)) }, 0, 2, height = 48.dp, contentDescription = "$label down $step")
-            GroupButton("+", null, { onChange(value + step) }, 1, 2, height = 48.dp, contentDescription = "$label up $step")
+            GroupButton("−", null, { onChange((value - step).coerceAtLeast(0)) }, 0, 2, height = 48.dp, contentDescription = "$label down $step", haptic = HapticEvent.Tick)
+            GroupButton("+", null, { onChange(value + step) }, 1, 2, height = 48.dp, contentDescription = "$label up $step", haptic = HapticEvent.Tick)
         }
     }
 }

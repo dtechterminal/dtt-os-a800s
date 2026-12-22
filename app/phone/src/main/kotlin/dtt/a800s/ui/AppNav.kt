@@ -3,6 +3,9 @@ package dtt.a800s.ui
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.navigationevent.NavigationEventTransitionState
 import androidx.compose.runtime.remember
+import androidx.lifecycle.Lifecycle
+import dtt.a800s.ui.haptics.HapticChanges
+import dtt.a800s.ui.haptics.linkHaptic
 import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.haptics.HapticEvent
 import android.os.Build
@@ -172,8 +175,13 @@ fun AppNav(
         }
     }
     fun pop() { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) }
-    // Taps that navigate buzz here, once for every screen; the back gesture has its own haptics
-    // ([BackGestureHaptics]), so NavDisplay's onBack pops without one.
+    // The link came or went while the user looks at the app. Pairing has its own outcome.
+    HapticChanges(session.connection, during = Lifecycle.State.RESUMED) { before, now ->
+        linkHaptic(before, now).takeIf { backStack.lastOrNull() != Routes.Pair }
+    }
+    // Taps that navigate buzz here, once for every screen, also when the tapped component already
+    // did ([Haptics]); the back gesture has its own haptics ([BackGestureHaptics]), so NavDisplay's
+    // onBack pops without one, and so does a screen that closes by itself.
     fun go(k: NavKey) { haptics.perform(HapticEvent.Press); backStack.add(k) }
     fun back() { haptics.perform(HapticEvent.Press); pop() }
 
@@ -228,14 +236,14 @@ fun AppNav(
                 ),
             )
         }
-        entry<Routes.PerfTests> { PerfTestsScreen(viewModel { PerfTestsViewModel(session, c.repository, c.perf) }, ::back) }
+        entry<Routes.PerfTests> { PerfTestsScreen(viewModel { PerfTestsViewModel(session, c.repository, c.perf) }, ::back, onChosen = ::pop) }
         entry<Routes.PerfLaps> { PerfLapsScreen(viewModel { PerfLapsViewModel(session, c.repository, c.perf) }, ::back) }
         entry<Routes.PerfHistory> {
             PerfHistoryScreen(viewModel { PerfHistoryViewModel(c.repository, session, c.perf) }, ::back) { go(Routes.PerfResult(it)) }
         }
         entry<Routes.PerfResult> { k ->
             val vm = viewModel { PerfResultViewModel(k.id, c.repository, session, c.perf, c.files.perf) }
-            PerfResultScreen(vm, c.files, ::back) { id, atS -> go(Routes.Viewer(id, atS)) }
+            PerfResultScreen(vm, c.files, ::back, onDeleted = ::pop) { id, atS -> go(Routes.Viewer(id, atS)) }
         }
         entry<Routes.Garage> { GarageScreen(viewModel { GarageViewModel(c.perf) }, ::back) }
         entry<Routes.Settings> {
@@ -270,7 +278,6 @@ fun AppNav(
         entry<Routes.Pair> {
             val vm = viewModel { PairingViewModel(c.repository, c.link, c.pairingStore, session, clientName(), startNote = c.pairNote.getAndUpdate { null }) }
             PairScreen(vm, vm.associationUi, c.fakeCamera) {
-                haptics.perform(HapticEvent.Success)
                 backStack.clear()
                 backStack.add(Routes.Home)
             }

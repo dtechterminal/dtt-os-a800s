@@ -12,9 +12,13 @@ import dtt.a800s.speedcam.SpeedcamPush
 import dtt.a800s.speedcam.SpeedcamVersion
 import dtt.a800s.speedcam.SpeedcamVoices
 import dtt.a800s.speedcam.Trigger
+import dtt.a800s.ui.haptics.HapticEvent
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -166,6 +170,10 @@ class SpeedcamsViewModel(
         SpeedcamText.ui(s, c, cam, clock(), carried = packs, voiceLanguage = language)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SpeedcamText.ui(refresher.state.value, false, push.camera.value, clock()))
 
+    private val _outcomes = MutableSharedFlow<HapticEvent>(extraBufferCapacity = 1)
+    /** How "Check now" ended, to be felt; the checks in the background are silent. */
+    val outcomes: SharedFlow<HapticEvent> = _outcomes.asSharedFlow()
+
     init {
         viewModelScope.launch { carried.value = push.carriedVoices() }
     }
@@ -184,6 +192,11 @@ class SpeedcamsViewModel(
     fun checkNow() {
         viewModelScope.launch {
             val r = refresher.refresh(Trigger.MANUAL)
+            when (r) {
+                is RefreshOutcome.Updated, RefreshOutcome.Unchanged -> _outcomes.tryEmit(HapticEvent.Success)
+                is RefreshOutcome.Failed -> _outcomes.tryEmit(HapticEvent.Error)
+                is RefreshOutcome.Skipped -> Unit
+            }
             if (r !is RefreshOutcome.Updated) push.poke() // a new list reaches the camera by itself
             tick.value++
         }

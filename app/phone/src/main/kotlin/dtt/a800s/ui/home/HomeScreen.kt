@@ -119,6 +119,10 @@ import dtt.a800s.ui.common.PictureIconButton
 import dtt.a800s.ui.common.PicturePill
 import dtt.a800s.ui.common.rememberLocalNetworkGate
 import dtt.a800s.ui.common.rememberUserGate
+import dtt.a800s.ui.haptics.HapticEvent
+import dtt.a800s.ui.haptics.HapticOutcomes
+import dtt.a800s.ui.haptics.onClick
+import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.library.clipLabel
 import dtt.a800s.ui.library.rememberThumb
 import dtt.a800s.ui.theme.Dt
@@ -173,6 +177,7 @@ fun HomeScreen(vm: HomeViewModel, nav: HomeNav) {
     }
     LaunchedEffect(raised) { vm.setSheetRaised(raised) }
     LaunchedEffect(vm) { vm.messages.collect { snackbar.showSnackbar(it) } }
+    HapticOutcomes(vm.outcomes)
 
     val density = LocalDensity.current
     val statusTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
@@ -291,7 +296,7 @@ private fun Hero(ui: HomeUi, p: PictureController.Picture, raised: Boolean, onTa
     }
     BoxWithConstraints(
         modifier.clipToBounds()
-            .clickable(enabled = connected && !raised, onClickLabel = if (p.mode == PictureRules.Mode.LIVE) "Full-screen live view" else "Watch live", role = Role.Button, onClick = onTap)
+            .clickable(enabled = connected && !raised, onClickLabel = if (p.mode == PictureRules.Mode.LIVE) "Full-screen live view" else "Watch live", role = Role.Button, onClick = rememberHaptics().onClick(action = onTap))
             .semantics { contentDescription = description },
     ) {
         if (p.mode == PictureRules.Mode.LIVE && p.video) {
@@ -426,6 +431,9 @@ private fun Sheet(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit, vm: H
 
 @Composable
 private fun SheetContent(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit, vm: HomeViewModel, nav: HomeNav, connected: Boolean, modifier: Modifier, handle: Boolean = true) {
+    val haptics = rememberHaptics()
+    // The drag calls this for every step of the finger; the sheet moves, and is felt, once.
+    val drag = { up: Boolean -> if (up != raised) { haptics.perform(HapticEvent.Tick); onRaise(up) } }
     run {
         Column(
             Modifier.fillMaxWidth().then(modifier).padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
@@ -438,8 +446,8 @@ private fun SheetContent(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit
                     val p = m.measure(c.copy(minHeight = 44.dp.roundToPx(), maxHeight = 44.dp.roundToPx()))
                     layout(p.width, p.height - 12.dp.roundToPx()) { p.place(0, 0) }
                 }
-                    .draggable(rememberDraggableState { d -> if (d < -8) onRaise(true) else if (d > 8) onRaise(false) }, Orientation.Vertical)
-                    .clickable(onClickLabel = if (raised) "Lower the sheet" else "Raise the sheet for details", role = Role.Button) { onRaise(!raised) }
+                    .draggable(rememberDraggableState { d -> if (d < -8) drag(true) else if (d > 8) drag(false) }, Orientation.Vertical)
+                    .clickable(onClickLabel = if (raised) "Lower the sheet" else "Raise the sheet for details", role = Role.Button) { haptics.perform(HapticEvent.Press); onRaise(!raised) }
                     .semantics { stateDescription = if (raised) "Details shown" else "Details hidden" },
                 contentAlignment = Alignment.Center,
             ) {
@@ -683,7 +691,7 @@ private fun UpdateCard(title: String, detail: String, onClick: () -> Unit, insta
             Txt(detail, style = BoardText.rowSub, color = s.onTertiaryContainer, maxLines = if (install != null) 3 else 1, overflow = TextOverflow.Ellipsis)
         }
         if (install != null) {
-            androidx.compose.material3.FilledTonalButton(onClick = install, modifier = Modifier.heightIn(min = 48.dp)) { Txt("Install now", style = Dt.style(14f, 600)) }
+            androidx.compose.material3.FilledTonalButton(onClick = rememberHaptics().onClick(action = install), modifier = Modifier.heightIn(min = 48.dp)) { Txt("Install now", style = Dt.style(14f, 600)) }
         } else {
             Icon(BoardIcons.ChevronRight, contentDescription = null, tint = s.onTertiaryContainer, modifier = Modifier.size(20.dp))
         }

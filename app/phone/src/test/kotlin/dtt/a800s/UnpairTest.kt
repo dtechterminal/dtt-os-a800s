@@ -2,12 +2,16 @@ package dtt.a800s
 
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Want
+import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.settings.SettingsViewModel
 import dtt.a800s.ui.settings.UnpairStep
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -43,8 +47,11 @@ class UnpairTest {
         rig.manager.want(Want.UI)
         advanceTimeBy(100)
         assertIs<ConnectionState.Connected>(rig.manager.connection.value)
+        val felt = mutableListOf<HapticEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.outcomes.toList(felt) }
         vm.unpair()
         advanceTimeBy(100)
+        assertEquals(listOf(HapticEvent.Success), felt)
         assertFalse(rig.fake.knowsClient(kid), "the camera revoked the key")
         assertNull(rig.store.load(), "the phone forgot the camera")
         assertEquals(ConnectionState.NotPaired, rig.manager.connection.value)
@@ -57,8 +64,11 @@ class UnpairTest {
         rig.pairDirectly() // paired, but nobody wants the link: not connected
         val kid = rig.store.load()!!.credentials.kid
         val vm = settings(rig)
+        val felt = mutableListOf<HapticEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.outcomes.toList(felt) }
         vm.unpair()
         runCurrent()
+        assertEquals(listOf(HapticEvent.Error), felt)
         assertIs<UnpairStep.Failed>(vm.ui.value.unpair)
         assertNotNull(rig.store.load(), "the key stays when the camera was not told")
         assertTrue(rig.fake.knowsClient(kid))

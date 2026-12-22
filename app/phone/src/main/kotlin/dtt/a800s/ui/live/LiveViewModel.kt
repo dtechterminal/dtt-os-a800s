@@ -48,6 +48,7 @@ import dtt.a800s.live.DecodeMode
 import dtt.a800s.live.PhoneHeatReading
 import dtt.a800s.live.PhoneLiveMode
 import dtt.a800s.live.ThermalPolicy
+import dtt.a800s.ui.haptics.HapticEvent
 
 /** The stream's codec (`avc1.…`, `hvc1.…`, or `jpeg` from the simulated camera) and picture size, from its Meta. */
 data class LiveVideo(val codec: String, val width: Int, val height: Int)
@@ -104,6 +105,9 @@ class LiveViewModel(
     val ui: StateFlow<LiveUi> = _ui.asStateFlow()
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
+    private val _outcomes = MutableSharedFlow<HapticEvent>(extraBufferCapacity = 4)
+    /** The camera took or refused what the user asked for, to be felt. */
+    val outcomes: SharedFlow<HapticEvent> = _outcomes.asSharedFlow()
 
     private val foreground = MutableStateFlow(false)
     private val side = MutableStateFlow(CameraSide.FRONT)
@@ -349,16 +353,23 @@ class LiveViewModel(
 
     fun takePhoto() = act("Photo") { repo.action(CameraAction.PHOTO); _messages.tryEmit("Photo saved") }
     fun lockClip() = act("Lock clip") { repo.markMoment(); _messages.tryEmit("Locking this moment…") }
-    fun setMic(on: Boolean) = act("Mic") { KnownSettings.setAudio(repo, on) }
+    fun setMic(on: Boolean) = act("Mic", done = null) { KnownSettings.setAudio(repo, on) }
 
     /** Start or stop recording (both cameras together, D18). */
     fun setRecording(on: Boolean) = act(if (on) "Start recording" else "Stop recording") {
         repo.action(if (on) CameraAction.RECORD_START else CameraAction.RECORD_STOP)
     }
 
-    private fun act(what: String, block: suspend () -> Unit) {
+    /** [done]: null where the touch itself said it all (a switch). */
+    private fun act(what: String, done: HapticEvent? = HapticEvent.Success, block: suspend () -> Unit) {
         viewModelScope.launch {
-            try { block() } catch (e: CameraApiException) { _messages.tryEmit("$what failed: ${e.code}") }
+            try {
+                block()
+                done?.let(_outcomes::tryEmit)
+            } catch (e: CameraApiException) {
+                _outcomes.tryEmit(HapticEvent.Error)
+                _messages.tryEmit("$what failed: ${e.code}")
+            }
         }
     }
 }

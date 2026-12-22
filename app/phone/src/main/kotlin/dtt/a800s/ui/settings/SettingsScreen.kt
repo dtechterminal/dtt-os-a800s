@@ -38,8 +38,12 @@ import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.common.OfflineCard
 import dtt.a800s.ui.common.Chevron
 import dtt.a800s.ui.common.GoodBadge
+import dtt.a800s.ui.common.PressTextButton
 import dtt.a800s.ui.common.Segmented
 import dtt.a800s.ui.common.groupShape
+import dtt.a800s.ui.haptics.HapticOutcomes
+import dtt.a800s.ui.haptics.onClick
+import dtt.a800s.ui.haptics.toggle
 import dtt.a800s.ui.home.homeTitle
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.Txt
@@ -57,7 +61,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -126,6 +129,8 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
     }
 
     val haptics = rememberHaptics()
+    HapticOutcomes(vm.outcomes)
+    HapticOutcomes(speedcams.outcomes)
     val connectWithCar: (Boolean) -> Unit = { on ->
         if (on && Build.VERSION.SDK_INT >= 31 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
@@ -203,7 +208,7 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
             item(key = "message") {
                 Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                     Txt(m, style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                    TextButton(onClick = vm::messageShown) { Text("OK") }
+                    PressTextButton(onClick = vm::messageShown) { Text("OK") }
                 }
             }
         }
@@ -243,7 +248,7 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
                                 row.spec, doc.values[row.spec.id], pending = row.spec.id in ui.pending, shape = shape, blob = blob, tone = tone,
                                 onSet = { v -> set(row.spec.id, row.spec.label, v) }, onChoose = { choosing = row.spec },
                             )
-                            else -> PlainRow(row, shape, blob, toneFor(if (row in extra && group.equals("Connections", true)) "Connections" else group), haptics)
+                            else -> PlainRow(row, shape, blob, toneFor(if (row in extra && group.equals("Connections", true)) "Connections" else group))
                         }
                     }
                 }
@@ -270,11 +275,11 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
                 )
             }
         }
-        if (!connectionsShown) item(key = "connections") { Section("Connections", phoneConnections, BlobTone.Secondary) { r, sh, b -> PlainRow(r, sh, b, BlobTone.Secondary, haptics) } }
-        item(key = "this-phone") { Section("This phone", phoneRows, BlobTone.Secondary) { r, sh, b -> PlainRow(r, sh, b, BlobTone.Secondary, haptics) } }
+        if (!connectionsShown) item(key = "connections") { Section("Connections", phoneConnections, BlobTone.Secondary) { r, sh, b -> PlainRow(r, sh, b, BlobTone.Secondary) } }
+        item(key = "this-phone") { Section("This phone", phoneRows, BlobTone.Secondary) { r, sh, b -> PlainRow(r, sh, b, BlobTone.Secondary) } }
         item(key = "device") {
             val rows = if (voiceRow != null && !voiceShown) listOf(voiceRow) + deviceRows else deviceRows
-            Section("Device", rows, BlobTone.Secondary) { r, sh, b -> PlainRow(r, sh, b, BlobTone.Secondary, haptics) }
+            Section("Device", rows, BlobTone.Secondary) { r, sh, b -> PlainRow(r, sh, b, BlobTone.Secondary) }
         }
         item(key = "end") { Spacer(Modifier.height(20.dp)) }
     }
@@ -289,7 +294,7 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
                     spec.options.forEach { o ->
                         Row(
                             Modifier.heightIn(min = 48.dp).selectable(selected = doc?.values?.get(spec.id) == o.value, role = Role.RadioButton) {
-                                set(spec.id, spec.label, o.value); choosing = null
+                                haptics.perform(HapticEvent.Press); set(spec.id, spec.label, o.value); choosing = null
                             },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -299,7 +304,7 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { choosing = null }) { Text("Cancel") } },
+            confirmButton = { PressTextButton(onClick = { choosing = null }) { Text("Cancel") } },
         )
     }
     if (choosingPicture) {
@@ -311,7 +316,7 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
                     RearMedia.Picture.entries.forEach { o ->
                         Row(
                             Modifier.heightIn(min = 48.dp).selectable(selected = picture == o, role = Role.RadioButton) {
-                                MediaPicture.set(context, o); picture = o; choosingPicture = false
+                                haptics.perform(HapticEvent.Press); MediaPicture.set(context, o); picture = o; choosingPicture = false
                             },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -321,7 +326,7 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { choosingPicture = false }) { Text("Cancel") } },
+            confirmButton = { PressTextButton(onClick = { choosingPicture = false }) { Text("Cancel") } },
         )
     }
     confirm?.let { a ->
@@ -331,12 +336,12 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
             title = { Text(q.title) },
             text = { Text(q.text) },
             confirmButton = {
-                TextButton(onClick = {
+                PressTextButton(onClick = {
                     confirm = null
                     if (q.gateReason != null) gate.check(q.gateReason) { vm.action(a) } else vm.action(a)
                 }) { Text(q.button) }
             },
-            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
+            dismissButton = { PressTextButton(onClick = { confirm = null }) { Text("Cancel") } },
         )
     }
     if (removingCar) {
@@ -344,8 +349,8 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
             onDismissRequest = { removingCar = false },
             title = { Text("Remove ${ui.car?.name ?: "the car"}?") },
             text = { Text("Any car's Bluetooth starts the connection again. The camera stays paired.") },
-            confirmButton = { TextButton(onClick = { removingCar = false; vm.removeCar() }) { Text("Remove") } },
-            dismissButton = { TextButton(onClick = { removingCar = false }) { Text("Cancel") } },
+            confirmButton = { PressTextButton(onClick = { removingCar = false; vm.removeCar() }) { Text("Remove") } },
+            dismissButton = { PressTextButton(onClick = { removingCar = false }) { Text("Cancel") } },
         )
     }
     if (unpair) {
@@ -353,8 +358,8 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
             onDismissRequest = { unpair = false },
             title = { Text("Unpair this camera?") },
             text = { Text("The camera stops accepting this phone, and this phone forgets the camera. You'll need the camera's QR code and Approve button to pair again.") },
-            confirmButton = { TextButton(onClick = { unpair = false; gate.check("Unpair the camera") { vm.unpair() } }) { Text("Unpair") } },
-            dismissButton = { TextButton(onClick = { unpair = false }) { Text("Cancel") } },
+            confirmButton = { PressTextButton(onClick = { unpair = false; gate.check("Unpair the camera") { vm.unpair() } }) { Text("Unpair") } },
+            dismissButton = { PressTextButton(onClick = { unpair = false }) { Text("Cancel") } },
         )
     }
     when (ui.reset) {
@@ -369,8 +374,8 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
             onDismissRequest = vm::dismissReset,
             title = { Text("No answer from the camera") },
             text = { Text("It may have been reset. If this phone can't connect to it any more, pair again.") },
-            confirmButton = { TextButton(onClick = vm::pairAfterReset) { Text("Pair again") } },
-            dismissButton = { TextButton(onClick = vm::dismissReset) { Text("Not now") } },
+            confirmButton = { PressTextButton(onClick = vm::pairAfterReset) { Text("Pair again") } },
+            dismissButton = { PressTextButton(onClick = vm::dismissReset) { Text("Not now") } },
         )
     }
     when (val step = ui.unpair) {
@@ -392,11 +397,11 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
             },
             confirmButton = {
                 Row {
-                    TextButton(onClick = { gate.check("Forget the camera on this phone") { vm.forgetOnThisPhoneOnly() } }) { Text("Forget on this phone only") }
-                    TextButton(onClick = vm::unpair) { Text("Try again") }
+                    PressTextButton(onClick = { gate.check("Forget the camera on this phone") { vm.forgetOnThisPhoneOnly() } }) { Text("Forget on this phone only") }
+                    PressTextButton(onClick = vm::unpair) { Text("Try again") }
                 }
             },
-            dismissButton = { TextButton(onClick = vm::dismissUnpair) { Text("Cancel") } },
+            dismissButton = { PressTextButton(onClick = vm::dismissUnpair) { Text("Cancel") } },
         )
     }
 }
@@ -476,12 +481,12 @@ private fun CameraCard(ui: SettingsUi) {
 }
 
 @Composable
-private fun PlainRow(row: Item, shape: androidx.compose.ui.graphics.Shape, blob: androidx.compose.ui.graphics.Shape, tone: BlobTone, haptics: dtt.a800s.ui.haptics.Haptics) {
+private fun PlainRow(row: Item, shape: androidx.compose.ui.graphics.Shape, blob: androidx.compose.ui.graphics.Shape, tone: BlobTone) {
     when (row) {
         is Item.Toggle -> BoardRow(
             row.title, shape, subtitle = row.sub, leading = { BlobIcon(row.icon, blob, tone) },
             toggled = row.checked, enabled = row.enabled,
-            onToggle = { haptics.perform(if (it) HapticEvent.ToggleOn else HapticEvent.ToggleOff); row.onChange(it) },
+            onToggle = row.onChange,
             trailing = { BoardSwitch(row.checked, null, enabled = row.enabled) },
         )
         is Item.Nav -> BoardRow(row.title, shape, subtitle = row.sub, leading = { BlobIcon(row.icon, blob, tone) }, onClick = row.onClick, trailing = { Chevron() })
@@ -510,7 +515,7 @@ private fun SettingRow(
             val on = value == "true"
             BoardRow(
                 spec.label, shape, subtitle = spec.help, leading = icon, toggled = on, enabled = !pending,
-                onToggle = { haptics.perform(if (it) HapticEvent.ToggleOn else HapticEvent.ToggleOff); onSet(it.toString()) },
+                onToggle = { onSet(it.toString()) },
                 trailing = { BoardSwitch(on, null, enabled = !pending) },
             )
         }
@@ -518,7 +523,7 @@ private fun SettingRow(
             val chosen = spec.options.firstOrNull { it.value == value }
             if (spec.options.size in 2..3 && spec.options.all { it.label.length <= 8 }) {
                 BoardRow(spec.label, shape, subtitle = spec.help, leading = icon, below = {
-                    Segmented(spec.options, chosen, { it.label }, { o -> haptics.perform(HapticEvent.Tick); onSet(o.value) }, enabled = !pending)
+                    Segmented(spec.options, chosen, { it.label }, { o -> onSet(o.value) }, enabled = !pending)
                 })
             } else {
                 BoardRow(spec.label, shape, subtitle = chosen?.label ?: value, leading = icon, onClick = onChoose, trailing = { Chevron() })
@@ -565,20 +570,21 @@ private fun SettingRow(
 private fun Stepper(label: String, value: Int?, min: Int?, max: Int?, enabled: Boolean, onSet: (Int) -> Unit) {
     val lo = min ?: Int.MIN_VALUE
     val hi = max ?: Int.MAX_VALUE
+    val haptics = rememberHaptics()
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.semantics(mergeDescendants = false) {
             stateDescription = value?.let { v -> if (min != null && max != null) "$v of $min to $max" else "$v" } ?: "Unknown"
         },
     ) {
-        FilledTonalIconButton(onClick = { value?.let { onSet((it - 1).coerceIn(lo, hi)) } }, enabled = enabled && value != null && value > lo) {
+        FilledTonalIconButton(onClick = haptics.onClick(HapticEvent.Tick) { value?.let { onSet((it - 1).coerceIn(lo, hi)) } }, enabled = enabled && value != null && value > lo) {
             Icon(DttIcons.Minus, contentDescription = "Lower $label")
         }
         Txt(
             value?.toString() ?: "–", style = Dt.style(20f, 600), textAlign = TextAlign.Center,
             modifier = Modifier.widthIn(min = 40.dp).padding(horizontal = 4.dp),
         )
-        FilledTonalIconButton(onClick = { value?.let { onSet((it + 1).coerceIn(lo, hi)) } }, enabled = enabled && value != null && value < hi) {
+        FilledTonalIconButton(onClick = haptics.onClick(HapticEvent.Tick) { value?.let { onSet((it + 1).coerceIn(lo, hi)) } }, enabled = enabled && value != null && value < hi) {
             Icon(DttIcons.Plus, contentDescription = "Raise $label")
         }
     }
@@ -594,7 +600,7 @@ internal fun ToggleRow(
     onChange: (Boolean) -> Unit,
 ) {
     val haptics = rememberHaptics()
-    val change: (Boolean) -> Unit = { haptics.perform(if (it) HapticEvent.ToggleOn else HapticEvent.ToggleOff); onChange(it) }
+    val change: (Boolean) -> Unit = { haptics.toggle(it); onChange(it) }
     InfoRow(icon, title, sub, modifier = Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = change)) {
         Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
@@ -673,7 +679,7 @@ private fun SpeedcamSection(
                 "Other cameras", groupShape(i, count), subtitle = ui.otherSub,
                 leading = { BlobIcon(BoardIcons.Eye, SHAPES[i % SHAPES.size], BlobTone.Primary) },
                 toggled = ui.includeOther,
-                onToggle = { haptics.perform(if (it) HapticEvent.ToggleOn else HapticEvent.ToggleOff); onIncludeOther(it) },
+                onToggle = onIncludeOther,
                 trailing = { BoardSwitch(ui.includeOther, null) },
             )
             i++
@@ -737,7 +743,7 @@ private fun SpeedcamSection(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { choosingVoice = false }) { Text("Cancel") } },
+            confirmButton = { PressTextButton(onClick = { choosingVoice = false }) { Text("Cancel") } },
         )
     }
 }

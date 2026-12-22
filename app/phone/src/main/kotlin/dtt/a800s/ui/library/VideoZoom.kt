@@ -28,6 +28,8 @@ class VideoZoom {
         private set
     private var box = Size.Zero
     private var picture = Size.Zero
+    /** Well between the limits since one was last reached: fingers that tremble at a limit reach it once. */
+    private var between = false
 
     val zoomed: Boolean get() = scale > 1f
 
@@ -40,17 +42,26 @@ class VideoZoom {
         reset()
     }
 
-    /** Fingers around [centroid] (in the box) spread by [by] and moved by [pan]: what is under them stays under them. */
-    fun change(centroid: Offset, pan: Offset, by: Float) {
+    /** Fingers around [centroid] (in the box) spread by [by] and moved by [pan]: what is under them stays under them. True: that reached the whole picture or the closest zoom. */
+    fun change(centroid: Offset, pan: Offset, by: Float): Boolean {
         val to = (scale * by).coerceIn(1f, MAX)
         val c = centroid - Offset(box.width / 2, box.height / 2)
         set(to, c + (offset - c) * (to / scale) + pan)
+        if (to > LIMIT_NEAR && to < MAX / LIMIT_NEAR) between = true
+        val reached = between && (to == 1f || to == MAX)
+        if (reached) between = false
+        return reached
     }
 
     /** A double tap: closer at that point, or the whole picture again. */
-    fun toggle(at: Offset) = if (zoomed) reset() else change(at, Offset.Zero, DOUBLE_TAP)
+    fun toggle(at: Offset) {
+        if (zoomed) reset() else change(at, Offset.Zero, DOUBLE_TAP)
+    }
 
-    fun reset() = set(1f, Offset.Zero)
+    fun reset() {
+        between = false
+        set(1f, Offset.Zero)
+    }
 
     private fun set(to: Float, at: Offset) {
         val x = ((picture.width * to - box.width) / 2).coerceAtLeast(0f)
@@ -63,11 +74,12 @@ class VideoZoom {
         /** 4K on a phone held upright is one pixel for one at about 3.5. */
         const val MAX = 8f
         const val DOUBLE_TAP = 2.5f
+        private const val LIMIT_NEAR = 1.05f
     }
 }
 
-/** Two fingers zoom and move; one finger moves a zoomed picture. A touch that does neither is left to the taps. */
-suspend fun PointerInputScope.zoomGestures(zoom: VideoZoom) = awaitEachGesture {
+/** Two fingers zoom and move; one finger moves a zoomed picture. A touch that does neither is left to the taps. [onLimit]: [VideoZoom.change] reached one. */
+suspend fun PointerInputScope.zoomGestures(zoom: VideoZoom, onLimit: () -> Unit = {}) = awaitEachGesture {
     awaitFirstDown(requireUnconsumed = false)
     var moved = Offset.Zero
     var active = false
@@ -79,7 +91,7 @@ suspend fun PointerInputScope.zoomGestures(zoom: VideoZoom) = awaitEachGesture {
         if (two || (zoom.zoomed && moved.getDistance() > viewConfiguration.touchSlop)) active = true
         if (active) {
             val c = e.calculateCentroid(useCurrent = false)
-            if (c != Offset.Unspecified && (two || zoom.zoomed)) zoom.change(c, pan, if (two) e.calculateZoom() else 1f)
+            if (c != Offset.Unspecified && (two || zoom.zoomed)) if (zoom.change(c, pan, if (two) e.calculateZoom() else 1f)) onLimit()
             e.changes.forEach { if (it.positionChanged()) it.consume() }
         }
     } while (e.changes.any { it.pressed })

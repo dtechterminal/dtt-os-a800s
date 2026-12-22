@@ -50,6 +50,9 @@ import dtt.a800s.ui.common.GroupButton
 import dtt.a800s.ui.common.Segmented
 import dtt.a800s.ui.common.SubScreen
 import dtt.a800s.ui.common.groupShape
+import dtt.a800s.ui.haptics.HapticOutcomes
+import dtt.a800s.ui.haptics.onClick
+import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.Txt
 
@@ -72,6 +75,7 @@ fun PerformanceScreen(vm: PerformanceViewModel, nav: PerfNav) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(vm) { vm.messages.collect { snackbar.showSnackbar(it) } }
+    HapticOutcomes(vm.outcomes)
     Box(Modifier.fillMaxSize()) {
         SubScreen("Performance", nav.back) {
             Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -167,7 +171,7 @@ private fun LastResult(r: dtt.a800s.camera.perf.PerfResult, unit: SpeedUnit, ope
         }
         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Badge(PerfFormat.quality(r.quality), qb, qf)
-            Txt("Dismiss", BoardText.rowSub, color = s.onPrimaryContainer, modifier = Modifier.clickable(role = Role.Button, onClick = dismiss).padding(4.dp))
+            Txt("Dismiss", BoardText.rowSub, color = s.onPrimaryContainer, modifier = Modifier.clickable(role = Role.Button, onClick = rememberHaptics().onClick(action = dismiss)).padding(4.dp))
         }
     }
 }
@@ -201,6 +205,7 @@ private fun Settings(ui: DashboardUi, vm: PerformanceViewModel) {
             toggled = ui.settings.hudMirror, onToggle = vm::setMirror, trailing = { BoardSwitch(ui.settings.hudMirror, null) },
         )
         var open by remember { mutableStateOf(false) }
+        val haptics = rememberHaptics()
         val mode = ui.state?.gps?.mode
         BoardRow(
             "Satellites", groupShape(1, 2), subtitle = PerformanceViewModel.GPS_MODES[mode] ?: mode ?: "–",
@@ -210,7 +215,7 @@ private fun Settings(ui: DashboardUi, vm: PerformanceViewModel) {
                     Chevron()
                     DropdownMenu(open, { open = false }) {
                         PerformanceViewModel.GPS_MODES.forEach { (k, label) ->
-                            DropdownMenuItem(text = { Txt(label, BoardText.body, color = s.onSurface) }, onClick = { open = false; vm.setGpsMode(k) })
+                            DropdownMenuItem(text = { Txt(label, BoardText.body, color = s.onSurface) }, onClick = haptics.onClick { open = false; vm.setGpsMode(k) })
                         }
                     }
                 }
