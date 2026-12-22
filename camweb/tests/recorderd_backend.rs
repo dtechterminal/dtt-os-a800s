@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use camweb::device::Device as _;
 use camweb::v1::recorder::{
     Recorder, filter_to_schema, migrate_once, migration_values, owned_sections, static_code, typed,
 };
@@ -60,6 +61,8 @@ struct FakeRecorderd {
     rear: Arc<Mutex<Option<Value>>>,
     /// The `sd` section's `state` (no section at first).
     sd: Arc<Mutex<Option<&'static str>>>,
+    /// The `recording` section's `state`; empty: the `status` op is not answered.
+    recording: Arc<Mutex<&'static str>>,
     /// Called when an `action` arrives, before it is answered.
     at_action: Arc<Mutex<Option<ActionHook>>>,
     _dir: TempDir,
@@ -81,6 +84,8 @@ fn fake_recorderd() -> FakeRecorderd {
     let rear_section = rear.clone();
     let sd: Arc<Mutex<Option<&'static str>>> = Arc::default();
     let sd_state = sd.clone();
+    let recording = Arc::new(Mutex::new("recording"));
+    let rec_state = recording.clone();
     let at_action: Arc<Mutex<Option<ActionHook>>> = Arc::default();
     let action_hook = at_action.clone();
     std::thread::spawn(move || {
@@ -95,6 +100,7 @@ fn fake_recorderd() -> FakeRecorderd {
             let sets = sets.clone();
             let rear_section = rear_section.clone();
             let sd_state = sd_state.clone();
+            let rec_state = rec_state.clone();
             let action_hook = action_hook.clone();
             let heat_step = heat_step.clone();
             let agrees = agrees.clone();
@@ -141,6 +147,7 @@ fn fake_recorderd() -> FakeRecorderd {
                                           "camera_utc": "2026-12-20T14:07:19Z",
                                           "gps_agrees": agrees.load(Ordering::SeqCst),
                                           "gps_sets": sets.load(Ordering::SeqCst)}),
+                        "status" if rec_state.lock().unwrap().is_empty() => return,
                         "status" => {
                             let mut cameras = json!({"front": {"state": "ok", "resolution": "3840x2160", "fps": 30.0}});
                             if let Some(r) = rear_section.lock().unwrap().clone() {
@@ -148,7 +155,7 @@ fn fake_recorderd() -> FakeRecorderd {
                             }
                             let mut reply = json!({"ok": true,
                                    "status": {"heat_step": heat_step.load(Ordering::SeqCst),
-                                           "recording": {"state": "recording", "mode": "normal"},
+                                           "recording": {"state": *rec_state.lock().unwrap(), "mode": "normal"},
                                            "cameras": cameras,
                                            "power": {"source": "should be ignored"}}});
                             if let Some(state) = *sd_state.lock().unwrap() {
@@ -181,6 +188,7 @@ fn fake_recorderd() -> FakeRecorderd {
         heat,
         rear,
         sd,
+        recording,
         at_action,
         _dir: dir,
     }
@@ -1047,6 +1055,79 @@ fn the_sampler_runs_while_clip_lengths_wait() {
     *f.sd.lock().unwrap() = Some("ok");
     until("the lengths know", || v1.lengths.reading());
     until("the thread is done", || !v1.lengths.busy());
+}
+
+/// Which clips may still grow goes by what recorderd says of its recording, not by the stock
+/// recorder's status file: a growing one has no ETag, in the listing, the index and the download.
+#[test]
+fn a_clip_recorderd_still_writes_has_no_etag() {
+    if !common::need_ffmpeg() {
+        return;
+    }
+    let f = fake_recorderd();
+    let ts = test_server_opts(Opts {
+        recorderd: Some(f.socket.clone()),
+        ..Opts::default()
+    });
+    // As on the camera: nothing but recorderd says that it records.
+    ts.mock.fifo("rec 0").unwrap();
+    let p = ts.pair("phone");
+    let path = "Normal/Front/NO20261217-101500-000101F.mp4";
+    let growing = |age: u64| {
+        std::fs::File::options()
+            .write(true)
+            .open(ts.dir.path().join("sd").join(path))
+            .and_then(|f| {
+                f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(age))
+            })
+            .unwrap();
+        let etag = p
+            .client
+            .download(path, None, None, &mut Vec::new())
+            .unwrap()
+            .etag;
+        let page = p.client.files(&Default::default()).unwrap();
+        let mut files = page.items.into_iter().flat_map(|c| c.files);
+        let listed = files.find(|f| f.path == path).unwrap().growing == Some(true);
+        assert_eq!(listed, etag.is_none(), "{age} s");
+        listed
+    };
+    let mut sm = camweb::v1::events::Sampler::default();
+    let mut said = |state: &'static str| {
+        *f.recording.lock().unwrap() = state;
+        camweb::v1::events::sample(&ts.state.v1, &mut sm);
+    };
+    said("recording");
+    assert!(growing(1) && growing(60));
+    assert!(!growing(120));
+    // Stopped: closed, but for one that it may have begun since it was asked.
+    said("stopped");
+    assert!(growing(1));
+    assert!(!growing(20));
+    // It does not answer: it may well record.
+    said("");
+    assert!(growing(60));
+    assert!(!growing(120));
+}
+
+/// recorderd's `slow` is about its last writes and stays when it stops recording. Then the card
+/// is free, and copying the clips off it is what the user stopped for.
+#[test]
+fn a_card_that_was_slow_is_free_once_the_recording_has_stopped() {
+    let f = fake_recorderd();
+    *f.sd.lock().unwrap() = Some("slow");
+    let ts = test_server_opts(Opts {
+        recorderd: Some(f.socket.clone()),
+        ..Opts::default()
+    });
+    let mut sm = camweb::v1::events::Sampler::default();
+    for (state, slow) in [("recording", true), ("stopped", false), ("recording", true)] {
+        *f.recording.lock().unwrap() = state;
+        let (st, _) = camweb::v1::events::sample(&ts.state.v1, &mut sm);
+        assert_eq!(st.sd.unwrap().state.as_deref(), Some("slow"));
+        assert_eq!(ts.state.v1.lengths.reading(), !slow, "{state}");
+        assert!(ts.state.v1.lengths.usable());
+    }
 }
 
 /// recorderd unmounts the card for a format: camweb has stopped reading clips before recorderd

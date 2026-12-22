@@ -7,11 +7,13 @@ import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
 import dtt.a800s.camera.FileQuery
+import dtt.a800s.camera.logic.NearPlace
 import dtt.a800s.camera.logic.Trips
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Offline
 import dtt.a800s.connection.OfflineNote
+import dtt.a800s.data.Prefs
 import dtt.a800s.diag.AppLog
 import dtt.a800s.transfer.ClipTransfers
 import dtt.a800s.transfer.Destination
@@ -35,6 +37,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
@@ -43,6 +46,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 
 enum class LibraryFilter(val label: String, val categories: Set<ClipCategory>?) {
@@ -70,20 +74,28 @@ enum class LibraryFilter(val label: String, val categories: Set<ClipCategory>?) 
 object LibraryGrouping {
     data class Group(val key: String, val title: String, val meta: String, val clips: List<Clip>)
 
-    /** A trip with the seconds it covers: thousands of clips are compared with every trip. */
-    private class Span(val trip: Trips.Trip) {
-        val from = trip.start.minusSeconds(60)
-        val to: Instant = trip.end
+    /** The trip a clip was recorded on; thousands of clips are compared with every trip. */
+    class TripFinder(trips: List<Trips.Trip>, private val zone: ZoneId) {
+        private class Span(val trip: Trips.Trip) {
+            val from: Instant = trip.start.minusSeconds(60)
+            val to: Instant = trip.end
+        }
+
+        private val spans = trips.map(::Span)
+
+        fun of(local: LocalDateTime): Trips.Trip? {
+            val at = local.atZone(zone).toInstant()
+            return spans.firstOrNull { !at.isBefore(it.from) && !at.isAfter(it.to) }?.trip
+        }
     }
 
     fun group(clips: List<Clip>, trips: List<Trips.Trip>, zone: ZoneId, today: LocalDate): List<Group> {
         class G(val title: String, val meta: (Int) -> String) { val clips = mutableListOf<Clip>() }
         val out = linkedMapOf<String, G>()
-        val spans = trips.map(::Span)
+        val finder = TripFinder(trips, zone)
         val days = HashMap<LocalDate, String>()
         for (c in clips) {
-            val at = c.localTime.atZone(zone).toInstant()
-            val trip = spans.firstOrNull { !at.isBefore(it.from) && !at.isAfter(it.to) }?.trip
+            val trip = finder.of(c.localTime)
             val day = days.getOrPut(c.localTime.toLocalDate()) { Format.day(c.localTime.toLocalDate(), today) }
             val (key, g) = when {
                 trip != null -> {
@@ -103,6 +115,10 @@ object LibraryGrouping {
 data class LibraryUi(
     val filter: LibraryFilter = LibraryFilter.ALL,
     val groups: List<LibraryGrouping.Group> = emptyList(),
+    /** The timeline shows instead of the grid. */
+    val asTimeline: Boolean = false,
+    /** [groups]' clips on the time axis; empty while the grid shows. */
+    val timeline: List<Timeline.Row> = emptyList(),
     /** The list is being fetched from the camera; [groups] may show the kept one meanwhile. */
     val loading: Boolean = false,
     /** The kept list is being read from the phone's storage: too short for a spinner. */
@@ -121,6 +137,8 @@ data class LibraryUi(
     val listedAt: Instant? = null,
     /** Clips and photos already saved to the phone, shown while offline: they play without the camera. */
     val saved: List<SavedFiles.Saved> = emptyList(),
+    /** Only clips recorded near this place show ([PlacePickScreen]). */
+    val near: PickedPlace? = null,
 )
 
 class LibraryViewModel(
@@ -140,9 +158,13 @@ class LibraryViewModel(
     private val transfers: ClipTransfers? = null,
     /** The clips' pictures; null: plain tiles (tests). */
     val thumbs: ThumbnailCache? = null,
+    /** Remembers whether the timeline or the grid was used last. */
+    private val prefs: Prefs? = null,
+    /** The place picked on the map; it goes when Library closes. */
+    private val picked: MutableStateFlow<PickedPlace?> = MutableStateFlow(null),
 ) : ViewModel() {
     private val cache = cache ?: ClipListCache()
-    private val _ui = MutableStateFlow(LibraryUi(filter = LibraryFilter.of(initial)))
+    private val _ui = MutableStateFlow(LibraryUi(filter = LibraryFilter.of(initial), asTimeline = prefs?.libraryTimeline?.value == true))
     val ui: StateFlow<LibraryUi> = _ui.asStateFlow()
     private val _share = MutableSharedFlow<List<File>>(extraBufferCapacity = 1)
     val share: SharedFlow<List<File>> = _share.asSharedFlow()
@@ -163,10 +185,11 @@ class LibraryViewModel(
 
     init {
         // The kept list is there in the first frame when it is in memory, whatever the connection.
+        picked.value = null
         val id = cameraId()
         shown = this.cache.get(id)
         if (shown != null) {
-            _ui.update { it.copy(groups = groups(it.filter)) }
+            _ui.update { it.copy(groups = groups(it), timeline = timeline(it)) }
         } else if (id != null) {
             reading = true
             _ui.update { it.copy(reading = true) }
@@ -180,6 +203,12 @@ class LibraryViewModel(
             }
         }
         viewModelScope.launch { this@LibraryViewModel.cache.entry.collect { if (show()) regroup() } }
+        viewModelScope.launch {
+            picked.drop(1).collect { p ->
+                _ui.update { it.copy(near = p, selected = emptySet()) }
+                regroup()
+            }
+        }
         viewModelScope.launch {
             session.connection.collect { c ->
                 if (c is ConnectionState.Connected) {
@@ -228,6 +257,12 @@ class LibraryViewModel(
     fun setFilter(f: LibraryFilter) {
         _ui.update { it.copy(filter = f, selected = emptySet()) }
         regroup()
+    }
+
+    /** The timeline or the grid; the timeline has no selection. */
+    fun setTimeline(on: Boolean) {
+        prefs?.setLibraryTimeline(on)
+        _ui.update { u -> u.copy(asTimeline = on, selecting = false, selected = emptySet()).let { it.copy(timeline = timeline(it)) } }
     }
 
     /** Fetches the list again behind what is shown; another call starts over. */
@@ -299,11 +334,15 @@ class LibraryViewModel(
         groupJob?.cancel()
         groupJob = viewModelScope.launch {
             val list = shown
-            val filter = _ui.value.filter
-            val (groups, ids) = withContext(io) { groups(filter, list) to list?.clips.orEmpty().mapTo(HashSet()) { it.id } }
+            val before = _ui.value
+            val (groups, ids) = withContext(io) { groups(before, list) to list?.clips.orEmpty().mapTo(HashSet()) { it.id } }
+            val timeline = withContext(io) { timeline(before, list) }
             _ui.update {
                 it.copy(
-                    groups = groups, loading = refreshing, reading = reading, listedAt = listedAt(),
+                    groups = groups, loading = refreshing,
+                    // Switched to the timeline meanwhile: [setTimeline] made it from the same list or an older one.
+                    timeline = if (it.asTimeline == before.asTimeline) timeline else timeline(it, list),
+                    reading = reading, listedAt = listedAt(),
                     // The selection stays for the clips that are still there.
                     selected = it.selected.filterTo(LinkedHashSet()) { s -> s in ids },
                 )
@@ -311,10 +350,31 @@ class LibraryViewModel(
         }
     }
 
-    private fun groups(f: LibraryFilter, list: ClipListCache.Entry? = shown): List<LibraryGrouping.Group> {
-        val clips = list?.clips.orEmpty().filter { f.categories == null || it.category in f.categories }
-        return LibraryGrouping.group(clips, trips?.cached().orEmpty(), zone(), today())
+    private fun groups(ui: LibraryUi, list: ClipListCache.Entry? = shown): List<LibraryGrouping.Group> =
+        LibraryGrouping.group(filtered(ui, list), trips?.cached().orEmpty(), zone(), today())
+
+    private fun timeline(ui: LibraryUi, list: ClipListCache.Entry? = shown): List<Timeline.Row> =
+        if (ui.asTimeline) Timeline.rows(filtered(ui, list), trips?.cached().orEmpty(), zone(), list?.at?.atZone(zone())?.toLocalDateTime()) else emptyList()
+
+    private fun filtered(ui: LibraryUi, list: ClipListCache.Entry?): List<Clip> {
+        val categories = ui.filter.categories
+        val place = ui.near?.let { near(it) ?: return emptyList() }
+        return list?.clips.orEmpty().filter { (categories == null || it.category in categories) && (place == null || place.has(it, zone())) }
     }
+
+    /** Worked out once for a place and what the GPS logs say; null while that is not known (the map offers no place then). */
+    private fun near(p: PickedPlace): NearPlace? {
+        val known = trips?.known() ?: return null
+        nearNow?.let { (at, of, near) -> if (at == p && of === known) return near }
+        return NearPlace(known.runs, p.lat, p.lon, p.radiusM.toDouble(), known.lastFixS).also { nearNow = Triple(p, known, it) }
+    }
+
+    @Volatile private var nearNow: Triple<PickedPlace, TripsRepository.Known, NearPlace>? = null
+
+    /** All clips again, wherever they were recorded. */
+    fun clearPlace() { picked.value = null }
+
+    override fun onCleared() { picked.value = null }
 
     fun toggle(id: String) = _ui.update { u -> u.copy(selecting = true, selected = if (id in u.selected) u.selected - id else u.selected + id) }
     fun setSelecting(on: Boolean) = _ui.update { it.copy(selecting = on, selected = emptySet()) }

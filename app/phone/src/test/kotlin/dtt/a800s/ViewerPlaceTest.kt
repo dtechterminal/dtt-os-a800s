@@ -147,6 +147,7 @@ class ViewerPlaceTest {
         advanceTimeBy(1_000)
         assertNotNull(vm.ui.value.front)
         assertNull(vm.ui.value.place)
+        assertFalse(vm.ui.value.noPlace, "not known yet: the page must not say there is none")
         // The trips are worked out on another thread: it must be waiting there, not still on its way, when the test ends.
         assertTrue(asked.await(10, TimeUnit.SECONDS), "the logs are asked for after the thumbnails")
     }

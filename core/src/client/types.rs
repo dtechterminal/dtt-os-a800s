@@ -251,7 +251,8 @@ pub struct TimeSet {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct DownloadInfo {
-    /// 200 (whole file, also when `If-Range` no longer matched) or 206 (the range).
+    /// 200 (whole file, also when `If-Range` no longer matched) or 206 (the range). 0 for a
+    /// ranged download into a file that was stopped before the camera answered.
     pub status: u16,
     /// Bytes written to the sink.
     pub bytes_written: u64,

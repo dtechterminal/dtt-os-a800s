@@ -7,6 +7,7 @@
 //! - the listing (ids, categories, both cameras, low-res companion, thumbnail flag, length of
 //!   the fragmented clips, reason `gsensor`/`marked`);
 //! - thumbnails, ranged downloads and whole downloads that ffprobe decodes;
+//! - the fragment index, and a clip put together from parts fetched in any order;
 //! - a Performance result saved as perfd on demand saves it (no `clips`), after the clip lock
 //!   renamed its set: the result lists the clip it overlaps under its new id, and that clip
 //!   downloads and plays.
@@ -80,7 +81,7 @@ fn card() -> &'static Path {
         // listing leaves its length out.
         let closed = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
         for cat in ["Normal", "Event"] {
-            for cam in ["Front", "Back"] {
+            for cam in ["Front", "Back", ".s_Front"] {
                 for f in std::fs::read_dir(sd.join(cat).join(cam)).expect("clips") {
                     std::fs::File::options()
                         .write(true)
@@ -268,6 +269,66 @@ fn thumbnails_and_downloads_of_recorderd_clips_play() {
         // 60 s at 30 fps.
         let frames = ffprobe_frames(&dest);
         assert!((1700..=1830).contains(&frames), "{p}: {frames} frames");
+    }
+}
+
+/// The index says what recorderd's own reader finds in the file, and the parts it names, fetched
+/// last first as after a seek, make the clip that is on the card.
+#[test]
+fn a_clip_put_together_from_its_index_plays() {
+    let Some(ts) = server() else { return };
+    let phone = ts.pair("phone");
+    let c = &phone.client;
+    let base = "EV20261218-090100-000002";
+    for path in [
+        format!("Event/Front/{base}F.mp4"),
+        format!("Event/Back/{base}B.mp4"),
+        format!("Event/.s_Front/{base}F.mp4"),
+    ] {
+        let want = std::fs::read(card().join(&path)).unwrap();
+        let ix = c.clip_index(&path).expect("index");
+        let l = recorderd::mp4::parse::scan(&mut std::io::Cursor::new(&want)).unwrap();
+        let video = l.tracks.iter().find(|t| &t.handler == b"vide").unwrap();
+        assert_eq!(
+            (ix.size, ix.init_size, ix.track_id, ix.timescale),
+            (l.file_len, l.init_len, video.id, video.timescale)
+        );
+        assert_eq!(ix.fragments.len(), l.fragments.len());
+        for (f, s) in ix.fragments.iter().zip(&l.fragments) {
+            let t = s
+                .moof
+                .trafs
+                .iter()
+                .find(|t| t.track_id == video.id)
+                .unwrap();
+            let key = t.samples[0].flags & 0x1_0000 == 0;
+            assert_eq!(
+                (f.offset, f.size, f.start, f.duration, f.key),
+                (s.offset, s.len, t.base_decode_time, t.duration(), key)
+            );
+        }
+        assert!(ix.fragments[0].key);
+
+        let dir = common::TempDir::new();
+        let dest = dir.path().join("clip.mp4");
+        let etag = ix.etag.as_deref().expect("a closed clip");
+        let mut parts: Vec<(u64, u64)> = ix
+            .fragments
+            .chunks(20)
+            .map(|c| (c[0].offset, c[c.len() - 1].offset + c[c.len() - 1].size - 1))
+            .collect();
+        parts.push((0, ix.init_size - 1));
+        for (start, end) in parts.into_iter().rev() {
+            let info = c
+                .download_range_to_file(&path, &dest, start, Some(end), Some(etag), &mut |_| true)
+                .expect("part");
+            assert_eq!(
+                (info.status, info.start, info.bytes_written),
+                (206, start, end - start + 1)
+            );
+            assert_eq!(info.etag.as_deref(), Some(etag));
+        }
+        assert!(std::fs::read(&dest).unwrap() == want, "{path}");
     }
 }
 

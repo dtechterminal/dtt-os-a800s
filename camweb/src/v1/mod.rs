@@ -97,6 +97,7 @@ pub const FEATURES_ALL: &[&str] = &[
     "files",
     "gps",
     "thumbs",
+    "clip_index",
     "moments",
     "not_event",
     "incident",
@@ -146,6 +147,8 @@ pub struct V1Config {
     pub recorderd: Option<PathBuf>,
     /// The speed-camera directory ([`speedcams`]; `/data/speedcams` on the camera).
     pub speedcams_dir: PathBuf,
+    /// Locked while a clip is sent: powerd keeps the clock up meanwhile (`powerd::clock`).
+    pub download_lock: Option<PathBuf>,
     /// The camera screen's settings ([`screen`]): the shell's socket on the camera, in memory
     /// in mock mode.
     pub screen: screen::Link,
@@ -173,6 +176,7 @@ impl V1Config {
             perfd: None,
             recorderd: None,
             speedcams_dir: data_dir.join("speedcams"),
+            download_lock: None,
             diag: if mock {
                 diagnostics::DiagCfg::under(&data_dir)
             } else {
@@ -348,9 +352,16 @@ pub struct V1 {
     cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
     /// Downloads being sent (API.md §8.4: at most 2).
     pub downloads: AtomicUsize,
-    /// A download is paused because the SD card is slow.
-    pub throttled: AtomicBool,
-    /// Simulated recorder SD write latency (mock); Phase 1 has no source for it.
+    /// One of them ended.
+    pub slot_freed: tokio::sync::Notify,
+    /// Downloads paused now because the SD card is slow.
+    pub paused: AtomicUsize,
+    /// Held while a clip's fragments are looked up (§8.8): one clip at a time.
+    pub index_walk: Arc<tokio::sync::Mutex<()>>,
+    /// recorderd's last status said that it does not record ([`V1::open_file_age`]).
+    pub(crate) rec_stopped: AtomicBool,
+    /// Simulated recorder SD write latency (mock). recorderd's own word for a slow card is in
+    /// `lengths` ([`crate::lengths::Lengths::slow`]).
     pub sd_latency_ms: AtomicU64,
     /// When the status sampler last ran, and the readers' way to ask for a round.
     pub sampling: events::Sampling,
@@ -470,7 +481,10 @@ impl V1 {
             store,
             cancels: Mutex::new(HashMap::new()),
             downloads: AtomicUsize::new(0),
-            throttled: AtomicBool::new(false),
+            slot_freed: tokio::sync::Notify::new(),
+            paused: AtomicUsize::new(0),
+            index_walk: Arc::default(),
+            rec_stopped: AtomicBool::new(false),
             sd_latency_ms: AtomicU64::new(0),
             sampling: events::Sampling::default(),
             lengths: Arc::default(),
@@ -501,6 +515,24 @@ impl V1 {
 
     pub fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A file written to less than this ago may still be open in the recorder; zero when
+    /// nothing records (API.md §8.2).
+    ///
+    /// The stock recorder says at once whether it records. recorderd's word is up to a few
+    /// seconds old (the sampler), and counts as "recording" while it does not answer.
+    pub fn open_file_age(&self) -> Duration {
+        let recording = match self.rec {
+            None => self.dev.recording().0,
+            Some(_) if self.rec_stopped.load(Ordering::Relaxed) => return files::JUST_STOPPED,
+            Some(_) => true,
+        };
+        if recording {
+            files::IN_USE_WINDOW
+        } else {
+            Duration::ZERO
+        }
     }
 
     pub fn has(&self, feature: &str) -> bool {
@@ -1067,6 +1099,7 @@ pub fn routes(state: &AppState, r: &mut Router) {
     r.route(p.clone(), "/api/v1/files/delete", Blocking(files::delete));
     r.route(g.clone(), "/api/v1/thumb/{path...}", Async(files::thumb));
     r.route(g.clone(), "/api/v1/media/{path...}", Async(files::media));
+    r.route(g.clone(), "/api/v1/index/{path...}", Async(files::index));
     r.route(g.clone(), "/api/v1/gps", Blocking(files::gps_list));
     r.route(
         g.clone(),

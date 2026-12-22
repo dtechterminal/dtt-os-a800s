@@ -1,29 +1,40 @@
 package dtt.a800s.core
 
+import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraSide
+import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.camera.LinkBinding
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.testng.annotations.Test
 import uniffi.dtt_core.Camera
+import uniffi.dtt_core.DownloadInfo
 import uniffi.dtt_core.DttClient
 import uniffi.dtt_core.DttEventSocket
+import uniffi.dtt_core.DttException
 import uniffi.dtt_core.DttLiveStream
+import uniffi.dtt_core.EventMessage
 import uniffi.dtt_core.GpsLogInfo
 import uniffi.dtt_core.LiveMessage
 import uniffi.dtt_core.NoHandle
 import uniffi.dtt_core.ResumeCursor
 import uniffi.dtt_core.Still
+import uniffi.dtt_core.TransferListener
+import uniffi.dtt_core.TransferProgress
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -59,8 +70,31 @@ class CoreCancelTest {
         }
 
         inner class Events : DttEventSocket(NoHandle) {
-            override fun disconnect() { disconnected.incrementAndGet() }
+            private val gone = CountDownLatch(1)
+            override fun nextMessage(): EventMessage {
+                gone.await()
+                throw DttException.Closed(1006u, "")
+            }
+            override fun disconnect() { disconnected.incrementAndGet(); gone.countDown() }
             override fun close() { closed.incrementAndGet() }
+        }
+    }
+
+    /** A camera whose downloads stand still: core only asks the listener whether to go on. */
+    private class Silent(private val sent: ULong) : DttClient(NoHandle) {
+        val running = AtomicInteger()
+        val asked = CountDownLatch(1)
+
+        override fun downloadRangeToFile(path: String, dest: String, start: ULong, end: ULong?, ifRange: String?, listener: TransferListener): DownloadInfo {
+            running.incrementAndGet()
+            try {
+                listener.onProgress(TransferProgress(start, null, null))
+                asked.countDown()
+                while (listener.onProgress(TransferProgress(start + sent, 1_000uL, "\"e\""))) Thread.sleep(50)
+                return DownloadInfo(206u, sent, start, 1_000uL, "\"e\"")
+            } finally {
+                running.decrementAndGet()
+            }
         }
     }
 
@@ -175,5 +209,28 @@ class CoreCancelTest {
         c.answer.countDown()
         withTimeout(2_000) { repeat(6) { r.gpsLogs() } }
         assertEquals(10, c.calls.get())
+    }
+
+    @Test
+    fun aRangeThatIsLeftEndsAtOnceAndTheNextOneNeedNotWait(): Unit = runBlocking {
+        val c = Silent(sent = 10uL)
+        val r = repo(c)
+        // More seeks than calls that may be left behind.
+        repeat(10) {
+            val took = tookMs { assertEquals(110, r.downloadRange("a.mp4", File("unused"), 100, null, "\"e\"").first().bytes, "nothing is reported before bytes are there") }
+            assertTrue(took < 1_000, "the seek waited $took ms")
+        }
+        until("all transfers stopped") { c.running.get() == 0 }
+    }
+
+    @Test
+    fun aNewLinkEndsTheOldLinksRange(): Unit = runBlocking {
+        val c = Silent(sent = 0uL)
+        val r = repo(c)
+        val range = async(Dispatchers.Default) { runCatching { r.downloadRange("a.mp4", File("unused"), 0, 99, null).toList() } }
+        assertTrue(c.asked.await(5, TimeUnit.SECONDS))
+        r.bind(null)
+        val e = assertIs<CameraApiException>(withTimeout(1_500) { range.await() }.exceptionOrNull())
+        assertEquals(ErrorCodes.NOT_CONNECTED, e.code)
     }
 }

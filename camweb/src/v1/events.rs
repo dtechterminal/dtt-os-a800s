@@ -825,22 +825,32 @@ pub fn sample(v1: &V1, sm: &mut Sampler) -> (Status, Vec<EventKind>) {
     }
     // Whether `sd` comes from the recorder: camweb alone sees only that a card is mounted.
     let mut card_known = v1.rec.is_none();
+    // What recorderd says of its recording; none while it does not answer.
+    let mut recording = None;
     // recorderd's own sections (recording, cameras, sd, gps) replace what camweb sampled.
     if let Some(r) = &v1.rec
         && let Some((rs, heat_step)) = super::recorder::status(r)
     {
         st.apply(super::recorder::owned_sections(rs));
         card_known = true;
+        recording = st.recording.as_ref().and_then(|r| r.state.clone());
         v1.lock().heat_step = heat_step;
         if super::recorder::HEAT_STEP_TO_CLIENTS {
             super::recorder::set_heat(st.thermal.get_or_insert_default(), heat_step);
         }
     }
+    let stopped = recording.is_some_and(|r| r == "stopped" || r == "error");
+    v1.rec_stopped.store(stopped, Ordering::Relaxed);
     // Mock overrides (POST /api/v1/debug/state) win.
     st.apply(v1.lock().mock.overrides.clone());
     // A recorderd that does not answer leaves the last state: it may be the card it waits for.
     if card_known && let Some(state) = st.sd.as_ref().and_then(|sd| sd.state.as_deref()) {
-        v1.lengths.card_state(state);
+        // recorderd's `slow` is about its last writes, and stays when it stops writing.
+        v1.lengths.card_state(if stopped && state == "slow" {
+            "ok"
+        } else {
+            state
+        });
     }
     (st, events)
 }
@@ -880,7 +890,7 @@ pub fn activity(v1: &V1) -> ActivitySection {
     ActivitySection {
         live_viewers: Some(v1.live.viewers() as u32),
         downloads: Some(v1.downloads.load(Ordering::Relaxed) as u32),
-        downloads_throttled: Some(v1.throttled.load(Ordering::Relaxed)),
+        downloads_throttled: Some(v1.paused.load(Ordering::Relaxed) > 0),
         event_clients: Some(v1.lock().hub.connections() as u32),
     }
 }
@@ -932,6 +942,8 @@ pub fn start(state: Arc<AppState>) {
                 &sampler.lock().unwrap_or_else(|e| e.into_inner()),
             ) {
                 sampling.resting.store(true, Ordering::Release);
+                // It may start again unseen: a clip counts as growing until a round says better.
+                state.v1.rec_stopped.store(false, Ordering::Relaxed);
                 continue;
             }
             let st = state.clone();

@@ -1,4 +1,5 @@
-//! Recordings on the SD card: the folder summary, media kinds and the MP4 duration reader.
+//! Recordings on the SD card: the folder summary, media kinds, and the MP4 reader (length and
+//! fragment index).
 //! Names and paths are parsed by `dtt_core::media` (see `v1::files`).
 
 use std::collections::HashMap;
@@ -7,6 +8,7 @@ use std::io;
 use std::os::unix::fs::FileExt as _;
 use std::path::Path;
 
+use dtt_core::media::{ClipFragment, ClipIndex};
 use serde::Serialize;
 
 use crate::httputil::path_ext;
@@ -44,6 +46,10 @@ const FIRST_READ: usize = 4096;
 /// Every later read: a fragment's `moof` (about 0.5 KB) with the `mdat` header behind it, so a
 /// fragment costs one read.
 const NEXT_READ: usize = 1024;
+/// Most boxes in a row looked at for one: a damaged file can be made of millions of tiny ones.
+const MAX_BOXES: usize = 4 * MAX_FRAGMENTS;
+/// Most fragments in an index (over an hour of recorderd's half-second ones).
+const MAX_FRAGMENTS: usize = 8192;
 
 /// Reads a clip's duration without loading the file: `mvhd` in `moov`, or for a fragmented
 /// MP4 whose `mvhd` says 0 (recorderd's clips, which ffprobe reads as 60 s) the span of its
@@ -63,14 +69,37 @@ pub fn mp4_duration(name: &Path) -> Result<f64, String> {
 /// [`mp4_duration`] of an open file. An error of kind `InvalidData` or `UnexpectedEof` is
 /// about what the file holds and stays until it changes; any other is the card's, or `go`,
 /// asked before each read, has said no.
-pub fn clip_length(f: &File, mut go: impl FnMut() -> bool) -> io::Result<f64> {
-    let size = f.metadata()?.len();
-    length_of(&mut Window::new(size, |off, buf: &mut [u8]| {
+pub fn clip_length(f: &File, go: impl FnMut() -> bool) -> io::Result<f64> {
+    length_of(&mut window(f, f.metadata()?.len(), go))
+}
+
+/// Where the fragments of the first `size` bytes of an open recorderd clip are, by its video
+/// track. As [`clip_length`] it reads only the head of each fragment, one read for each, asks
+/// `go` before every read and says by the kind of its error whether the file is to blame: it
+/// is not fragmented, or damaged.
+pub fn clip_index(f: &File, size: u64, go: impl FnMut() -> bool) -> io::Result<ClipIndex> {
+    index_of(&mut window(f, size, go))
+}
+
+/// True when an error of [`clip_length`] or [`clip_index`] is about what the file holds.
+pub fn is_bad_file(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+    )
+}
+
+fn window(
+    f: &File,
+    size: u64,
+    mut go: impl FnMut() -> bool,
+) -> Window<impl FnMut(u64, &mut [u8]) -> io::Result<()>> {
+    Window::new(size, move |off, buf: &mut [u8]| {
         if !go() {
             return Err(io::Error::other("stopped"));
         }
         f.read_exact_at(buf, off)
-    }))
+    })
 }
 
 fn bad(what: impl Into<String>) -> io::Error {
@@ -142,7 +171,10 @@ impl<R: FnMut(u64, &mut [u8]) -> io::Result<()>> Window<R> {
     /// `start..end`.
     fn find(&mut self, start: u64, end: u64, typ: &[u8; 4]) -> io::Result<(u64, u64)> {
         let mut off = start;
-        while off.checked_add(8).is_some_and(|e| e <= end) {
+        for _ in 0..MAX_BOXES {
+            if off.checked_add(8).is_none_or(|e| e > end) {
+                break;
+            }
             let (t, hdr, len) = self.header(off, end)?;
             if len < hdr {
                 return Err(bad("bad box size"));
@@ -226,14 +258,15 @@ fn be64(b: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_be_bytes(b.get(at..at + 8)?.try_into().ok()?))
 }
 
-/// A track of a fragmented MP4: its timescale and the `trex` default sample duration.
+/// A track of a fragmented MP4: its timescale and the `trex` defaults of its samples.
 #[derive(Clone, Copy, Default)]
 struct FragTrack {
     timescale: u32,
     default_duration: u32,
+    default_flags: u32,
 }
 
-/// Track id → timescale (`mdhd`) and default duration (`mvex`/`trex`).
+/// Track id → timescale (`mdhd`) and sample defaults (`mvex`/`trex`).
 fn frag_tracks(moov: &[u8]) -> HashMap<u32, FragTrack> {
     let mut tracks = HashMap::new();
     for (t, trak) in children(moov) {
@@ -255,7 +288,7 @@ fn frag_tracks(moov: &[u8]) -> HashMap<u32, FragTrack> {
                 id,
                 FragTrack {
                     timescale: ts,
-                    default_duration: 0,
+                    ..FragTrack::default()
                 },
             );
         }
@@ -267,14 +300,48 @@ fn frag_tracks(moov: &[u8]) -> HashMap<u32, FragTrack> {
                 && let Some(tr) = tracks.get_mut(&id)
             {
                 tr.default_duration = d;
+                tr.default_flags = be32(trex, 20).unwrap_or(0);
             }
         }
     }
     tracks
 }
 
-/// Per track in one `moof`: (track id, `tfdt`, sum of its sample durations).
-fn moof_spans(moof: &[u8], tracks: &HashMap<u32, FragTrack>) -> Vec<(u32, u64, u64)> {
+/// Id of the track an index is about: the first video track, else the first track.
+fn index_track(moov: &[u8], tracks: &HashMap<u32, FragTrack>) -> Option<u32> {
+    let mut first = None;
+    for (t, trak) in children(moov) {
+        let id = (&t == b"trak")
+            .then(|| child(trak, b"tkhd"))
+            .flatten()
+            .and_then(|h| be32(h, if h.first()? == &1 { 20 } else { 12 }))
+            .filter(|id| tracks.contains_key(id));
+        let Some(id) = id else { continue };
+        let handler = child(trak, b"mdia").and_then(|m| child(m, b"hdlr"));
+        if handler.and_then(|h| h.get(8..12)) == Some(b"vide") {
+            return Some(id);
+        }
+        first.get_or_insert(id);
+    }
+    first
+}
+
+/// `sample_is_non_sync_sample` in a sample's flags.
+const NON_SYNC: u32 = 0x0001_0000;
+
+/// One track's part of a `moof`.
+struct Span {
+    id: u32,
+    /// `tfdt`.
+    start: Option<u64>,
+    /// Sum of its sample durations.
+    duration: u64,
+    /// Its first sample is a key frame.
+    key: bool,
+}
+
+/// The tracks in one `moof`.
+fn moof_spans(moof: &[u8], tracks: &HashMap<u32, FragTrack>) -> Vec<Span> {
     let mut out = Vec::new();
     for (t, traf) in children(moof) {
         if &t != b"traf" {
@@ -288,7 +355,7 @@ fn moof_spans(moof: &[u8], tracks: &HashMap<u32, FragTrack>) -> Vec<(u32, u64, u
             continue;
         };
         // Optional tfhd fields in order: base data offset (8), sample description (4),
-        // default duration (4).
+        // default duration (4), size (4) and flags (4).
         let mut at = 8;
         if flags & 0x01 != 0 {
             at += 8;
@@ -296,20 +363,26 @@ fn moof_spans(moof: &[u8], tracks: &HashMap<u32, FragTrack>) -> Vec<(u32, u64, u
         if flags & 0x02 != 0 {
             at += 4;
         }
-        let default = if flags & 0x08 != 0 {
-            be32(tfhd, at)
-        } else {
-            None
+        let track = tracks.get(&id).copied().unwrap_or_default();
+        let mut default = track.default_duration;
+        if flags & 0x08 != 0 {
+            default = be32(tfhd, at).unwrap_or(default);
+            at += 4;
         }
-        .or_else(|| tracks.get(&id).map(|t| t.default_duration))
-        .unwrap_or(0);
-        let base = child(traf, b"tfdt")
-            .and_then(|d| match d.first()? {
-                1 => be64(d, 4),
-                _ => be32(d, 4).map(u64::from),
-            })
-            .unwrap_or(0);
+        if flags & 0x10 != 0 {
+            at += 4;
+        }
+        let default_flags = (flags & 0x20 != 0)
+            .then(|| be32(tfhd, at))
+            .flatten()
+            .unwrap_or(track.default_flags);
+        let start = child(traf, b"tfdt").and_then(|d| match d.first()? {
+            1 => be64(d, 4),
+            _ => be32(d, 4).map(u64::from),
+        });
+        // Saturating: a damaged clip can say anything.
         let mut sum = 0u64;
+        let mut key = None;
         for (t, trun) in children(traf) {
             if &t != b"trun" {
                 continue;
@@ -323,11 +396,21 @@ fn moof_spans(moof: &[u8], tracks: &HashMap<u32, FragTrack>) -> Vec<(u32, u64, u
             if flags & 0x001 != 0 {
                 at += 4;
             }
+            let mut first_flags = default_flags;
             if flags & 0x004 != 0 {
+                first_flags = be32(trun, at).unwrap_or(first_flags);
                 at += 4;
             }
+            if flags & 0x400 != 0 {
+                // After the first sample's own duration and size.
+                let skip = 4 * [0x100, 0x200].iter().filter(|f| flags & *f != 0).count();
+                first_flags = be32(trun, at + skip).unwrap_or(first_flags);
+            }
+            if count > 0 {
+                key.get_or_insert(first_flags & NON_SYNC == 0);
+            }
             if flags & 0x100 == 0 {
-                sum += u64::from(count) * u64::from(default);
+                sum = sum.saturating_add(u64::from(count) * u64::from(default));
                 continue;
             }
             let per = 4 * [0x100, 0x200, 0x400, 0x800]
@@ -336,14 +419,107 @@ fn moof_spans(moof: &[u8], tracks: &HashMap<u32, FragTrack>) -> Vec<(u32, u64, u
                 .count();
             for i in 0..count as usize {
                 match be32(trun, at + i * per) {
-                    Some(d) => sum += u64::from(d),
+                    Some(d) => sum = sum.saturating_add(u64::from(d)),
                     None => break,
                 }
             }
         }
-        out.push((id, base, sum));
+        out.push(Span {
+            id,
+            start,
+            duration: sum,
+            key: key.unwrap_or(false),
+        });
     }
     out
+}
+
+fn index_of<R: FnMut(u64, &mut [u8]) -> io::Result<()>>(
+    w: &mut Window<R>,
+) -> io::Result<ClipIndex> {
+    let (moov, msize) = w.find(0, w.size, b"moov")?;
+    let mut off = moov.checked_add(msize).ok_or_else(|| bad("bad box size"))?;
+    let (tracks, track_id) = {
+        let moov = w.payload((moov, msize), MAX_MOOV)?;
+        let tracks = frag_tracks(moov);
+        let id = index_track(moov, &tracks).ok_or_else(|| bad("no track"))?;
+        (tracks, id)
+    };
+    let timescale = tracks.get(&track_id).map_or(0, |t| t.timescale);
+    if timescale == 0 {
+        return Err(bad("zero timescale"));
+    }
+    let size = w.size;
+    let mut fragments: Vec<ClipFragment> = Vec::new();
+    // The fragment being read, and whether all of its `mdat` is in the file.
+    let mut open: Option<(ClipFragment, bool)> = None;
+    let mut boxes = 0;
+    while off.checked_add(8).is_some_and(|e| e <= size) {
+        let (typ, hdr, len) = match w.header(off, size) {
+            Ok(h) => h,
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(e),
+        };
+        if len < hdr || len > size - off {
+            break; // cut off: the fragments before it still count
+        }
+        boxes += 1;
+        if boxes > MAX_BOXES || fragments.len() >= MAX_FRAGMENTS {
+            return Err(bad("too many boxes"));
+        }
+        match &typ {
+            b"moof" => {
+                match open.take() {
+                    Some((_, false)) => break, // a `moof` that lost its `mdat`
+                    Some((mut f, true)) => {
+                        f.size = off - f.offset;
+                        fragments.push(f);
+                    }
+                    None => {}
+                }
+                let span = moof_spans(w.payload((off + hdr, len - hdr), MAX_MOOF)?, &tracks)
+                    .into_iter()
+                    .find(|s| s.id == track_id);
+                // Without the video track it starts and ends where the one before it ended.
+                let before = fragments
+                    .last()
+                    .map_or(0, |f| f.start.saturating_add(f.duration));
+                open = Some((
+                    ClipFragment {
+                        offset: off,
+                        size: len,
+                        start: span.as_ref().and_then(|s| s.start).unwrap_or(before),
+                        duration: span.as_ref().map_or(0, |s| s.duration),
+                        key: span.is_some_and(|s| s.key),
+                    },
+                    false,
+                ));
+            }
+            b"mdat" => {
+                if let Some((f, whole)) = &mut open {
+                    f.size = off + len - f.offset;
+                    *whole = true;
+                }
+            }
+            _ => {}
+        }
+        off += len;
+    }
+    if let Some((f, true)) = open {
+        fragments.push(f);
+    }
+    let init_size = fragments
+        .first()
+        .ok_or_else(|| bad("not fragmented"))?
+        .offset;
+    Ok(ClipIndex {
+        size,
+        etag: None,
+        init_size,
+        track_id,
+        timescale,
+        fragments,
+    })
 }
 
 /// The duration of a fragmented MP4: the longest track's span from the first `moof`'s decode
@@ -379,14 +555,15 @@ fn fragmented_duration<R: FnMut(u64, &mut [u8]) -> io::Result<()>>(
     let ends = moof_spans(w.payload(last, MAX_MOOF)?, &tracks);
     let start: HashMap<u32, u64> = moof_spans(w.payload(first, MAX_MOOF)?, &tracks)
         .into_iter()
-        .map(|(id, base, _)| (id, base))
+        .map(|s| (s.id, s.start.unwrap_or(0)))
         .collect();
     let mut best = 0.0f64;
-    for (id, base, sum) in ends {
-        let Some(t) = tracks.get(&id).filter(|t| t.timescale > 0) else {
+    for s in ends {
+        let Some(t) = tracks.get(&s.id).filter(|t| t.timescale > 0) else {
             continue;
         };
-        let span = (base + sum).saturating_sub(start.get(&id).copied().unwrap_or(0));
+        let end = s.start.unwrap_or(0).saturating_add(s.duration);
+        let span = end.saturating_sub(start.get(&s.id).copied().unwrap_or(0));
         best = best.max(span as f64 / f64::from(t.timescale));
     }
     Ok(best)
@@ -437,8 +614,9 @@ pub fn summarize_media(sd: &Path) -> Vec<FolderSummary> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use recorderd::h265::{ParamSets, SpsInfo};
     use recorderd::hal::{AudioCodec, AudioConfig};
-    use recorderd::mp4::write::{Run, TrackRun, TrackSpec, fragment, init_segment};
+    use recorderd::mp4::write::{Run, Sample, TrackRun, TrackSpec, fragment, init_segment};
 
     /// A clip laid out by recorderd's own writer: a second of 8 kHz PCM a fragment.
     fn clip(fragments: u32) -> Vec<u8> {
@@ -479,6 +657,177 @@ mod tests {
         // The start of the file, a read a fragment (the walk before this one took two), and the
         // first `moof` once more.
         assert!(reads <= 62, "{reads} reads");
+    }
+
+    /// A 4K clip as recorderd writes it, its sound first: 15 pictures a fragment, a key frame in
+    /// every other one, starting at `t0`.
+    fn video(fragments: u32, t0: u64) -> Vec<u8> {
+        let mut b = init_segment(&[
+            TrackSpec::Audio(AudioConfig {
+                codec: AudioCodec::PcmS16le,
+                sample_rate: 8000,
+                channels: 1,
+            }),
+            TrackSpec::Video {
+                ps: ParamSets {
+                    vps: vec![0x40, 1],
+                    sps: vec![0x42, 1],
+                    pps: vec![0x44, 1],
+                },
+                sps: SpsInfo {
+                    width: 3840,
+                    height: 2160,
+                    ptl: [0; 12],
+                    chroma_format: 1,
+                    bit_depth_luma: 8,
+                    bit_depth_chroma: 8,
+                    codec: String::new(),
+                },
+                entry: Default::default(),
+            },
+        ]);
+        for i in 0..fragments {
+            let samples = (0..15)
+                .map(|n| Sample {
+                    duration: 3000,
+                    size: 400,
+                    sync: n == 0 && i % 2 == 0,
+                })
+                .collect();
+            b.extend_from_slice(&fragment(
+                i + 1,
+                &[
+                    TrackRun {
+                        track_id: 1,
+                        base_decode_time: u64::from(i) * 4000,
+                        run: Run::Uniform {
+                            count: 4000,
+                            size: 2,
+                        },
+                        data: vec![0; 8000],
+                    },
+                    TrackRun {
+                        track_id: 2,
+                        base_decode_time: t0 + u64::from(i) * 45_000,
+                        run: Run::Samples(samples),
+                        data: vec![0; 6000],
+                    },
+                ],
+            ));
+        }
+        b
+    }
+
+    /// The index of `b`, and how many reads it took.
+    fn index(b: &[u8]) -> (io::Result<ClipIndex>, usize) {
+        let mut reads = 0;
+        let ix = index_of(&mut Window::new(b.len() as u64, |off, buf: &mut [u8]| {
+            reads += 1;
+            let off = off as usize;
+            buf.copy_from_slice(&b[off..off + buf.len()]);
+            Ok(())
+        }));
+        (ix, reads)
+    }
+
+    #[test]
+    fn an_index_is_about_the_video_and_costs_a_read_a_fragment() {
+        // Decode times past 32 bits.
+        let t0 = 1 << 33;
+        let b = video(120, t0);
+        let (ix, reads) = index(&b);
+        let ix = ix.unwrap();
+        assert!(reads <= 121, "{reads} reads");
+        assert_eq!((ix.track_id, ix.timescale), (2, 90_000));
+        assert_eq!((ix.size, ix.fragments.len()), (b.len() as u64, 120));
+        let mut at = ix.init_size;
+        for (i, f) in ix.fragments.iter().enumerate() {
+            assert_eq!(f.offset, at);
+            assert_eq!(&b[at as usize + 4..at as usize + 8], b"moof");
+            assert_eq!((f.start, f.duration), (t0 + i as u64 * 45_000, 45_000));
+            assert_eq!(f.key, i % 2 == 0);
+            at += f.size;
+        }
+        assert_eq!(at, ix.size);
+    }
+
+    #[test]
+    fn an_index_leaves_a_cut_tail_out() {
+        let b = video(4, 0);
+        let whole = index(&b).0.unwrap().fragments;
+        for len in 0..b.len() {
+            let n = whole
+                .iter()
+                .filter(|f| f.offset + f.size <= len as u64)
+                .count();
+            match index(&b[..len]).0 {
+                Ok(ix) => assert_eq!(ix.fragments, whole[..n], "{len}"),
+                Err(e) => {
+                    assert_eq!(n, 0, "{len}: {e}");
+                    assert!(is_bad_file(&e), "{len}: {e}");
+                }
+            }
+        }
+        // More data after the last fragment belongs to none, before the next `moof` to the one
+        // it follows.
+        let free = [&12u32.to_be_bytes()[..], b"free", &[0; 4]].concat();
+        let third = whole[2].offset as usize;
+        let c = [&b[..third], &free, &b[third..], &free].concat();
+        let ix = index(&c).0.unwrap();
+        assert_eq!(ix.fragments[1].size, whole[1].size + 12);
+        assert_eq!(ix.fragments[2].offset, whole[2].offset + 12);
+        assert_eq!(ix.fragments[3].size, whole[3].size);
+    }
+
+    #[test]
+    fn a_damaged_clip_ends_an_index_and_a_length() {
+        let b = video(6, 0);
+        let heads: Vec<usize> = index(&b)
+            .0
+            .unwrap()
+            .fragments
+            .iter()
+            .map(|f| f.offset as usize)
+            .chain([0])
+            .collect();
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        for _ in 0..20_000 {
+            let mut c = b.clone();
+            for _ in 0..3 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                let at = heads[x as usize % heads.len()] + (x >> 8) as usize % 700;
+                c[at] = [0, 1, 0xff, (x >> 40) as u8][(x >> 32) as usize % 4];
+            }
+            let (ix, reads) = index(&c);
+            assert!(reads < 100, "{reads} reads");
+            if let Ok(ix) = ix {
+                assert!(ix.fragments.iter().all(|f| f.offset + f.size <= ix.size));
+            }
+            let _ = length_of(&mut Window::new(c.len() as u64, |off, buf: &mut [u8]| {
+                let off = off as usize;
+                buf.copy_from_slice(&c[off..off + buf.len()]);
+                Ok(())
+            }));
+        }
+        // Tiny boxes without end, before and after `moov`.
+        let tiny = [&8u32.to_be_bytes()[..], b"free"]
+            .concat()
+            .repeat(2 * MAX_BOXES);
+        for c in [tiny.clone(), [&b[..], &tiny].concat()] {
+            let (ix, reads) = index(&c);
+            assert!(is_bad_file(&ix.unwrap_err()));
+            assert!(reads < 1000, "{reads} reads");
+        }
+    }
+
+    #[test]
+    fn a_clip_without_fragments_has_no_index() {
+        // Only the init segment so far, and a file of the stock recorder's kind.
+        for b in [video(0, 0), crate::lengths::tests::mp4(60)] {
+            assert!(is_bad_file(&index(&b).0.unwrap_err()));
+        }
     }
 
     #[test]

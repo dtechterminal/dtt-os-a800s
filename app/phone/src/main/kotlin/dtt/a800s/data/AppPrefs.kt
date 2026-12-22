@@ -20,6 +20,9 @@ interface Prefs {
     val voiceFollowsApp: StateFlow<Boolean>
     /** The voice picked by hand: a pack id, or `builtin`. Null while following the app. */
     val voiceChoice: StateFlow<String?>
+    /** Library opens as the timeline rather than the grid: the one used last. */
+    val libraryTimeline: StateFlow<Boolean>
+    fun setLibraryTimeline(on: Boolean)
     fun setDarkTheme(dark: Boolean)
     fun setConnectWithCar(on: Boolean)
     fun setMapTiles(on: Boolean)
@@ -45,6 +48,8 @@ class InMemoryPrefs : Prefs {
     override val lastSummary = MutableStateFlow<String?>(null)
     override val voiceFollowsApp = MutableStateFlow(true)
     override val voiceChoice = MutableStateFlow<String?>(null)
+    override val libraryTimeline = MutableStateFlow(false)
+    override fun setLibraryTimeline(on: Boolean) { libraryTimeline.value = on }
     override fun setVoice(followApp: Boolean, choice: String?) { voiceFollowsApp.value = followApp; voiceChoice.value = if (followApp) null else choice }
     override fun setDarkTheme(dark: Boolean) { darkTheme.value = dark }
     override fun setConnectWithCar(on: Boolean) { connectWithCar.value = on }
@@ -59,6 +64,7 @@ class AppPrefs(context: Context) : Prefs {
     private val _dark = MutableStateFlow(sp.getBoolean(DARK, true))
     private val _car = MutableStateFlow(sp.getBoolean(CAR, true))
     private val _tiles = MutableStateFlow(sp.getBoolean(TILES, true))
+    private val _timeline = MutableStateFlow(sp.getBoolean(TIMELINE, false))
     private val _seen = MutableStateFlow(sp.getLong(SEEN, -1L).takeIf { it > 0 })
     private val _summary = MutableStateFlow(sp.getString(SUMMARY, null))
     private val _voiceFollow = MutableStateFlow(sp.getBoolean(VOICE_FOLLOW, true))
@@ -67,6 +73,7 @@ class AppPrefs(context: Context) : Prefs {
     override val darkTheme: StateFlow<Boolean> = _dark.asStateFlow()
     override val connectWithCar: StateFlow<Boolean> = _car.asStateFlow()
     override val mapTiles: StateFlow<Boolean> = _tiles.asStateFlow()
+    override val libraryTimeline: StateFlow<Boolean> = _timeline.asStateFlow()
     override val lastSeenMs: StateFlow<Long?> = _seen.asStateFlow()
     override val lastSummary: StateFlow<String?> = _summary.asStateFlow()
     override val voiceFollowsApp: StateFlow<Boolean> = _voiceFollow.asStateFlow()
@@ -76,6 +83,7 @@ class AppPrefs(context: Context) : Prefs {
     override fun setDarkTheme(dark: Boolean) { sp.edit { putBoolean(DARK, dark) }; _dark.value = dark }
     override fun setConnectWithCar(on: Boolean) { sp.edit { putBoolean(CAR, on) }; _car.value = on }
     override fun setMapTiles(on: Boolean) { sp.edit { putBoolean(TILES, on) }; _tiles.value = on }
+    override fun setLibraryTimeline(on: Boolean) { sp.edit { putBoolean(TIMELINE, on) }; _timeline.value = on }
     override fun setLastSeen(ms: Long, summary: String?) {
         sp.edit { putLong(SEEN, ms).putString(SUMMARY, summary) }
         _seen.value = ms
@@ -112,6 +120,7 @@ class AppPrefs(context: Context) : Prefs {
         const val DARK = "dark_theme"
         const val CAR = "connect_with_car"
         const val TILES = "map_tiles_osm"
+        const val TIMELINE = "library_timeline"
         const val SEEN = "last_seen_ms"
         const val SUMMARY = "last_summary"
     }

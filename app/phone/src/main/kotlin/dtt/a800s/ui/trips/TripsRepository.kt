@@ -37,15 +37,21 @@ class TripsRepository(
     var places: List<Trips.Place> = emptyList(),
     private val clock: () -> Instant = Instant::now,
 ) {
-    /** Trips as of [listedAt], when the camera listed [logs]; [lastFixS] is the last fix in them. */
-    private class Read(val trips: List<Trips.Trip>, val logs: List<GpsLog>, val listedAt: Instant, val lastFixS: Long?)
+    /** What the logs say: the drives, and all fixes in [runs] ([Trips.runs]), also of a car that stood still. */
+    class Known(val trips: List<Trips.Trip>, val runs: List<List<GpsLines.Line.Point>>) {
+        /** The last fix, Unix seconds: the car may have moved after it. */
+        val lastFixS: Long? = runs.maxOfOrNull { it.last().t }
+    }
+
+    /** What was [known] as of [listedAt], when the camera listed [logs]. */
+    private class Read(val known: Known, val logs: List<GpsLog>, val listedAt: Instant)
 
     private val mutex = Mutex()
     @Volatile private var cache: Read? = null
     /** When the logs were last read again for a later clip, or that failed. */
     private var rereadAt: Instant? = null
     /** The last trips worked out, kept across connections for screens without a link (A35). */
-    @Volatile private var last: List<Trips.Trip>? = null
+    @Volatile private var last: Known? = null
     /** Counts up when the camera is forgotten: a read begun before that is not kept. */
     @Volatile private var era = 0
     private val fixes = HashMap<String, Pair<GpsLog, List<GpsLines.Line.Point>>>()
@@ -57,7 +63,7 @@ class TripsRepository(
     }
 
     // Outside the lock, so nobody who only wants the known trips waits for a clip's new read.
-    suspend fun trips(): List<Trips.Trip> = (cache ?: mutex.withLock { cache ?: read(null) }).trips
+    suspend fun trips(): List<Trips.Trip> = (cache ?: mutex.withLock { cache ?: read(null) }).known.trips
 
     /** The trips from the logs as they are now; [old] still stands when they have not changed. */
     private suspend fun read(old: Read?): Read {
@@ -65,14 +71,15 @@ class TripsRepository(
         return withContext(Dispatchers.Default) {
             val at = clock()
             val logs = repo.gpsLogs()
-            if (old != null && logs == old.logs) return@withContext Read(old.trips, logs, at, old.lastFixS)
+            if (old != null && logs == old.logs) return@withContext Read(old.known, logs, at)
             fixes.keys.retainAll(logs.map { it.name }.toSet())
             val points = logs.flatMap { log ->
                 fixes[log.name]?.takeIf { it.first == log }?.second
                     ?: repo.gpsTrack(log.name).map { it.copy(aux = emptyList(), clip = null) }.also { fixes[log.name] = log to it }
             }
-            Read(Trips.compute(points, places), logs, at, points.maxOfOrNull { it.t })
-        }.also { if (era == asOf) { cache = it; last = it.trips } }
+            val runs = Trips.runs(points)
+            Read(Known(Trips.compute(runs, places), runs), logs, at)
+        }.also { if (era == asOf) { cache = it; last = it.known } }
     }
 
     /**
@@ -89,14 +96,17 @@ class TripsRepository(
             if (known.listedAt.epochSecond >= toS || (again != null && Duration.between(again, now) < REREAD_EVERY)) known
             else try { read(known) } finally { rereadAt = clock() }
         }
-        val place = TrackGeo.clipPlace(r.trips, fromS, toS) ?: return null
+        val place = TrackGeo.clipPlace(r.known.trips, fromS, toS, r.known.runs) ?: return null
         if (!place.parked) return place
-        val told = parked || (r.lastFixS != null && r.lastFixS >= fromS)
+        val told = parked || ((r.known.lastFixS ?: 0L) >= fromS)
         return place.takeIf { told && r.listedAt.epochSecond >= toS }
     }
 
     /** The trips last worked out in this process, without asking the camera; null if none yet. */
-    fun cached(): List<Trips.Trip>? = last
+    fun cached(): List<Trips.Trip>? = last?.trips
+
+    /** The same with the fixes of a car that stood still. */
+    fun known(): Known? = last
 
     /** The camera was forgotten: its trips and fixes go. */
     fun forget() {

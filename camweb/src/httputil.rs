@@ -19,6 +19,9 @@ pub type Resp = Response<Body>;
 pub enum Body {
     Full(Option<Bytes>),
     Chan(mpsc::Receiver<Bytes>),
+    /// [`Body::Chan`] with something that is dropped with the body: at once when the client
+    /// closes the connection, whatever the producer is doing then.
+    Held(mpsc::Receiver<Bytes>, Box<dyn Send>),
 }
 
 impl Body {
@@ -40,7 +43,9 @@ impl hyper::body::Body for Body {
     ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
         match self.get_mut() {
             Body::Full(b) => Poll::Ready(b.take().map(|b| Ok(Frame::data(b)))),
-            Body::Chan(rx) => rx.poll_recv(cx).map(|o| o.map(|b| Ok(Frame::data(b)))),
+            Body::Chan(rx) | Body::Held(rx, _) => {
+                rx.poll_recv(cx).map(|o| o.map(|b| Ok(Frame::data(b))))
+            }
         }
     }
 
@@ -52,7 +57,7 @@ impl hyper::body::Body for Body {
         match self {
             Body::Full(Some(b)) => SizeHint::with_exact(b.len() as u64),
             Body::Full(None) => SizeHint::with_exact(0),
-            Body::Chan(_) => SizeHint::default(),
+            Body::Chan(_) | Body::Held(..) => SizeHint::default(),
         }
     }
 }

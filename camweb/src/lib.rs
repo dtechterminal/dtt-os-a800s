@@ -88,7 +88,9 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
         .hotspot_ip
         .parse()
         .map_err(|_| format!("bad -hotspot-ip {:?}", cfg.hotspot_ip))?;
-    v.display_file = Some(local_paths(cfg).1);
+    let (ctl, display) = local_paths(cfg);
+    v.display_file = Some(display);
+    v.download_lock = (!cfg.mock).then(|| ctl.with_file_name("download.lock"));
     v.voice_builtin = match (cfg.voice_builtin.as_str(), cfg.mock) {
         ("", true) => None,
         ("", false) => Some(PathBuf::from(BUILTIN_VOICE)),

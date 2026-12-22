@@ -33,6 +33,7 @@ Names every component and the app agree on. Change them here first. The API that
 | Client limits | 8 phone keys and 8 browser sessions per camera | camweb |
 | Bad-signature back-off | 10 failed signatures (`bad_signature`, `unknown_key`) from one address in 60 s block it for 30 s, doubling to 15 min (API.md §4.7) | camweb |
 | Display file | `/tmp/camweb-display.json` (mode 0600), written by camweb for `shell`: `pairing` (`state`, `qr`, `code`, `code_expires_in_s`, `attempts_left`, `ssid_suffix`, `passphrase`, `approval` {`state`, `client_name`, `check_code`, `expires_in_s`}), `web_login`, `ssid`, `uptime_ms` (camweb README) | camweb, shell |
+| Download lock | `download.lock` beside camweb's control socket (`/run/dtt/download.lock` on the camera): a shared `flock` while a clip is sent; powerd keeps the clock up meanwhile | camweb, powerd |
 | Control socket | `/tmp/camweb.ctl` (mode 0600): `pair-open`, `pair-approve`, `pair-deny`, `pair-close`, `login-open`, `login-close`, `status`, `clients`, `revoke <kid>`, `forget-all`, `settings`, `setting <id> <value>`, `wifi-details` (camweb README) | camweb, shell |
 
 ## API
@@ -50,6 +51,7 @@ Names every component and the app agree on. Change them here first. The API that
 | Browser session cookie | `dtt_session` (43-character base64url token; `HttpOnly; SameSite=Strict; Path=/`; 30 days) | camweb, web UI |
 | Events WebSocket | `GET /api/v1/events`, subprotocol `dtt-events.v1`, resume with `?stream=<16 hex>&since=<seq>`. Close codes 4000 shutdown, 4001 replaced, 4002 revoked, 4003 too slow | camweb, core, web UI |
 | Live stream | `GET /api/v1/live/{front\|rear}`: streaming HTTP, frames `[kind u8][len u32 BE][payload]`. Kinds: 1 meta JSON, 2 init segment, 3 fragment, 4 error JSON, 5 key-frame fragment | camweb, core, web UI |
+| Clip index | `GET /api/v1/index/{path}` (feature `clip_index`): JSON, fragments as `[offset, size, start_ticks, duration_ticks, key]` of the video track, `etag` as the download's (API.md §8.8) | camweb, core, app |
 | Camera names in paths | `front`, `rear` (folders `Front`, `Back`; clip letters `F`, `B`) | all |
 
 ## Storage

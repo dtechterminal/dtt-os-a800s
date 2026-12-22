@@ -6,18 +6,23 @@ import dtt.a800s.ZONE
 import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.Clip
+import dtt.a800s.camera.ClipCategory
 import dtt.a800s.camera.ClipFile
 import dtt.a800s.camera.GpsLog
 import dtt.a800s.connection.CameraSession
+import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Want
+import dtt.a800s.data.InMemoryPrefs
 import dtt.a800s.data.PairedCamera
 import dtt.a800s.ui.home.HomeViewModel
 import dtt.a800s.ui.library.ClipListCache
 import dtt.a800s.ui.library.ClipLists
+import dtt.a800s.ui.library.LibraryFilter
 import dtt.a800s.ui.library.LibraryStore
 import dtt.a800s.ui.library.LibraryViewModel
 import dtt.a800s.ui.library.ThumbnailCache
+import dtt.a800s.ui.library.Timeline
 import dtt.a800s.ui.library.ViewerViewModel
 import dtt.a800s.ui.library.listTime
 import dtt.a800s.ui.common.Format
@@ -120,6 +125,33 @@ class LibraryListTest {
         assertFalse(vm.ui.value.loading, "done, although the trips never come")
         assertEquals(listOf(60, 200), camera.asked.map { it.limit })
         assertTrue(camera.gpsAsked.await(10, TimeUnit.SECONDS), "the trips are asked for after the list")
+    }
+
+    @Test
+    fun theTimelineShowsTheFiltersClipsAndIsRememberedForTheNextTime() = runTest {
+        val rig = connected()
+        val clips = (0 until 5).map { clip(it) } + clip(5, null).copy(category = ClipCategory.PHOTO)
+        val prefs = InMemoryPrefs()
+        fun open() = LibraryViewModel(null, ListCamera(rig, clips), rig.manager, null, null, null, { ZONE }, { LocalDate.of(2026, 12, 17) }, rig.clock, { null }, Dispatchers.Main, prefs = prefs)
+        fun LibraryViewModel.pieces() = ui.value.timeline.filterIsInstance<Timeline.Piece>().map { it.clip.id }
+        val vm = open()
+        advanceTimeBy(1_000)
+        assertFalse(vm.ui.value.asTimeline)
+        assertTrue(vm.ui.value.timeline.isEmpty(), "not made while the grid shows")
+        vm.toggle(clips[0].id)
+        vm.setTimeline(true)
+        assertEquals(clips.map { it.id }, vm.pieces(), "at once, not after a listing")
+        assertFalse(vm.ui.value.selecting, "the timeline has no selection")
+        vm.setFilter(LibraryFilter.PHOTOS)
+        runCurrent()
+        assertEquals(listOf(clips.last().id), vm.pieces())
+
+        val again = open()
+        advanceTimeBy(1_000)
+        assertTrue(again.ui.value.asTimeline)
+        assertEquals(clips.map { it.id }, again.pieces())
+        again.setTimeline(false)
+        assertFalse(prefs.libraryTimeline.value)
     }
 
     @Test
@@ -585,9 +617,45 @@ class LibraryListTest {
         val vm = ViewerViewModel(clip(0).id, camera, rig.manager, null, library = store)
         advanceTimeBy(1_000)
         assertNotNull(vm.ui.value.front)
-        assertNull(vm.ui.value.clip, "the clip itself opens once the camera is back")
+        assertEquals(clip(0).id, vm.ui.value.clip?.id, "with what the phone knows of the clip")
         assertNotNull(vm.ui.value.offline)
         assertEquals(asked, camera.pictures.size)
+    }
+
+    @Test
+    fun theViewerAsksAgainWhenTheLinkDropsForAMoment() = runTest {
+        val rig = connected()
+        val camera = ListCamera(rig, listOf(clip(0)))
+        camera.fails = CameraApiException(ErrorCodes.NOT_CONNECTED, "Peer disconnected")
+        val vm = ViewerViewModel(clip(0).id, camera, rig.manager, null)
+        advanceTimeBy(4_000)
+        assertNull(vm.ui.value.clip)
+        assertTrue(vm.ui.value.retrying)
+        assertNull(vm.ui.value.message, "no error code")
+        assertTrue(camera.asked.size in 3..5, "${camera.asked.size} tries in 4 s")
+        // The session never stopped counting as connected.
+        camera.fails = null
+        advanceTimeBy(5_000)
+        assertEquals(clip(0).id, vm.ui.value.clip?.id)
+        assertNotNull(vm.ui.value.front)
+        assertFalse(vm.ui.value.retrying)
+        val asked = camera.asked.size
+        advanceTimeBy(60_000)
+        assertEquals(asked, camera.asked.size, "once answered, no more")
+    }
+
+    @Test
+    fun theViewerDropsAKeptClipTheCameraNoLongerHas() = runTest {
+        val rig = connected()
+        val camera = ListCamera(rig, listOf(clip(0), clip(1)))
+        val store = store(rig, camera, dir())
+        store.setForeground(true)
+        advanceTimeBy(1_000)
+        camera.clips = listOf(clip(0))
+        val vm = ViewerViewModel(clip(1).id, camera, rig.manager, null, library = store)
+        advanceTimeBy(1_000)
+        assertNull(vm.ui.value.clip)
+        assertTrue(vm.ui.value.gone)
     }
 
     @Test

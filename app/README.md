@@ -99,9 +99,9 @@ for is therefore covered by `PairingViewModelTest` (logic and states) instead of
 
 | Module | Tests | What |
 |---|---|---|
-| camera | 122 | `Fmp4IndexTest` (a `sidx` for recorderd-shaped clips: references at key frames covering every fragment, a cut tail dropped, files with a `sidx` or not fragmented copied as they are; which file the Viewer plays and from where), contract vectors (clip names, GPS lines, pairing QR payloads and Base45), UI-10 rules, pairing rules (exact SSID pattern, passphrases), trips, the fake's API behaviour (QR pairing waiting for the button, deny and timeout, a stale QR code, clients and passphrase rotation, also unpair closing the events stream, GPS tracks, download ETags), `Fmp4Test` (H.264/H.265 init → MediaCodec csd, fragments → Annex B, key flags, times, damaged input), `IncidentZipTest` (STORED entries, index hashes), `TrackGeoTest` (map bounds and minimum span, clip segment, where a clip was recorded or the car parked, the simulated tracks on the OSRM roads within 5 m and without jumps, polyline decoding) |
-| phone | 62 | `ViewerPlaybackTest` (Library → Viewer → Play against the simulated camera sending a real MP4: the front low-res copy fetched, made seekable, played again from the cache, the rear's own file, player errors and a file that is not a clip in words; a Performance result opens its clip playing at the run), `ConnectionManager` (state mapping, grace period, reconnect backoff, time sync, unpair), `UnpairTest` (camera revokes then phone forgets; unreachable or refusing camera keeps the key and offers "forget on this phone only"), `FactoryResetTest` (a reset ends at pairing and says whether the Wi-Fi password changed, a lost answer, a refusal), `LiveVideoTest` (fMP4 and the fake's JPEG reach the player in order, replay for a player attached mid-stream, `play` stops at End), `PairingViewModel` (QR: approve, deny, timeout, other QR codes ignored, QR for a camera that isn't there, stale QR code; typed code and passphrase, wrong passphrase uses no attempt, short input, wrong code, 5 wrong codes, BSSID mismatch, declined chooser, closed window), `PairedPhonesTest` (list, remove, own phone not removable here, *Forget all* stores the new passphrase, one that can't be stored says pair again), `SecurityTest` (ZXing decodes the pairing code from a padded Y plane and light-on-dark, gate grace window and no lock, S14 artwork rule), `MotionHapticsTest`, `PictureController` (UI-10 on Home), library grouping, `MapsTest` (tiles off or offline → plain, vector → raster → plain, vector failure detection, compact attribution, indigo accents on a grey wallpaper, no process network binding in the sources) |
-| phone, library/ | 36 | `LibraryListTest`: the list before the trips (GPS logs that never come, or come later and regroup it), the kept list in the first frame while connected, a new process over the same storage, damaged and older files, pages merged with the kept clips and exactly the camera's list at the end, the 2,000 bound, a delete, a second refresh and a reconnect during a refresh, a failed one, the selection, clip lengths the camera leaves out, the warm-up (once per connection, never without a screen), forgetting, another camera, the Viewer's kept pictures, leaving during a delete, tiles on screen before the camera connects, Home's GPS logs after the lists. `LibraryRowsTest`: the topmost clip keeps its place when the list is regrouped, the top stays the top. `ThumbnailCacheTest`: memory, storage and camera, one shared fetch and a cancelled tile, a tile waiting for the camera and asking again after a failure, tiles before pictures ahead, both bounds, "no thumbnail" and failures, forgetting during a fetch, hashed names |
+| camera | 126 | `Fmp4IndexTest` (a `sidx` for recorderd-shaped clips: references at key frames covering every fragment, a cut tail dropped, files with a `sidx` or not fragmented copied as they are; `ClipLayout` gives the same bytes as the seekable file; which file the Viewer plays and from where), contract vectors (clip names, GPS lines, pairing QR payloads and Base45), UI-10 rules, pairing rules (exact SSID pattern, passphrases), trips, the fake's API behaviour (QR pairing waiting for the button, deny and timeout, a stale QR code, clients and passphrase rotation, also unpair closing the events stream, GPS tracks, download ETags), `Fmp4Test` (H.264/H.265 init → MediaCodec csd, fragments → Annex B, key flags, times, damaged input), `IncidentZipTest` (STORED entries, index hashes), `TrackGeoTest` (map bounds and minimum span, clip segment, where a clip was recorded or the car parked, the simulated tracks on the OSRM roads within 5 m and without jumps, polyline decoding) |
+| phone | 69 | `ViewerPlaybackTest` (Library → Viewer → Play against the simulated camera sending a real MP4: the front low-res copy fetched, made seekable, played again from the cache, the rear's own file, player errors and a file that is not a clip in words; a Performance result opens its clip playing at the run; full quality takes the preview's place while it downloads, a stopped download goes on or starts over by ETag, a lost link in words, full quality from where the preview is by then, a clip closed since the listing, one unlocked while it streams), `ConnectionManager` (state mapping, grace period, reconnect backoff, time sync, unpair), `UnpairTest` (camera revokes then phone forgets; unreachable or refusing camera keeps the key and offers "forget on this phone only"), `FactoryResetTest` (a reset ends at pairing and says whether the Wi-Fi password changed, a lost answer, a refusal), `LiveVideoTest` (fMP4 and the fake's JPEG reach the player in order, replay for a player attached mid-stream, `play` stops at End), `PairingViewModel` (QR: approve, deny, timeout, other QR codes ignored, QR for a camera that isn't there, stale QR code; typed code and passphrase, wrong passphrase uses no attempt, short input, wrong code, 5 wrong codes, BSSID mismatch, declined chooser, closed window), `PairedPhonesTest` (list, remove, own phone not removable here, *Forget all* stores the new passphrase, one that can't be stored says pair again), `SecurityTest` (ZXing decodes the pairing code from a padded Y plane and light-on-dark, gate grace window and no lock, S14 artwork rule), `MotionHapticsTest`, `PictureController` (UI-10 on Home), library grouping, `MapsTest` (tiles off or offline → plain, vector → raster → plain, vector failure detection, compact attribution, indigo accents on a grey wallpaper, no process network binding in the sources) |
+| phone, library/ | 48 | `ClipStreamTest`: a clip read by a blocking thread while it downloads, a seek that moves the download and the hole filled after, a part about to come that is waited for, a start inside the clip, a lost link, a file that is gone, a full phone, a clip moved on the camera, following the preview, leaving. `LibraryListTest`: the list before the trips (GPS logs that never come, or come later and regroup it), the kept list in the first frame while connected, a new process over the same storage, damaged and older files, pages merged with the kept clips and exactly the camera's list at the end, the 2,000 bound, a delete, a second refresh and a reconnect during a refresh, a failed one, the selection, clip lengths the camera leaves out, the warm-up (once per connection, never without a screen), forgetting, another camera, the Viewer's kept pictures, leaving during a delete, tiles on screen before the camera connects, Home's GPS logs after the lists. `LibraryRowsTest`: the topmost clip keeps its place when the list is regrouped, the top stays the top. `ThumbnailCacheTest`: memory, storage and camera, one shared fetch and a cancelled tile, a tile waiting for the camera and asking again after a failure, tiles before pictures ahead, both bounds, "no thumbnail" and failures, forgetting during a fetch, hashed names |
 | phone, connection | 26 | `JoinFailureTest` (A53: every `STATUS_LOCAL_ONLY_CONNECTION_FAILURE_*`, retry policy, wrong password stops after two and asks to pair again, cancelled dialog waits for the user or a new drive, not-found keeps retrying with the reason, no reason = as before), `CarPresenceTest` (which Bluetooth event starts the link with and without a chosen car, presence events, car vs user triggers, the camera link never sees or removes the car's association, choose/remove/removed-in-settings in Settings), `LinkNotificationTest` (Lock clip, status/tone/chip/bar for every connection state and camera trouble, promotion only while the link is up or coming up, progress segments, semantic styles, the Wi-Fi sharing words) |
 | phone, car/ | 48 | Android Auto: the real Car App Library templates built on the JVM (the live view's pane and its full-screen form: no card, action-strip buttons, PAN for taps, click wiring through `OnClickDelegate`, nothing parked-only), `RearLayout` (video boxes measured in the DHU at 1280×720 and 800×480), `FullScreenToggle` (tap exits only while the buttons show), `LiveWire` (bridge records round trip, EOF, garbage), `RearViewPolicy`, `RearViewFeed` against the fake, `Letterbox`, alert policy and the disconnect debounce, actions against the fake through `ConnectionManager`, the car's status words |
 | phone, platform | 21 | `PhoneHeatTest` (thresholds, hysteresis, tap to resume, and the view model: reduce keeps the stream, pause stops it, resume restarts it, recording untouched, covered → nothing decoded, PiP ignores cover), `PlatformPolicyTest` (PiP actions by version and limits, aspect clamp, exit reasons incl. Memory Limiter on 37.0/37.1/37.2, profile cap and the gzip store, jank tally, occlusion by version, memory budget, Handoff routes, extras and pairing fallback) |
@@ -111,8 +111,8 @@ for is therefore covered by `PairingViewModelTest` (logic and states) instead of
 | phone, media/ | 13 | Android Auto media app: ids, tabs, voice search, words, events grouped Today/Earlier, status items, artwork cadence and tuning, the picture setting and the three artwork layouts, and that the media code never touches audio focus or audio output |
 | core-bridge | 11 | dtt-core records → app model (live messages, summaries, delete and Not-an-event results, GPS, history, verification, actions, updates), settings JSON, error mapping (4002 → `revoked`, closed objects → `not_connected`), ETag sidecars, IP-literal rule. Never loads the native library |
 | core-bridge, opt-in | 6 | `CoreHostSmokeTest`, group `host`: see below |
-| core-bridge, opt-in | 12 | `CoreCamwebTest`, group `camweb`: against a real camweb, see below |
-| core-bridge, opt-in | 4 | `CoreRecorderdTest`, group `camweb` + `-Pdtt.recorderd.bin`: Library, playback and Performance on a card recorderd wrote, and its settings on its own socket, see below |
+| core-bridge, opt-in | 16 | `CoreCamwebTest`, group `camweb`: against a real camweb, see below |
+| core-bridge, opt-in | 5 | `CoreRecorderdTest`, group `camweb` + `-Pdtt.recorderd.bin`: Library, playback, a clip in parts by the camera's index, and Performance on a card recorderd wrote, and its settings on its own socket, see below |
 
 `./gradlew testDebugUnitTest` runs all of them except the opt-in group. Unit tests stay on the
 fake and do not need `libdtt_core`.
@@ -155,7 +155,8 @@ recording on in real time with `--start-utc now`), serves it with `camweb -mock 
 `.camweb-mock` marker keeps the mock's own clips out) and drives `CoreCameraRepository` like
 the app: the listing (Normal and Event clips, `.s_Front` low-res copies, thumbnails, lengths of
 fragmented clips), the Viewer's play path (front low-res, rear and full front files fetched,
-indexed by `Fmp4Index`, every frame decoded by ffprobe, a seek with ffmpeg), and Performance
+indexed by `Fmp4Index`, every frame decoded by ffprobe, a seek with ffmpeg), the camera's index of a
+clip against `Fmp4Index` and the clip put together from ranges fetched out of order, and Performance
 with the live stream open: the armed state on the stream within 2 s, at least 5 samples a
 second while armed, the result event, the result's clip in the listing and playable, and the
 same clips from a fresh connection. The PATCH bodies the app builds for clip length, speaker
@@ -534,7 +535,27 @@ background scans can also leave gaps.
   `adb shell cmd wifi force-low-latency-mode enabled`, then with `disabled`.
 - Read the drive's `DttWifiLock` lines in the app log (Report a problem).
 
+## Motion between screens
+
+- **Push and pop** (`NavMotion`): Material shared axis X on the theme's springs.
+- **Back gesture** (`BackMotion`). The screen moves half as far as the finger, sideways and up and
+  down, straight from the touch events (no spring between). It shrinks to 90 % within the first
+  100 dp, towards a point 80 % across from the edge the swipe began at and as high as the finger was
+  then; its corners go from 4 to 28 dp with the system's progress. The screen below lies still under
+  30 % black. On release the upper one leaves to the right in 200 ms (from either edge) and the black
+  goes with it; a cancelled one goes back in 310 ms. Navigation 3 can only play the rest of one fixed
+  curve on release, so `BackRelay` stands before it: it hears "begun, half way" and "cancelled",
+  or "done" when the upper screen has left (removing a screen takes several frames' time, which would
+  be missing from its way out), and only keeps both screens composed. A gesture's frames recompose nothing. A screen's
+  own `BackHandler` still comes first. The 3-button bar gives the normal pop.
+
 ## Library
+
+**Clips near a place** (`library/PlacePick.kt`, `camera/logic/NearPlace.kt`): the pin in Library's title row opens a map of
+the drives and of the places the car stood at. A tap picks a place (beside a road it goes to the road), 100 m to 1 km around
+it counts as near, and the clips found show in Library until the cross on the "Within …" pill. It is worked out on the phone
+from the GPS fixes in the camera's logs; a clip without a fix in its time is left out, unless the car is known to have stood
+where the fixes before it end. The place is kept in memory only and goes when Library closes.
 
 The Library shows clips and pictures at once when opened; the camera's list comes in behind them.
 `ui/library/LibraryStore.kt` holds one list and one thumbnail cache for the app.
@@ -561,6 +582,53 @@ The Library shows clips and pictures at once when opened; the camera's list come
   skipped. A tile on screen waits for the camera to connect, and asks again after a failure: 5 s
   later, then after twice as long each time, up to a minute. File names there are hashes, not the camera's names. "No thumbnail" is remembered for
   closed clips until the process ends; failures are not remembered.
+- **Photo or video.** A video's tile has a dark badge with Play and its length (Play alone while
+  the length is not known), a photo's a white one with a camera and "Photo".
+- **Timeline** (`Timeline`, `TimelineView`). The button beside Select shows the filter's clips on a
+  time axis instead of the grid; the choice is remembered. Newest at the top, 56 dp a minute and at
+  least that for each clip, which is the room for its picture beside the axis; clips
+  that follow each other within 10 s are one run under its times and its trip, a break of any length
+  is one row that says how long it was, and events and photos have a card with their picture. The
+  axis scrolls under a fixed line: the picture above shows the clip there and the time to the
+  second, a tap on it plays from that second, and the day on it jumps to another day. The picture
+  is the clip's first frame, not the frame of that second. Selecting is the grid's.
+- **Stamp and full quality in the Viewer.** The camera burns its stamp into the full files only; the
+  preview copy that Play fetches is clean, as it also feeds the live view. The app draws time and
+  date over the preview, and the speed when the GPS log has a fix within 2 s. "Play full quality"
+  plays the camera's own file from the same second while it downloads (see "Playing while it
+  downloads"); the preview plays on until 0.7 s of it is there from the place the preview has come to, and the
+  player goes on from that place. Nothing is drawn over
+  the camera's file, and the player's controls sit under the picture, or they would hide the stamp.
+- **Playing while it downloads** (`ClipStream`, `ClipDataSource`, `PlayCache`). For the camera's own
+  files, when the camera has `clip_index` (`GET /api/v1/index/{path}`: where the fragments lie). A 4K
+  minute is about 250 MB, so waiting for all of it takes most of a minute.
+  - The player sees the file `Fmp4Index.seekable` would write: init segment, a `sidx` made on the
+    phone, the fragments. `ClipLayout` says which byte of the camera's file each of its bytes is.
+    The copy in `cache/play/` has the camera's bytes at the camera's offsets, so the finished copy
+    is the camera's file, without a cut tail, under the usual name; it is not written a second time
+    to put the `sidx` in. A copy opened later gets its `sidx` from the same code.
+  - One range downloads at a time, through `CameraRepository.downloadRange`. It goes on from where the
+    player reads. When the player wants a part that is more than 2 MB ahead of the range, or not in
+    it, the range stops and a new one starts there; the holes are filled after that. ExoPlayer first
+    reads the first fragment and then seeks to its start position, so a read at the start waits
+    0.2 s before it moves the download.
+  - The player starts with 0.7 s of video, and again with 1.5 s after a stall. It holds at most
+    32 MB (about 7 s of 4K) in memory; the rest waits in the file.
+  - A read waits for missing bytes and never fails for a lost link. The link is tried again every 1
+    to 5 s, and at once when the connection is back; until then what is on the phone plays and a
+    line says why no more comes. What the camera refuses ends the download, and so does a phone
+    whose storage is full (after three tries). After a 404 the app looks the clip up in the listing:
+    Lock and Unlock move it, and the download goes on from its new path.
+  - While the preview plays on, the download goes where the user moves it. When it falls more than
+    2 s behind the preview, it goes on 5 s ahead of it.
+  - Leaving the screen or playing another file stops it. The partial copy (`<name>.stream`) keeps its
+    list of ranges and the file's ETag next to it, written every 10 s and at the end, after the
+    bytes are synced. The next Play goes on from there if the ETag is the same, else from the start.
+  - The low-res copy (1-2 MB), a clip still being recorded and files without an index are fetched
+    whole first, as before. The camera's index says whether a clip is still being recorded (no
+    ETag); the listing the Viewer has can be minutes old.
+- **The dot on the Viewer's map** goes where the car was at the second played, also under a finger on
+  the seek bar: straight between two fixes, and still over a hole in the log of more than 5 s.
 - **Ahead of time.** While the Library is open, the missing pictures of the newest 300 clips are
   fetched, one at a time and only while no tile waits. While the app is on screen, the first 60
   clips and 21 pictures are fetched once per connection. A start without a screen (Android Auto,
@@ -1428,13 +1496,12 @@ Justified lint suppressions:
 
 ## Limitations
 
-- **Clip playback** (21 Dec). Play fetches one camera's file into the phone's cache and plays
-  it there with Media3's ExoPlayer: the front low-res copy recorderd writes (`.s_Front`, about
-  8 MB a minute), else the front file (cardv's card), and the rear's own file. recorderd's
-  fragmented clips get a `sidx` on the phone (`Fmp4Index`) so the seek bar works. Not streamed
-  while fetching: a long rear clip waits for its whole file. No full-quality playback in the
-  Viewer (Save fetches the 4K file), no trimming. Playback has run against the simulated camera
-  on the JVM and against camweb on the host, not yet on a phone.
+- **Clip playback.** Play fetches the front low-res copy recorderd writes (`.s_Front`, 1-2 MB a
+  minute) whole and plays it with Media3's ExoPlayer; full quality and the rear play while they
+  download ("Playing while it downloads" under Library), else also only when they are whole. No
+  trimming. Playing while it downloads has run on the JVM only (the reader, the downloader and the
+  cache on the simulated camera, the index and the parts against camweb), not with ExoPlayer and not
+  on a phone.
 - **Newer Android features are unverified on a phone** (PiP, heat, cover, jank, budgets,
   profiling, Handoff). Compositor frame drops are not available for the phone's own Live and Home
   views (TextureView); only the car view reports them, and only in its log.

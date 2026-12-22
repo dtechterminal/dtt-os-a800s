@@ -206,8 +206,18 @@ fn write_reply(stream: &mut TcpStream, cam: &Shared, r: Reply) -> io::Result<()>
         out.push_str(&format!("{k}: {v}\r\n"));
     }
     out.push_str("\r\n");
-    stream.write_all(out.as_bytes())?;
-    stream.write_all(&r.body)?;
+    let mut out = out.into_bytes();
+    let head = out.len();
+    out.extend_from_slice(&r.body);
+    // A link that stops: nothing, or that much of the body, and then silence until the client
+    // closes the connection.
+    if let Some((_, n)) = r.headers.iter().find(|(k, _)| k == "X-Stall") {
+        let sent = n.parse::<usize>().map_or(0, |n| head + n);
+        stream.write_all(&out[..sent])?;
+        let _ = stream.read(&mut [0u8; 1]);
+        return Ok(());
+    }
+    stream.write_all(&out)?;
     stream.flush()
 }
 
@@ -429,6 +439,28 @@ fn route(cam: &Shared, req: &Request) -> Reply {
                     body: c.media.clone(),
                 },
             }
+        }
+        ("GET", "/api/v1/media/Event/Front/STALLS") => Reply {
+            status: 206,
+            headers: vec![
+                ("Content-Range".into(), "bytes 100-299/300".into()),
+                ("ETag".into(), "\"300-1\"".into()),
+                ("X-Stall".into(), "10".into()),
+            ],
+            body: vec![7; 200],
+        },
+        ("GET", "/api/v1/media/Event/Front/SILENT") => Reply {
+            status: 206,
+            headers: vec![("X-Stall".into(), "nothing".into())],
+            body: Vec::new(),
+        },
+        ("GET", "/api/v1/index/Event/Front/EV20261217-101642-000201F.mp4") => json_reply(
+            200,
+            json!({"size": 300, "etag": null, "init_size": 40, "track_id": 1, "timescale": 90000,
+                   "later": true, "fragments": [[40, 100, 0, 45000, 1], [140, 160, 45000, 45000, 0]]}),
+        ),
+        ("GET", "/api/v1/index/Event/Front/EV20261217-101642-000202F.mp4") => {
+            error(422, "not_fragmented")
         }
         ("POST", "/api/v1/moments") => {
             assert_eq!(body, json!({"pre_s": 30, "post_s": 20}));
@@ -1347,6 +1379,89 @@ mod ffi {
         let info = c.download_to_file(path, dest.clone(), false, None).unwrap();
         assert_eq!((info.status, info.bytes_written), (200, 300_000));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_part_and_the_index_of_a_clip() {
+        let (cam, addr) = start_camera();
+        let c = ffi_client(&cam, addr);
+        let media = cam.lock().unwrap().media.clone();
+        let dir = std::env::temp_dir().join(format!("dtt-core-part-{}", random_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("clip.mp4").to_string_lossy().into_owned();
+        let path = "Event/Front/EV20261217-101642-000201F.mp4".to_owned();
+        let part = |path: &str, start, end, l: Arc<Recorder>| {
+            c.download_range_to_file(path.into(), dest.clone(), start, end, None, l)
+        };
+
+        let l = recorder(None, false);
+        let info = part(&path, 200_000, Some(249_999), l.clone()).unwrap();
+        assert_eq!((info.start, info.bytes_written), (200_000, 50_000));
+        let calls = l.calls.lock().unwrap().clone();
+        assert_eq!(calls.last().unwrap().bytes_done, 250_000);
+        assert_eq!(calls.last().unwrap().total_bytes, Some(300_000));
+        let got = std::fs::read(&dest).unwrap();
+        assert!(got.len() == 250_000 && got[200_000..] == media[200_000..250_000]);
+
+        // The camera falls silent in the middle, or never answers: the listener is still asked,
+        // and its no ends the call at once.
+        for (path, written) in [("Event/Front/STALLS", 10), ("Event/Front/SILENT", 0)] {
+            let l = recorder(Some(4), false);
+            let t0 = Instant::now();
+            let info = part(path, 100, None, l.clone()).unwrap();
+            assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+            assert_eq!((info.start, info.bytes_written), (100, written));
+            let calls = l.calls.lock().unwrap();
+            assert_eq!(calls.len(), 5);
+            assert_eq!(calls[4].bytes_done, 100 + written);
+            assert_eq!(calls[4].etag.is_some(), written > 0);
+        }
+        assert_eq!(std::fs::read(&dest).unwrap()[100..110], [7; 10]);
+        // What a listener throws is rethrown.
+        let e = part(&path, 0, None, recorder(None, true)).unwrap_err();
+        assert!(matches!(e, DttError::InvalidInput { .. }), "{e:?}");
+        // A file that cannot be written is not a lost link.
+        let l = recorder(None, false);
+        let folder = dir.to_string_lossy().into_owned();
+        let e = c
+            .download_range_to_file(path.clone(), folder, 0, None, None, l)
+            .unwrap_err();
+        assert!(matches!(e, DttError::File { full: false, .. }), "{e:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // The first call of a client asks for the epoch first: that too ends at once.
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fresh = DttClient::new(FfiConfig {
+            host: "127.0.0.1".into(),
+            port: silent.local_addr().unwrap().port(),
+            network_handle: None,
+            connect_timeout_ms: 2000,
+            io_timeout_ms: 40_000,
+        })
+        .unwrap();
+        fresh
+            .set_credentials("0011223344556677".into(), vec![1; 32])
+            .unwrap();
+        let t0 = Instant::now();
+        let info = fresh
+            .download_range_to_file(path.clone(), dest, 0, None, None, recorder(Some(2), false))
+            .unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+        assert_eq!((info.status, info.bytes_written), (0, 0));
+
+        let ix = c.clip_index(path.clone()).unwrap();
+        assert_eq!((ix.size, ix.etag, ix.init_size), (300, None, 40));
+        let f = &ix.fragments[1];
+        assert_eq!(
+            (f.offset, f.size, f.start, f.duration, f.key),
+            (140, 160, 45_000, 45_000, false)
+        );
+        match c.clip_index(path.replace("201F", "202F")) {
+            Err(DttError::Api { status, code, .. }) => {
+                assert_eq!((status, code.as_str()), (422, "not_fragmented"));
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     /// A valid 16 kHz mono IMA ADPCM clip (one 256-byte block per 505 samples).
