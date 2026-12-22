@@ -1,7 +1,7 @@
 //! `engine_batch_ms` with a rear that is not recorded: its frames stay in the feed, counted for
-//! the ledger and for the picture guard, and reach the engine again as soon as it records
-//! them, or waits for one because a rear stream has a fault. One test, and a test binary of
-//! its own: the switch and the feeds' counters are process-wide.
+//! the ledger and for the picture guard, and reach the engine again as soon as a read of the
+//! decoder may end that, or it waits for one because a rear stream has a fault. One test, and a
+//! test binary of its own: the switch and the feeds' counters are process-wide.
 
 mod common;
 
@@ -67,6 +67,8 @@ fn a_rear_that_is_not_recorded_stays_in_the_feed_until_the_engine_needs_it() {
     let mut engine = env.engine;
     engine.set_rear_presence(PresenceConfig {
         picture_bytes_per_s: 16_000,
+        disconnect_after_us: S,
+        first_decision_us: S,
         ..PresenceConfig::default()
     });
     engine.ledger_from_feeds();
@@ -86,14 +88,22 @@ fn a_rear_that_is_not_recorded_stays_in_the_feed_until_the_engine_needs_it() {
     let kept = |s| FEEDS[slot(s)].kept_frames();
     let queued = || rx.try_iter().inspect(dequeued).collect::<Vec<Input>>();
 
-    // No camera on the cable. Without the switch its frames reach the engine, as ever.
-    engine.handle(Input::RearSignal(S, Some(1)));
+    // Not decided yet: the frames reach the engine, with the switch too.
+    TUNE.set("engine_batch_ms=100").unwrap();
+    engine.handle(Input::RearSignal(S / 2, Some(1)));
     assert!(engine.rear_presence() == Rear::Unknown);
     feed(&main, StreamId::REAR_MAIN, S, 5);
     assert_eq!(queued().len(), 5);
+
+    // No camera on the cable. Without the switch as ever.
+    TUNE.set("engine_batch_ms=0").unwrap();
+    engine.handle(Input::RearSignal(3 * S / 2, Some(1)));
+    assert!(engine.rear_presence() == Rear::NotConnected);
+    feed(&main, StreamId::REAR_MAIN, 3 * S / 2, 5);
+    assert_eq!(queued().len(), 5);
     assert_eq!(kept(StreamId::REAR_MAIN), 0);
 
-    // With it they do not, of either stream; the ledger has them as not recorded.
+    // With it they stay, of either stream; the ledger has them as not recorded.
     TUNE.set("engine_batch_ms=100").unwrap();
     feed(&main, StreamId::REAR_MAIN, 2 * S, 5);
     feed(&low, StreamId::REAR_LOW, 2 * S, 5);
@@ -118,16 +128,24 @@ fn a_rear_that_is_not_recorded_stays_in_the_feed_until_the_engine_needs_it() {
     assert!(queued().is_empty());
 
     // A picture whatever the decoder says: the guard judges by the bytes the feed counted
-    // (25 kB a second, main stream only).
+    // (25 kB a second, main stream only). From the first read that finds it on they are sent,
+    // before the decision.
     let mut t = 10 * S;
     engine.handle(Input::RearSignal(t, Some(1)));
-    while engine.rear_presence() != Rear::Connected {
-        assert!(t < 20 * S, "not connected by its picture");
-        feed(&main, StreamId::REAR_MAIN, t, 25);
-        assert!(queued().is_empty());
-        t += S;
-        engine.handle(Input::RearSignal(t, Some(1)));
+    feed(&main, StreamId::REAR_MAIN, t, 25);
+    assert!(queued().is_empty());
+    t += S;
+    engine.handle(Input::RearSignal(t, Some(1)));
+    assert!(engine.rear_presence() == Rear::NotConnected);
+    feed(&main, StreamId::REAR_MAIN, t, 25);
+    let sent = queued();
+    assert_eq!(sent.len(), 25);
+    for i in sent {
+        engine.handle(i);
     }
+    t += S;
+    engine.handle(Input::RearSignal(t, Some(1)));
+    assert!(engine.rear_presence() == Rear::Connected);
     // From here on they are recorded: the queue's again, and its budget's.
     feed(&main, StreamId::REAR_MAIN, t, 3);
     assert_eq!(

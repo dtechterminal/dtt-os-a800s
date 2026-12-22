@@ -249,8 +249,8 @@ pub fn arrived_us(s: StreamId) -> u64 {
 /// engine). A rear that is not recorded (no camera on the cable, or the first decision pending)
 /// still reaches the engine (its picture guard counts the bytes, live view shows it), but
 /// outside the queue's budget and the GOP gate: it never makes another stream drop, and what
-/// the channel cannot take is not counted as a drop. With `engine_batch_ms` its frames stay in
-/// the feed ([`REAR_AWAITED`]).
+/// the channel cannot take is not counted as a drop. With `engine_batch_ms` the frames of a cable
+/// without a camera stay in the feed ([`rear_stays`]).
 static REAR_RECORDED: AtomicBool = AtomicBool::new(true);
 
 /// Sets whether rear frames are recorded (the engine, at every presence sample).
@@ -259,14 +259,47 @@ pub fn set_rear_recorded(on: bool) {
 }
 
 /// Whether the engine waits for a rear frame though none is recorded: a rear stream has a
-/// fault, and only a frame that reaches the engine ends it (set by the engine). Otherwise,
-/// with `engine_batch_ms`, the feed keeps a rear that is not recorded to itself: it counts
-/// the frame ([`crate::ledger::FeedCounters::kept`]) and, for the picture guard, its bytes.
+/// fault, and only a frame that reaches the engine ends it (set by the engine).
 static REAR_AWAITED: AtomicBool = AtomicBool::new(false);
 
 /// Sets whether the engine waits for rear frames that it will not record.
 pub fn set_rear_awaited(on: bool) {
     REAR_AWAITED.store(on, Ordering::Relaxed);
+}
+
+/// Time (µs) of the newest read of the rear decoder that went to the engine (0: none).
+static REAR_READ_US: AtomicU64 = AtomicU64::new(0);
+
+/// Time (µs) of the newest read the engine has judged, while it finds no camera on the cable;
+/// 0 while it finds one, or may be about to ([`crate::presence::Presence::absent`]).
+static REAR_ABSENT_US: AtomicU64 = AtomicU64::new(0);
+
+/// Sets up to which read there is no rear camera (the engine, at every presence sample).
+pub fn set_rear_absent(read_us: Option<u64>) {
+    REAR_ABSENT_US.store(read_us.unwrap_or(0), Ordering::Release);
+}
+
+/// Sends one read of the rear decoder, at once ([`send_now`]). From before it is in the queue
+/// until the engine has judged it the feeds keep no rear frame ([`rear_stays`]).
+pub fn send_rear_read(tx: &SyncSender<Input>, at_us: u64, status: Option<u32>) -> bool {
+    REAR_READ_US.store(at_us, Ordering::Release);
+    send_now(tx, Input::RearSignal(at_us, status))
+}
+
+/// `engine_batch_ms`: whether a rear frame that is not recorded stays in its feed, which counts
+/// it ([`crate::ledger::FeedCounters::kept`]) and, for the picture guard, its bytes.
+///
+/// Only if the engine would do no more than that when it came to the frame: it has judged
+/// every read there is, and there is no camera. An engine that is behind (its start, a slow
+/// card) knows less than the queue holds: a read that waits there may be the one from which
+/// the frame is recorded, so the frame goes behind it, as without the switch.
+fn rear_stays() -> bool {
+    if batch_ms() == 0 || REAR_AWAITED.load(Ordering::Relaxed) {
+        return false;
+    }
+    let read = REAR_READ_US.load(Ordering::Acquire);
+    let absent = REAR_ABSENT_US.load(Ordering::Acquire);
+    absent != 0 && absent >= read
 }
 
 /// Bytes of the rear main stream the feed kept, since [`take_rear_kept_bytes`].
@@ -370,7 +403,7 @@ fn offer(tx: &SyncSender<Input>, gate: &mut GopGate, input: Input) -> bool {
     if let Some(f) = fifo
         && !REAR_RECORDED.load(Ordering::Relaxed)
     {
-        if batch_ms() > 0 && !REAR_AWAITED.load(Ordering::Relaxed) {
+        if rear_stays() {
             // The engine would only count it, and wake for it.
             if slot == crate::pipeline::slot(StreamId::REAR_MAIN) {
                 REAR_KEPT_BYTES.fetch_add(media_bytes(&input), Ordering::Relaxed);

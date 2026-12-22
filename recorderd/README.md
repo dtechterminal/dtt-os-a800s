@@ -84,7 +84,8 @@ The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the
 | `tests/feed_rear_absent.rs` | R20 with R19: a rear camera that is not recorded still reaches the engine without `engine_batch_ms` (the picture guard counts its bytes), but uses none of the queue budget, makes no other stream drop, and what the queue cannot take of it is not counted as a drop: the ledger counts it as not recorded, never as lost. |
 | `tests/engine_batch.rs` | `engine_batch_ms` ("Engine in batches"), with batches of a minute so that nothing is a matter of milliseconds: an input that rings nobody stays in the queue and goes in front of the next one that rings. Answered at once: every socket command, also those that take several steps of the card writer (photo, mark of an old time, Not an event for 4 clips, delete of 8, format), powerd's heat step, ACC and `prepare_shutdown`, PMU and card events, a power loss, the fix that sets the clock, the tick, every presence read, and a queue that holds 4 MiB. An impact under way ends the batches until it is reported. 20,000 commands, each sent 0 to 25 us after the answer to the last, lose no ring. A sender whose queue is gone rings nobody. |
 | `tests/engine_batch_ends.rs` | SIGTERM ends a batch at once; without a bell the engine wakes for each input, for good. |
-| `tests/rear_kept.rs` | `engine_batch_ms` with a rear that is not recorded: without the switch its frames reach the engine; with it they stay in the feed, counted for the ledger (`kept_in_feed`) and for the picture guard, which finds the camera by them; a frame that ends a rear fault reaches the engine, and so does every one once the rear is recorded. |
+| `tests/rear_kept.rs` | `engine_batch_ms` with a rear that is not recorded: without the switch its frames reach the engine; with it they stay in the feed once the engine has found no camera, counted for the ledger (`kept_in_feed`) and for the picture guard, which finds the camera by them; a frame that ends a rear fault reaches the engine, and so does every one from the first presence read on that finds a camera. |
+| `tests/rear_behind.rs` | `engine_batch_ms` and an engine that is behind its queue: at its start with the camera on the cable, with a camera plugged in meanwhile (and a last read that says there is none), and with one only the picture guard finds. The rear's clips hold the same frames as without the switch, with no gap and every reference. |
 | `tests/mic_unsaved.rs` | `mic_idle` and a setting that cannot be saved: the microphone follows the setting in use, by a patch and by the factory reset. |
 | `tests/batched_run.rs` | `engine_batch_ms=100` and `mic_idle=1` on the camera's path (`run_threads`, real time): every front frame is in a file, a rear plugged in twice is recorded each time, no drop, no gap, ledger `ok`; the engine makes at most ten passes a second and one per ring. The microphone is read with sound on, and with sound off without the switch; with the switch it is not read while sound is off (`feeds.audio.state` `idle`), and read again at once when the setting or the switch changes. |
 | `tests/feed_read_mode.rs` | `pipeline.feeds.<stream>.read` from the feed's start ("Cached ring read"). Four sources that deliver nothing (as the rear source does while the rear camera has no channel): right after `start_media_feeds` each stream shows the read its source was asked for (`verify`, `cached`, and `direct` for a source without a ring), whether the cached mapping is there, and the ring's size, with `fed` 0. Before, all four read `direct`, `false` and a ring of 0 bytes until a first access unit or error. |
@@ -1260,10 +1261,13 @@ after the last look into the queue ends the poll, so no wake-up is lost (`Bell::
 argument). If there is no pipe, or it cannot be polled, the log says so once
 (`recorderd: engine_batch_ms: …; the engine wakes for each input again`) and it does.
 
-Frames of a rear that is not recorded (no camera on the cable) stay in their feed with this
-switch: counted as fed and `kept_in_feed`, shown in live view as before, their bytes added to the
-picture guard's at the next presence read. If a rear stream has a fault they are sent, since only
-a frame that reaches the engine ends it.
+Frames of a rear without a camera on the cable stay in their feed with this switch: counted as
+fed and `kept_in_feed`, shown in live view as before, their bytes added to the picture guard's at
+the next presence read. Only while the engine has judged every read of the decoder that was sent,
+has decided that there is no camera, and the last read found none (`runner.rs` `rear_stays`). An
+engine that is behind (its start, a slow card) knows less than its queue holds, and the frames then
+go behind the read that may have them recorded, as without the switch. If a rear stream has a
+fault they are sent, since only a frame that reaches the engine ends it.
 
 `counters.engine` of `lab_tune` and of `pipeline.tune`: `passes` (wake-ups with the switch on),
 `inputs` they took and `max_inputs` of one, `rings` (also counted without the switch), `given_up`.

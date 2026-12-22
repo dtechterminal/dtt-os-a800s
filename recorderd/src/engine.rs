@@ -1543,6 +1543,7 @@ impl Engine {
     pub fn set_rear_presence(&mut self, cfg: PresenceConfig) {
         self.rear = Presence::new(cfg);
         self.rear_to_feeds();
+        crate::runner::set_rear_absent(None);
     }
 
     /// Tells the feeds what the engine wants of the rear frames ([`crate::runner`]): whether
@@ -2269,6 +2270,7 @@ impl Engine {
                 let change = self.rear.sample(self.now, status);
                 // A rear that is not recorded uses no queue budget (crate::runner).
                 self.rear_to_feeds();
+                crate::runner::set_rear_absent(self.rear.absent().then_some(t));
                 if recorded && !self.rear.records() {
                     self.close_rear();
                 }
