@@ -435,6 +435,10 @@ impl FeedConfig {
     }
 }
 
+/// How often the wait between attempts looks at [`FeedFlags::stop`]. Nobody waits for the
+/// thread to end: the drawing side only sets the flag.
+const STOP_CHECK: Duration = Duration::from_millis(500);
+
 /// Switches shared with the drawing side: whether the card is wanted (`burnin_performance`
 /// and recording), the burn-in unit, and the end of the thread.
 /// A performance test is armed or timing (or a lap session waits or times), as perfd's feed
@@ -501,7 +505,7 @@ pub fn spawn_feed(
                     Err(_) => {
                         // perfd is not running (on demand): no card, try again later.
                         post(None, &mut shown);
-                        sleep_while(&flags, cfg.retry);
+                        sleep_until_stop(cfg.retry, || flags.stop.load(Ordering::Relaxed));
                         continue;
                     }
                 };
@@ -546,17 +550,21 @@ pub fn spawn_feed(
                 tr.disconnected();
                 PERF_RUN.store(false, Ordering::Relaxed);
                 post(None, &mut shown);
-                sleep_while(&flags, cfg.retry);
+                sleep_until_stop(cfg.retry, || flags.stop.load(Ordering::Relaxed));
             }
             post(None, &mut shown);
         })
 }
 
 #[cfg(unix)]
-fn sleep_while(flags: &FeedFlags, d: Duration) {
+fn sleep_until_stop(d: Duration, stop: impl Fn() -> bool) {
     let end = Instant::now() + d;
-    while Instant::now() < end && !flags.stop.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(50).min(d));
+    while !stop() {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        std::thread::sleep(left.min(STOP_CHECK));
     }
 }
 
@@ -838,5 +846,26 @@ mod tests {
         flags.stop.store(true, Ordering::Relaxed);
         h.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The wait for perfd takes its whole time in a few steps, and ends early when the thread
+    /// must.
+    #[cfg(unix)]
+    #[test]
+    fn the_wait_for_perfd_looks_up_twice_a_second() {
+        let looks = std::cell::Cell::new(0u32);
+        let looked = || {
+            looks.set(looks.get() + 1);
+            false
+        };
+        let t0 = Instant::now();
+        sleep_until_stop(Duration::from_millis(1200), looked);
+        assert!(t0.elapsed() >= Duration::from_millis(1200));
+        assert!(looks.get() <= 5, "{} looks", looks.get());
+        let t0 = Instant::now();
+        sleep_until_stop(Duration::from_secs(60), || {
+            t0.elapsed() > Duration::from_millis(100)
+        });
+        assert!(t0.elapsed() < Duration::from_secs(10));
     }
 }
