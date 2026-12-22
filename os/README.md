@@ -219,6 +219,8 @@ The GPS mux (`cardv-wrapper --gps-mux`, DECISIONS D20, perf/README.md) is in the
 
 Every lab image also has our kernel module `dtt_i2c_sleep` (`/usr/lib/dtt_i2c_sleep.ko`, about 9 KB) and `/usr/sbin/dtt-lab-i2c-sleep on|off|status` (`debug-sdlog/dtt-lab-i2c-sleep`): with it the motion sensor's I2C reads sleep in place of spinning ([board/a800s/modules/dtt_i2c_sleep/README.md](board/a800s/modules/dtt_i2c_sleep/README.md)). Nothing loads it at boot, and a reboot ends it. `post-build.sh` takes the prebuilt `.ko` from the repository, stops if it is older than its source, and fails an image that loads it at boot or, unless it is a lab image, has any kernel module.
 
+The second one, `dtt_vstage` (`/usr/lib/dtt_vstage.ko`, about 12 KB), is for `card_io=direct` in `/data/recorder`: `dtt-recorderd` then loads it before recorderd and passes `--card-io direct` (recorderd/README.md "Direct card writing", [board/a800s/modules/dtt_vstage/README.md](board/a800s/modules/dtt_vstage/README.md)). Without the key, or with `card_io=cached`, it is not loaded.
+
 The screen UI is the same as in every image (below, "Screen UI"); lab images used to switch between the stock UI and the shell with `/data/lab-ui`, which is gone with the stock UI.
 
 No watchdog feeding in `dtt-debug-lab`: the ip6303 battery driver resets the board about 30 s after it loads unless something writes its `SWWDOG` attribute; `powerd` does. Our first images reset ~40 s into every boot because nothing fed it: the stock UI, which fed it then, never started.
@@ -309,9 +311,9 @@ Every release carries the corresponding source as `dtt-os-X.Y.Z-sources.tar` (ab
 
 ### Our kernel modules
 
-`board/a800s/modules/` has kernel modules of our own, GPL-2.0 unlike the rest of the repository: they use kernel functions that only GPL modules may. Today that is `dtt_i2c_sleep`, in lab images only. The duties that come with giving someone the `.ko`:
+`board/a800s/modules/` has kernel modules of our own, GPL-2.0 unlike the rest of the repository: they use kernel functions that only GPL modules may. Today these are `dtt_i2c_sleep` and `dtt_vstage`, in lab images only. The duties that come with giving someone the `.ko`:
 
-- **Source, build files and licence text with it.** They are in the module's directory (`dtt_i2c_sleep.c`, `Kbuild`, `kernel.config`, `build.sh`, `Dockerfile`, `COPYING`), next to the prebuilt `.ko` in the repository, and `legal-sources.py` packs the whole of `os/` into `sources.tar` as `dtt-os/`. `SOURCES.md` names the directory. A lab image is not given to anyone, so today only the repository and `sources.tar` itself carry the binary.
+- **Source, build files and licence text with it.** They are in the module's directory (its `.c`, `Kbuild`, `kernel.config`, `build.sh`, `Dockerfile`, `COPYING`), next to the prebuilt `.ko` in the repository, and `legal-sources.py` packs the whole of `os/` into `sources.tar` as `dtt-os/`. `SOURCES.md` names the directory. A lab image is not given to anyone, so today only the repository and `sources.tar` itself carry the binary.
 - **Before a release image has a module:** Buildroot's `legal-manifest.csv` does not know it (it is not a Buildroot package), so the table above and `tools/release/check-sources.py` must be taught to ask for its directory. The kernel headers it is compiled with are named by address and SHA-256 in its `inside.sh`; to have everything in one place, add `linux-4.9.84.tar.xz` (about 90 MB) with `legal-sources.py --extra`. The stock kernel itself stays on the owner's camera and is not ours to give.
 
 The script fails if a GPL/LGPL package has no source or the tar is over GitHub's 2 GiB asset limit; the release workflow then checks the tar again with `tools/release/check-sources.py` against the released `legal-manifest.csv` and does not publish without it. Local builds make it with `DTT_LEGAL_SOURCES=1 os/build.sh`. The vendor files (stock kernel, glibc, vendor libraries) are not in our image; they stay on the owner's camera.

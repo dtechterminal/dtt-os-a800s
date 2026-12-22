@@ -28,6 +28,7 @@ mod common;
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use common::{Wall, tempdir};
@@ -43,6 +44,8 @@ use recorderd::mp4::write::{
     hevc_sample, init_segment,
 };
 use recorderd::mp4::{FLAGS_NON_SYNC, FLAGS_SYNC, VIDEO_TIMESCALE};
+use recorderd::nalus::{Bytes, Layout, LayoutMode, NalUnits};
+use recorderd::stage::{self, Fill, Stage};
 use recorderd::writer::{Event, Io, SLICE_BYTES, WRITEV_BUFFERS, WorkerEnv, Writeback};
 use sha2::{Digest as _, Sha256};
 
@@ -538,6 +541,21 @@ fn record(
     hash: Option<LiveHash>,
     protect_at: Option<usize>,
 ) -> recorderd::clip::Closed {
+    record_as(case, inputs, io, abs, hash, protect_at, &mut |b| {
+        b.to_vec().into()
+    })
+}
+
+/// [`record`], with the access units in the memory `unit` puts them in.
+fn record_as(
+    case: &Case,
+    inputs: &[Input],
+    io: &Io,
+    abs: &Path,
+    hash: Option<LiveHash>,
+    protect_at: Option<usize>,
+    unit: &mut dyn FnMut(&[u8]) -> NalUnits,
+) -> recorderd::clip::Closed {
     let (ps, sps) = params();
     let mut hash = hash;
     let mut w: Option<ClipWriter> = None;
@@ -576,8 +594,7 @@ fn record(
                     cw.protected = true;
                     cw.start_hash(h);
                 }
-                cw.push_video(*pts_us, *key, &annexb.to_vec().into(), "t")
-                    .unwrap();
+                cw.push_video(*pts_us, *key, &unit(annexb), "t").unwrap();
                 frames += 1;
             }
             Input::Audio(f) => {
@@ -705,6 +722,142 @@ fn the_file_is_what_the_joined_fragments_were() {
         assert_eq!(closed.spans, spans, "{}", case.name);
         assert_eq!(closed.len, want.len() as u64, "{}", case.name);
         batches(case, &io, &got);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A track's samples in a file: decode time, duration, flags and bytes of each.
+type Samples = Vec<(u64, u32, u32, Vec<u8>)>;
+
+/// What a player gets of a file: per track its samples.
+fn samples(file: &[u8]) -> Vec<Samples> {
+    let l = scan_bytes(file);
+    assert!(l.is_clean(), "{:?}", l.problem);
+    let mut out = vec![Samples::new(); l.tracks.len()];
+    for f in &l.fragments {
+        for t in &f.moof.trafs {
+            let (mut at, mut dt) = ((f.offset + t.data_offset) as usize, t.base_decode_time);
+            for s in &t.samples {
+                let bytes = file[at..at + s.size as usize].to_vec();
+                out[t.track_id as usize - 1].push((dt, s.duration, s.flags, bytes));
+                at += s.size as usize;
+                dt += u64::from(s.duration);
+            }
+        }
+    }
+    out
+}
+
+/// Records a case with a stage behind its frames and its card writer.
+fn record_staged(
+    case: &Case,
+    writeback: Writeback,
+    script: &Arc<stage::fake::Script>,
+    abs: &Path,
+) -> (recorderd::clip::Closed, Arc<Stage>, Vec<u8>) {
+    let (ps, _) = params();
+    let stage = stage::fake::stage(20, script.clone());
+    let (io, _events) = Io::direct(WorkerEnv {
+        writeback,
+        stage: Some(stage.clone()),
+        ..WorkerEnv::default()
+    });
+    let mut fill = Fill::default();
+    let mut layout = Layout::new(0, LayoutMode::Scan);
+    let mut unit = |b: &[u8]| {
+        let data = match stage.frame(&mut fill, b.len()) {
+            Some(mut f) => {
+                f.copy_from_slice(b);
+                Bytes::Stage(f)
+            }
+            None => Bytes::Heap(b.to_vec()),
+        };
+        layout.convert(data, &[]).0
+    };
+    let inputs = case.inputs(&ps);
+    let closed = record_as(case, &inputs, &io, abs, None, None, &mut unit);
+    drop(io);
+    drop(fill);
+    let file = std::fs::read(abs).unwrap();
+    assert_eq!(closed.len, file.len() as u64, "{}", case.name);
+    (closed, stage, file)
+}
+
+/// Files written directly (recorderd/README.md "Direct card writing") play as those that are
+/// not: the same samples at the same times. Every write begins where the last one ended and,
+/// like the file after it, is a multiple of the card's unit.
+#[test]
+fn a_file_written_directly_has_the_same_samples() {
+    let dir = tempdir("writev-stage");
+    let (ps, _) = params();
+    for (n, case) in CASES.iter().enumerate() {
+        let (want, _) = reference(case, &case.inputs(&ps));
+        let script: Arc<stage::fake::Script> = Arc::default();
+        let abs = dir.join(format!("{n}.mp4"));
+        let (closed, stage, got) = record_staged(case, MODES[n % 2], &script, &abs);
+        assert!(samples(&got) == samples(&want), "{}: samples", case.name);
+        assert!(closed.spans.iter().all(|s| s.1 % 4096 == 0));
+        let raised = script.raised.lock().unwrap().clone();
+        assert_eq!(raised[0].0, closed.spans[0].1, "{}: {raised:?}", case.name);
+        assert!(raised.windows(2).all(|w| w[0].1 == w[1].0), "{raised:?}");
+        assert_eq!(raised.last().unwrap().1, got.len() as u64);
+        let s = stage.json();
+        let fragments = closed.spans.len() as u64 - 1;
+        assert_eq!((&s["writes"], &s["left"]), (&fragments.into(), &0.into()));
+        assert_eq!(s["write_bytes"], got.len() as u64 - closed.spans[0].1);
+        assert!(script.copies.load(Ordering::Relaxed) > 0, "{}", case.name);
+        assert_eq!(s["free"], s["blocks"], "{}: every block is back", case.name);
+        // A start after a cut looks at such a file and leaves it as it is.
+        let t = std::fs::metadata(&abs).unwrap().modified().unwrap();
+        let outcome = recorderd::recovery::recover_file(&abs).unwrap();
+        assert_eq!(outcome, recorderd::recovery::FileOutcome::Clean);
+        assert_eq!(std::fs::metadata(&abs).unwrap().modified().unwrap(), t);
+        assert!(std::fs::read(&abs).unwrap() == got);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Whatever is refused, from the first or in the middle of a fragment, the file is the same:
+/// the rest of it goes through the page cache.
+#[test]
+fn a_file_that_leaves_the_direct_way_is_the_same_file() {
+    let dir = tempdir("writev-stage-left");
+    let case = &CASES[4];
+    let want = record_staged(case, MODES[0], &Arc::default(), &dir.join("want.mp4")).2;
+    let on = Ordering::Relaxed;
+    type Fault = (&'static str, fn(&stage::fake::Script), u64);
+    let faults: [Fault; 6] = [
+        (
+            "no direct writes here",
+            |s| s.no_dir.store(true, Ordering::Relaxed),
+            0,
+        ),
+        (
+            "no clusters",
+            |s| s.no_clusters.store(true, Ordering::Relaxed),
+            1,
+        ),
+        (
+            "refused in the first fragment",
+            |s| s.raises.store(1, Ordering::Relaxed),
+            1,
+        ),
+        ("refused later", |s| s.raises.store(3, Ordering::Relaxed), 1),
+        ("refused last", |s| s.raises.store(4, Ordering::Relaxed), 1),
+        ("no copies", |s| s.refuse.store(true, Ordering::Relaxed), 0),
+    ];
+    for (name, fault, left) in faults {
+        for writeback in MODES {
+            let script: Arc<stage::fake::Script> = Arc::default();
+            fault(&script);
+            let abs = dir.join(format!("{name} {}.mp4", writeback.name()));
+            let (_, stage, got) = record_staged(case, writeback, &script, &abs);
+            assert!(got == want, "{name}, {}", writeback.name());
+            assert_eq!(stage.json()["left"], left, "{name}");
+            let refused = script.raises.load(on);
+            let raised = script.raised.lock().unwrap().len() as u64;
+            assert!(refused == 0 || raised == refused, "{name}: {raised} raised");
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

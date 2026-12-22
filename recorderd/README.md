@@ -1202,6 +1202,38 @@ the run with 64 MiB recorderd's peak was 51 MB resident, with 167 MB available).
 The plan's third part, a larger buffer for the 4K encoder's ring, is left out of this
 stage.
 
+### Direct card writing
+
+The processor touched every video byte twice on its way to the card: a copy out of the
+encoder's ring and one into the page cache. With `card_io=direct` in `/data/recorder`
+(`--card-io direct`) the chip's copy engine does both, and the card takes the bytes from
+our memory with `O_DIRECT`. For the front and rear main files; the small stream is written as before. It
+needs the kernel module `dtt_vstage` (os/board/a800s/modules/dtt_vstage/README.md), which
+is in lab images only. The default is `cached`.
+
+- **Frames** (`stage.rs`). A feed has the engine copy each access unit into a block of 1 MiB
+  and then gives the encoder its buffer back. The first and last 16 bytes of every piece are
+  compared with the encoder's. A block is free again when nobody holds a frame in it. No
+  free block, a refused copy or wrong bytes: the feed copies that frame itself. After three
+  bad copies in a row it always does.
+- **Fragments.** The card writer has the engine join a fragment in one of two output blocks
+  and writes it in pieces of 1 MiB less 8 KiB. The processor copies only what is under 16 KiB.
+- **Lengths.** The init segment and every fragment are a multiple of 4096 bytes. A `free` box
+  at the end of the `moov` and of each `moof` fills them up. The file is still `moof`, `mdat`,
+  `moof`: all our readers pass over a box they do not know inside those.
+- **Clusters** are asked for 32 MiB ahead and given back when the file is closed. After a
+  power cut the card recovery gives them back.
+- **Falling back.** If the module refuses anything about a file, or its sizes are not what they should be,
+  the rest of that file goes through the page cache, and the file is byte for byte the same.
+  An error of the card itself is one, as before.
+- **What it costs.** Up to 48 MiB of memory from the start, in place of the same frames on the
+  heap, and at most 4 KiB more per fragment.
+
+Status, `pipeline.stage` (`null` without it): `blocks`, `free` and `min_free`; `frames` and
+`bytes` the engine copied; `full` (no free block), `long` (over a block), `bad`; `writes` and
+`write_bytes`; `left` (files that fell back); `active` is false once the feeds copy
+themselves.
+
 ### Switches for the CPU work
 
 What recorderd may leave out to use less CPU has a switch each (`tune.rs`). Without a switch

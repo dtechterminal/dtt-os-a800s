@@ -442,6 +442,10 @@ pub mod fake {
         pub no_clusters: AtomicBool,
         /// [`Dev::check_dir`] fails.
         pub no_dir: AtomicBool,
+        /// [`Dev::raise`] fails after so many calls (0: never).
+        pub raises: AtomicU64,
+        /// What to add to a physical address for the process's own (wrapping).
+        pub media: AtomicU64,
         /// Copies between blocks.
         pub copies: AtomicU64,
         /// Per call to [`Dev::raise`]: the size before and the end allowed.
@@ -470,7 +474,8 @@ pub mod fake {
             // SAFETY: a test's address of `len` bytes; the target is a frame it owns.
             unsafe {
                 let to = self.memory().0.add(block * BLOCK + off);
-                to.copy_from_nonoverlapping(phys as usize as *const u8, len);
+                let from = phys.wrapping_add(self.2.media.load(Ordering::Relaxed));
+                to.copy_from_nonoverlapping(from as usize as *const u8, len);
             }
             Ok(())
         }
@@ -515,7 +520,12 @@ pub mod fake {
         }
         fn raise(&self, file: &File, upto: u64) -> io::Result<Sizes> {
             let size = file.metadata()?.len();
-            self.2.raised.lock().unwrap().push((size, upto));
+            let mut raised = self.2.raised.lock().unwrap();
+            let most = self.2.raises.load(Ordering::Relaxed);
+            if most > 0 && raised.len() as u64 >= most {
+                return Err(io::Error::from_raw_os_error(libc::EPERM));
+            }
+            raised.push((size, upto));
             Ok(Sizes {
                 size,
                 mapped: upto,

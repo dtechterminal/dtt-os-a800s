@@ -846,6 +846,47 @@ mod tests {
         &calls[..end.expect("a release")]
     }
 
+    /// Access units moved by the copy engine: whole, also those that wrap round the ring's
+    /// end, and in the stage's memory. What the engine refuses, or copies short, is copied by
+    /// the processor, so nothing else ever comes out; after three in a row it is not asked.
+    #[test]
+    fn a_staged_source_hands_out_the_encoders_bytes_or_copies_them_itself() {
+        use crate::stage::fake;
+        use std::sync::atomic::Ordering::Relaxed;
+        const CHN: u32 = 977;
+        const RING: usize = 32 * 4096;
+        let ram = Ram::new(64 * 4096);
+        let script: Arc<fake::Script> = Arc::default();
+        let to_process = (ram.direct(0) as usize as u64).wrapping_sub(ram.phys(0));
+        script.media.store(to_process, Relaxed);
+        let stage = fake::stage(8, script.clone());
+        let pipe = readable();
+        let frames: Vec<(u64, Vec<u8>)> = (0..12u8)
+            .map(|n| ramp(1000 + 33_333 * u64::from(n), n.wrapping_mul(37), 50_001))
+            .collect();
+        chan(CHN, |c| {
+            c.fd = Some(pipe.0.as_raw_fd());
+            c.frames = frames.clone().into();
+            c.at = 100;
+            c.ring_len = RING;
+        });
+        let mut src = ring_source(CHN, ram, RingRead::Direct).staged(Some(stage.clone()));
+        let mut wrapped = 0;
+        for (n, (pts, bytes)) in frames.iter().enumerate() {
+            script.refuse.store(n == 4, Relaxed);
+            script.short.store(n >= 7, Relaxed);
+            wrapped += u32::from(chan(CHN, |c| c.pieces().len()) == 2);
+            let au = src.next_au().unwrap().expect("the frame");
+            assert_eq!(au.pts_us, *pts);
+            assert!(au.data.bytes() == *bytes, "frame {n}");
+        }
+        assert!(wrapped >= 2, "{wrapped}");
+        let s = stage.json();
+        // Frames 0 to 3, 5 and 6; 4 was refused, 7 to 9 came short, 10 and 11 not tried.
+        assert_eq!((&s["frames"], &s["bad"]), (&6.into(), &4.into()), "{s}");
+        assert_eq!(s["active"], false);
+    }
+
     /// The cached read through a source: every access unit comes out as the encoder wrote
     /// it, although the cached view of the ring is stale until its lines are dropped; the
     /// lines of each pack are dropped before the copy and again after it, before the
