@@ -568,11 +568,18 @@ impl UnixCtl {
     }
 }
 
+/// *Forget all* also has netd change the Wi-Fi password: camweb answers within 9 s even when netd
+/// does not, and an answer missed would tell the owner the wrong thing.
+const FORGET_TIMEOUT: Duration = Duration::from_secs(12);
+
 /// How long [`Ctl::ask`] waits.
 const ASK_TIMEOUT: Duration = Duration::from_millis(300);
 
 impl Ctl for UnixCtl {
     fn send(&mut self, to: Service, cmd: &str) -> io::Result<Value> {
+        if cmd == "forget-all" {
+            return request_within(self.path(to), cmd, FORGET_TIMEOUT);
+        }
         request(self.path(to), cmd)
     }
 
@@ -872,6 +879,7 @@ pub fn run(cfg: Config) -> io::Result<()> {
         settings,
         Some(cfg.settings.clone()),
     );
+    shell.set_clock(move || now(start).mono_ms);
     // The key device, and whether its events carry the time `start_mono` is on.
     let mut keys: Option<(File, bool)> = None;
     let mut keys_retry = Instant::now();
@@ -1259,6 +1267,36 @@ mod tests {
             shell.settings.driving_keys,
             crate::model::DrivingKeys::Shown
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// camweb waits for netd before it answers `forget-all`: longer than for other commands.
+    #[test]
+    fn forget_all_waits_for_a_late_answer() {
+        let dir = std::env::temp_dir().join(format!("shell-forget-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("c.sock");
+        let _ = std::fs::remove_file(&p);
+        let l = std::os::unix::net::UnixListener::bind(&p).unwrap();
+        let th = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&s).read_line(&mut line).unwrap();
+            assert_eq!(line, "forget-all\n");
+            std::thread::sleep(Duration::from_millis(3_500));
+            let _ = (&s).write_all(b"{\"ok\":true,\"revoked\":1,\"rotated\":true}\n");
+        });
+        let mut ctl = UnixCtl {
+            camweb: p,
+            recorderd: PathBuf::new(),
+            powerd: PathBuf::new(),
+            netd: PathBuf::new(),
+            perfd: PathBuf::new(),
+            supervisor: PathBuf::new(),
+        };
+        let v = ctl.send(Service::Camweb, "forget-all").unwrap();
+        assert_eq!(v["rotated"], true);
+        th.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

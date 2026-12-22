@@ -157,6 +157,9 @@ pub struct Opts {
     pub screen: Option<camweb::v1::screen::Link>,
     /// dtt-updater's socket and staging (`None`: the simulated updater).
     pub updater: Option<camweb::v1::updater::UpdaterCfg>,
+    /// netd's socket: camweb gets the hotspot from there, as on the camera, instead of making up
+    /// its own passphrase as the mock does.
+    pub netd: Option<PathBuf>,
     /// An SD card made elsewhere (recorderd's simulation, for one) instead of the mock's
     /// ffmpeg-made one.
     pub sd: Option<PathBuf>,
@@ -173,6 +176,7 @@ impl Default for Opts {
             perfd: None,
             screen: None,
             updater: None,
+            netd: None,
             sd: None,
         }
     }
@@ -198,6 +202,10 @@ pub fn test_server_opts(o: Opts) -> TestServer {
         cfg.features = FEATURES_PHASE1.to_vec();
     }
     cfg.hotspot_source = o.hotspot;
+    if o.netd.is_some() {
+        cfg.mock = false;
+        cfg.netd_socket = o.netd;
+    }
     if let Some(speed) = o.performance {
         cfg.enable_performance(camweb::v1::performance::PerfdCfg {
             socket: dir.path().join("perfd.sock"),

@@ -228,7 +228,7 @@ The bundle (plaintext of `sealed`):
 ### 3.5 Unpairing and revocation
 
 - `GET /api/v1/clients` and `DELETE /api/v1/clients/{kid}` (§10.5). A client may revoke itself, which is how it unpairs.
-- The camera display can list clients, revoke one, or *Forget all*. *Forget all* revokes every key and session and rotates the hotspot passphrase.
+- The camera display can list clients, revoke one, or *Forget all*. *Forget all* revokes every key and session, then has netd change the hotspot passphrase (applied 2 s later), so every phone must pair again. If netd does not do it, the keys are revoked all the same and the screen says that the password did not change.
 - Revoking a key immediately closes that client's event socket (close code 4002), live streams and downloads.
 - A revoked phone still knows the passphrase and can join the hotspot, but cannot use the API. To keep it off the network as well, rotate the passphrase (§10.4). Phones that are offline at that moment must then pair again.
 - The app's *Paired phones* screen lists the clients, revokes one, and offers *Forget all others*: it revokes every other client and, where the camera has the `network` feature, rotates the passphrase while staying paired itself. The app asks for the phone's biometric or device credential first (PLAN §11 S9).
@@ -717,8 +717,9 @@ Manifest (`format: dtt-incident-manifest-v1`; example in `incident_manifest.json
 `POST /api/v1/actions/{name}` with `name` one of `record_start`, `record_stop`, `photo`, `reboot`, `format_sd`, `factory_reset`.
 
 - `format_sd` and `factory_reset` need the body `{"confirm": "<name>"}`; without it, 409 `confirm_required`.
-- Response: 200 `{"ok": true}`, or 202 for `reboot` once the supervisor has accepted it: the event sockets then close with 4000 and the camera stops its services. If it refuses or does not answer, 503 `unavailable`; nothing was closed and the camera goes on. On a slow link the 202 can be lost with the connection.
-- `factory_reset` erases `/data`, including every key, so all clients must pair again.
+- Response: 200 `{"ok": true}` (`factory_reset`: see below), or 202 for `reboot` once the supervisor has accepted it: the event sockets then close with 4000 and the camera stops its services. If it refuses or does not answer, 503 `unavailable`; nothing was closed and the camera goes on. On a slow link the 202 can be lost with the connection.
+- `factory_reset` erases camweb's data in `/data`, including every key, changes the hotspot passphrase and removes the saved home network, so all clients must pair again. In that order: the keys go first, then netd is asked, so a netd that is down or busy never keeps a phone paired. Refused with 503 `pairing_mode` while a pairing is open (§3.2).
+- `factory_reset` → 200 `{"ok": true, "rotated": true, "home_cleared": true}` (additive, 22 Dec 2026). `rotated`: the hotspot passphrase changes; the hotspot restarts with it 5 s after the answer. `home_cleared`: no home network is saved any more. `false`: netd refused or did not answer within 6 s, and nothing changed there; *Forget all* on the camera's screen changes the passphrase later. The new passphrase is never in the answer: it is on the camera's screen (QR code or *Wi-Fi*). `"saved": false` as in §10.5. Right after the answer the caller's event sockets close with 4002. Missing fields (older firmware): the passphrase did not change. A client whose answer was lost knows from close code 4002 or 401 `unknown_key` that the reset happened.
 - `format_sd` with recorderd (additive 21 Dec 2026): when the recorder records to the card's own mount point (`/mnt/mmc`), the whole card is formatted again, FAT32 with the volume label `DTTOS`, so every file goes, not only clips. The reply comes at once (`{"ok": true, "formatting": true}`); the format runs on its own thread while live view goes on. Meanwhile status `sd.state` is `formatting`, and `photo`, marks, deletes and `not_event` get 503 `sd_busy`; `record_start`/`record_stop` set what happens when the card is back. Recording resumes on the empty card, numbered from 1. If the card cannot be unmounted (a file is open on it) or `mkdosfs` fails, the card stays as it was, recording resumes, and a `recording_error` event says why. A lab run in a folder on the card (`sd=/mnt/mmc/dtt-test/<run>`) only clears recorderd's folders and GPS logs there.
 
 ### 10.3 Time
@@ -738,7 +739,7 @@ Manifest (`format: dtt-incident-manifest-v1`; example in `incident_manifest.json
 
 - `GET /api/v1/network` → `{"hotspot": {"ssid", "bssid", "band", "channel", "security"}, "home": {"configured", "ssid", "connected", "ip"}}`. Passphrases are never returned here.
 - `PUT /api/v1/network/home {"ssid": "…", "passphrase": "…"}` stores home Wi-Fi. The passphrase can only be written. `DELETE /api/v1/network/home` removes it.
-- `POST /api/v1/network/hotspot/rotate` (hotspot only) → 200 `{"passphrase": "…", "apply_in_s": 10}`. The calling phone stores the new passphrase. Other paired phones that are not connected at that moment must pair again.
+- `POST /api/v1/network/hotspot/rotate` (hotspot only) → 200 `{"passphrase": "…", "apply_in_s": 10}`. The calling phone stores the new passphrase. Other paired phones that are not connected at that moment must pair again. If netd is down, busy or refuses: 503 `unavailable`, and the passphrase stays.
 
 The SSID and BSSID are fixed (CONTRACTS) and cannot be changed through the API.
 

@@ -2,6 +2,7 @@ package dtt.a800s.core
 
 import dtt.a800s.camera.ApplyMode
 import dtt.a800s.camera.ByteSink
+import dtt.a800s.camera.ActionResult
 import dtt.a800s.camera.CameraAction
 import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraEvent
@@ -604,7 +605,10 @@ class CoreCameraRepository(
     }
 
     /** The screens ask before `format_sd` and `factory_reset`, so those go with `confirm`. */
-    override suspend fun action(action: CameraAction) = call { it.action(CoreMapping.action(action), action.needsConfirm) }
+    override suspend fun action(action: CameraAction): ActionResult = call {
+        val r = it.action(CoreMapping.action(action), action.needsConfirm)
+        ActionResult(r.rotated, r.homeCleared)
+    }
 
     override suspend fun setTime(utc: Instant, utcOffsetS: Int, country: String?): TimeResult = call {
         // API §1: whole seconds; Instant.toString() would add the phone clock's fraction.

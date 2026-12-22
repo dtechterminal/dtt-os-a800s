@@ -67,9 +67,25 @@ impl HotspotInfo {
     }
 }
 
-/// Supplies the current hotspot details. `netd` will implement it over its socket.
+/// What [`HotspotSource::reset`] did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reset {
+    /// The hotspot has a new passphrase ([`HotspotSource::info`] has it already).
+    pub rotated: bool,
+    /// The saved home network is forgotten.
+    pub home_cleared: bool,
+}
+
+/// Supplies the current hotspot details ([`NetdHotspot`] over netd's socket).
 pub trait HotspotSource: Send + Sync + fmt::Debug {
     fn info(&self) -> HotspotInfo;
+
+    /// Asks the hotspot's owner for a new passphrase and, with `clear_home`, to forget the home
+    /// network. Both are saved at once and take effect after `apply_in_s`, so that an answer
+    /// still reaches the client. Nothing changes where nobody owns the hotspot.
+    fn reset(&self, _clear_home: bool, _apply_in_s: u64) -> Reset {
+        Reset::default()
+    }
 }
 
 /// Overrides from the command line (each empty when not given).
@@ -152,6 +168,9 @@ const NETD_RETRY_MIN: Duration = Duration::from_millis(500);
 /// Longest wait between attempts while netd is not there.
 pub const NETD_RETRY_MAX: Duration = Duration::from_secs(5);
 const NETD_TIMEOUT: Duration = Duration::from_millis(1500);
+/// How long a change may take: netd answers `busy` after 4 s, and then changes nothing later
+/// either (netd/README.md).
+const NETD_CHANGE_TIMEOUT: Duration = Duration::from_secs(6);
 /// Longest event line read from netd's subscription.
 const NETD_MAX_LINE: u64 = 64 * 1024;
 
@@ -159,6 +178,8 @@ const NETD_MAX_LINE: u64 = 64 * 1024;
 /// static details (flags, stock configuration) until netd has answered once.
 pub struct NetdHotspot {
     cur: Arc<Mutex<HotspotInfo>>,
+    socket: PathBuf,
+    flags: HotspotFlags,
 }
 
 impl fmt::Debug for NetdHotspot {
@@ -171,6 +192,41 @@ impl HotspotSource for NetdHotspot {
     fn info(&self) -> HotspotInfo {
         self.cur.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
+
+    fn reset(&self, clear_home: bool, apply_in_s: u64) -> Reset {
+        let ask = |cmd: &str| {
+            let req = format!(r#"{{"v":1,"cmd":{cmd},"apply_in_s":{apply_in_s}}}"#);
+            ask_netd(&self.socket, &req, NETD_CHANGE_TIMEOUT)
+        };
+        let before = self.info().passphrase;
+        let new = match ask(r#""rotate","reason":"forget_all""#) {
+            Ok(l) if l.ends_with('\n') => parse_netd_hotspot(&l),
+            // A lost answer is no refusal: see which passphrase netd has now.
+            lost => query_netd(&self.socket, NETD_TIMEOUT).and_then(|h| {
+                let why = lost.err().unwrap_or_else(|| "no answer".into());
+                (h.passphrase != before).then_some(h).ok_or(why)
+            }),
+        };
+        let rotated = new.is_ok();
+        match new {
+            Ok(h) => {
+                *self.cur.lock().unwrap_or_else(|e| e.into_inner()) = with_flags(&self.flags, h);
+            }
+            Err(e) => crate::logx::log(&format!("netd: rotate: {e}")),
+        }
+        let home_cleared = clear_home
+            && match ask(r#""home_clear""#).and_then(|l| parse_reply(&l)) {
+                Ok(_) => true,
+                Err(e) => {
+                    crate::logx::log(&format!("netd: home_clear: {e}"));
+                    false
+                }
+            };
+        Reset {
+            rotated,
+            home_cleared,
+        }
+    }
 }
 
 impl NetdHotspot {
@@ -180,16 +236,17 @@ impl NetdHotspot {
         let first = refresh(&socket, &flags, &fallback.0, None);
         let cur = Arc::new(Mutex::new(first.0));
         let (c, ok) = (cur.clone(), first.1);
+        let (s, f) = (socket.clone(), flags.clone());
         let spawned = std::thread::Builder::new()
             .name("netd-hotspot".into())
             .stack_size(128 << 10)
-            .spawn(move || follow(&socket, &flags, &fallback.0, &c, ok));
+            .spawn(move || follow(&s, &f, &fallback.0, &c, ok));
         if let Err(e) = spawned {
             crate::logx::log(&format!(
                 "netd: no event thread ({e}); hotspot details fixed now"
             ));
         }
-        NetdHotspot { cur }
+        NetdHotspot { cur, socket, flags }
     }
 }
 
@@ -285,14 +342,7 @@ fn refresh(
             if last.is_none_or(|(_, ok)| !ok) {
                 crate::logx::log(&format!("netd: hotspot {h:?}"));
             }
-            let h = match StaticHotspot::with_flags(flags, h.clone()) {
-                Ok(s) => s.0,
-                Err(e) => {
-                    crate::logx::log(&format!("netd: flags not applied: {e}"));
-                    h
-                }
-            };
-            (h, true)
+            (with_flags(flags, h), true)
         }
         Err(e) => {
             if last.is_none_or(|(_, ok)| ok) {
@@ -309,29 +359,51 @@ fn refresh(
     }
 }
 
+/// netd's details with the command-line flags applied.
+fn with_flags(flags: &HotspotFlags, h: HotspotInfo) -> HotspotInfo {
+    match StaticHotspot::with_flags(flags, h.clone()) {
+        Ok(s) => s.0,
+        Err(e) => {
+            crate::logx::log(&format!("netd: flags not applied: {e}"));
+            h
+        }
+    }
+}
+
 /// `{"v":1,"cmd":"hotspot"}` on netd's socket (netd/README.md "Socket contract").
 pub fn query_netd(socket: &Path, timeout: Duration) -> Result<HotspotInfo, String> {
+    parse_netd_hotspot(&ask_netd(socket, r#"{"v":1,"cmd":"hotspot"}"#, timeout)?)
+}
+
+/// Sends one request line to netd and returns its reply line.
+fn ask_netd(socket: &Path, req: &str, timeout: Duration) -> Result<String, String> {
     let mut s = UnixStream::connect(socket).map_err(|e| e.to_string())?;
     s.set_read_timeout(Some(timeout))
         .map_err(|e| e.to_string())?;
     s.set_write_timeout(Some(timeout))
         .map_err(|e| e.to_string())?;
-    s.write_all(b"{\"v\":1,\"cmd\":\"hotspot\"}\n")
+    s.write_all(format!("{req}\n").as_bytes())
         .map_err(|e| e.to_string())?;
     let mut line = String::new();
     BufReader::new(std::io::Read::take(s, 8192))
         .read_line(&mut line)
         .map_err(|e| e.to_string())?;
-    parse_netd_hotspot(&line)
+    Ok(line)
 }
 
-/// netd's reply to `hotspot` → [`HotspotInfo`].
-pub fn parse_netd_hotspot(line: &str) -> Result<HotspotInfo, String> {
+/// One of netd's reply lines, if it says `ok`.
+fn parse_reply(line: &str) -> Result<serde_json::Value, String> {
     let v: serde_json::Value =
         serde_json::from_str(line.trim()).map_err(|e| format!("bad reply: {e}"))?;
     if v["ok"] != serde_json::Value::Bool(true) {
         return Err(format!("netd refused: {}", v["error"]));
     }
+    Ok(v)
+}
+
+/// netd's reply to `hotspot` (or `rotate`) → [`HotspotInfo`].
+pub fn parse_netd_hotspot(line: &str) -> Result<HotspotInfo, String> {
+    let v = parse_reply(line)?;
     let h = &v["hotspot"];
     let text = |k: &str| h[k].as_str().unwrap_or_default().to_owned();
     let bssid = dtt_core::pairing_qr::parse_mac(&text("bssid"))

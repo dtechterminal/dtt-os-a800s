@@ -331,8 +331,8 @@ pub struct V1 {
     pub cfg: V1Config,
     pub dev: Arc<dyn Device>,
     pub live: Arc<LiveManager>,
-    /// Hotspot SSID, BSSID, passphrase and security (the passphrase may be overridden by the
-    /// prefs, see [`control::hotspot`]).
+    /// Hotspot SSID, BSSID, passphrase and security (the mock's passphrase is in the prefs, see
+    /// [`control::hotspot`]).
     pub hotspot: Arc<dyn HotspotSource>,
     pub store: Store,
     /// The active and built-in voice packs (§10.6).

@@ -65,6 +65,7 @@ import dtt.a800s.ui.system.ReportScreen
 import dtt.a800s.ui.system.ReportViewModel
 import dtt.a800s.ui.system.SystemScreen
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import dtt.a800s.ui.trips.TripScreen
 import dtt.a800s.ui.trips.TripViewModel
 import dtt.a800s.ui.trips.TripsScreen
@@ -239,7 +240,7 @@ fun AppNav(
                 }
                 entry<Routes.Garage> { GarageScreen(viewModel { GarageViewModel(c.perf) }, ::back) }
                 entry<Routes.Settings> {
-                    val vm = viewModel { SettingsViewModel(c.repository, session, c.prefs, c.pairingStore, c.link, c.carPresence) }
+                    val vm = viewModel { SettingsViewModel(c.repository, session, c.prefs, c.pairingStore, c.link, c.carPresence, c.pairNote) }
                     val cams = viewModel { SpeedcamsViewModel(c.speedcams, c.speedcamPush) }
                     SettingsScreen(
                         vm, cams,
@@ -268,7 +269,7 @@ fun AppNav(
                     UpdateScreen(viewModel { UpdateViewModel(c.updates, session, c.appSide.targets()) }, ::back)
                 }
                 entry<Routes.Pair> {
-                    val vm = viewModel { PairingViewModel(c.repository, c.link, c.pairingStore, session, clientName()) }
+                    val vm = viewModel { PairingViewModel(c.repository, c.link, c.pairingStore, session, clientName(), startNote = c.pairNote.getAndUpdate { null }) }
                     PairScreen(vm, vm.associationUi, c.fakeCamera) {
                         haptics.perform(HapticEvent.Success)
                         backStack.clear()

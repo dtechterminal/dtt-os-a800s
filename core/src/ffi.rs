@@ -683,7 +683,11 @@ impl DttClient {
 
     /// `POST /api/v1/actions/{name}`. `confirm` is required for `FORMAT_SD` and
     /// `FACTORY_RESET` (409 `confirm_required` otherwise).
-    pub fn action(&self, action: client::CameraAction, confirm: bool) -> Result<(), DttError> {
+    pub fn action(
+        &self,
+        action: client::CameraAction,
+        confirm: bool,
+    ) -> Result<client::ActionResult, DttError> {
         Ok(self.inner.action(action, confirm)?)
     }
 

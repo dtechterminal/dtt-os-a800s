@@ -223,6 +223,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "md-5",
+ "netd",
  "perf",
  "qrcodegen",
  "recorderd",

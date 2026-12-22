@@ -119,7 +119,7 @@ fn list_upload_summary_and_refusals() {
     assert_eq!(r.json()["count"], 5);
 
     // Factory reset removes it.
-    camweb::v1::control::factory_reset(&ts.state.v1);
+    camweb::v1::control::factory_reset(&ts.state.v1, "");
     assert!(!file.exists());
 }
 

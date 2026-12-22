@@ -81,6 +81,10 @@ pub struct Fakes {
     pub status_out: Vec<Value>,
     /// Paired clients.
     pub clients: Vec<(String, String, String)>,
+    /// The hotspot's passphrase (made up). "Forget all" changes it if [`Self::rotates`].
+    pub passphrase: String,
+    /// netd does its part of "Forget all". False: camweb answers that the password did not change.
+    pub rotates: bool,
     /// Video layout requested.
     pub video: VideoLayout,
     /// recorderd has no display: picture requests (all but `video off` and `sleep`) fail.
@@ -127,6 +131,8 @@ impl Default for Fakes {
             },
             df_dirty: true,
             status_out: Vec::new(),
+            passphrase: "k7m2p-xq4rt-9hnwe-c3vja".into(),
+            rotates: true,
             clients: vec![
                 ("3f9a0c1d2e4b5a67".into(), "phone".into(), "Pixel 8".into()),
                 (
@@ -318,7 +324,10 @@ impl Fakes {
             (Service::Camweb, "forget-all") => {
                 let n = self.clients.len();
                 self.clients.clear();
-                json!({"ok": true, "revoked": n})
+                if self.rotates {
+                    self.passphrase = "h4w8n-pc6xy-t2kfr-m9sdb".into();
+                }
+                json!({"ok": true, "revoked": n, "rotated": self.rotates})
             }
             (Service::Camweb, "watermark") => match arg {
                 None => json!({"ok": true, "on": self.watermark}),
@@ -331,7 +340,7 @@ impl Fakes {
                 Some(_) => json!({"ok": false, "error": "unknown command"}),
             },
             (Service::Camweb, "wifi-details") => {
-                json!({"ok": true, "ssid": "DTT-A800S-7F2C", "passphrase": "k7m2p-xq4rt-9hnwe-c3vja"})
+                json!({"ok": true, "ssid": "DTT-A800S-7F2C", "passphrase": self.passphrase})
             }
             (Service::Camweb, "settings") => json!({"ok": true, "values": self.cam}),
             (Service::Camweb, "setting") => {

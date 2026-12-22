@@ -187,7 +187,7 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
         if (Feature.ACTIONS in ui.features) {
             add(Item.Nav(BoardIcons.Videocam, "Restart camera", null) { confirm = CameraAction.REBOOT })
             add(Item.Nav(BoardIcons.Storage, "Format card", "Erases everything on the card, also locked clips, and names it DTTOS") { confirm = CameraAction.FORMAT_SD })
-            add(Item.Nav(BoardIcons.Delete, "Reset camera", "Back to factory settings; every phone must pair again") { confirm = CameraAction.FACTORY_RESET })
+            add(Item.Nav(BoardIcons.Delete, "Reset camera", "Back to factory settings. The Wi-Fi password changes and every phone must pair again") { confirm = CameraAction.FACTORY_RESET })
         }
         add(Item.Nav(BoardIcons.Link, "Unpair ${ui.cameraName ?: "camera"}", "The camera forgets this phone, and this phone forgets the camera") { unpair = true })
     }
@@ -355,6 +355,22 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
             text = { Text("The camera stops accepting this phone, and this phone forgets the camera. You'll need the camera's QR code and Approve button to pair again.") },
             confirmButton = { TextButton(onClick = { unpair = false; gate.check("Unpair the camera") { vm.unpair() } }) { Text("Unpair") } },
             dismissButton = { TextButton(onClick = { unpair = false }) { Text("Cancel") } },
+        )
+    }
+    when (ui.reset) {
+        ResetStep.Idle -> Unit
+        ResetStep.Working -> AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Resetting") },
+            text = { Text("Waiting for the camera…") },
+            confirmButton = {},
+        )
+        ResetStep.Unconfirmed -> AlertDialog(
+            onDismissRequest = vm::dismissReset,
+            title = { Text("No answer from the camera") },
+            text = { Text("It may have been reset. If this phone can't connect to it any more, pair again.") },
+            confirmButton = { TextButton(onClick = vm::pairAfterReset) { Text("Pair again") } },
+            dismissButton = { TextButton(onClick = vm::dismissReset) { Text("Not now") } },
         )
     }
     when (val step = ui.unpair) {

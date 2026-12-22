@@ -86,11 +86,11 @@ fun PairedPhonesScreen(vm: PairedPhonesViewModel, back: () -> Unit) {
         SectionTitle("Lost a phone?")
         Text(
             if (ui.canRotate) {
-                "Forget all removes every other phone and browser, and changes the camera's Wi-Fi passphrase " +
-                    "so they can't connect again. This phone stays paired."
+                "Forget all removes every other phone and browser and changes the camera's Wi-Fi password. " +
+                    "They must pair again. This phone stays paired."
             } else {
-                "Forget all removes every other phone and browser from the camera. This camera can't change its " +
-                    "Wi-Fi passphrase from the app, so they can still join its Wi-Fi. This phone stays paired."
+                "Forget all removes every other phone and browser. They must pair again; this phone stays paired. " +
+                    "The Wi-Fi password stays the same. To change it too, choose Forget all on the camera (Phone, More, Phones, All)."
             },
             Modifier.padding(horizontal = 20.dp),
             style = MaterialTheme.typography.bodyMedium,
@@ -121,8 +121,8 @@ fun PairedPhonesScreen(vm: PairedPhonesViewModel, back: () -> Unit) {
             title = { Text("Forget all other phones?") },
             text = {
                 Text(
-                    "Every other phone and browser is removed" +
-                        if (ui.canRotate) ", and the camera's Wi-Fi passphrase changes." else ". This camera can't change its Wi-Fi passphrase from the app.",
+                    if (ui.canRotate) "The camera's Wi-Fi password changes, and every other phone and browser must pair again."
+                    else "Every other phone and browser must pair again. The camera's Wi-Fi password stays the same.",
                 )
             },
             confirmButton = {

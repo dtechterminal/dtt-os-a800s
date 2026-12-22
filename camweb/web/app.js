@@ -746,8 +746,13 @@ $('#dev-reboot').addEventListener('click', async () => {
   catch (e) { toast(e.message, true); }
 });
 $('#dev-reset').addEventListener('click', async () => {
-  if (!confirmTwice('Reset the camera to factory defaults? Every phone and browser must pair or sign in again.')) return;
-  try { await action('factory_reset', { confirm: 'factory_reset' }); toast('Factory reset requested'); }
+  if (!confirmTwice('Reset the camera to factory defaults? The Wi-Fi password changes, so every phone and browser must pair or sign in again.')) return;
+  try {
+    const r = await action('factory_reset', { confirm: 'factory_reset' });
+    window.alert(r.rotated
+      ? 'The camera was reset and its Wi-Fi password changed. Pair again on the camera: Phone, then Pair.'
+      : 'The camera was reset, but its Wi-Fi password did not change. To change it, choose Forget all on the camera: Phone, More, Phones, All.');
+  }
   catch (e) { toast(e.message, true); }
 });
 

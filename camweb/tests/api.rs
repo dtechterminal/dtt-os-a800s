@@ -992,7 +992,7 @@ fn a_revocation_that_was_not_saved_says_so_and_is_tried_again() {
     // Saved: nothing more to say.
     assert_eq!(
         camweb::ctl::command(v1, "forget-all"),
-        json!({"ok": true, "revoked": 1})
+        json!({"ok": true, "revoked": 1, "rotated": true})
     );
     assert!(!on_disk().contains(&a.kid));
 }

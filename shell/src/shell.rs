@@ -219,6 +219,8 @@ pub enum Screen {
         /// Auto-close time (monotonic ms).
         until: Option<u64>,
     },
+    /// A slow command is being carried out: no keys, the next screen comes with its answer.
+    Wait,
     /// Facts.
     Info(Info),
     /// Aim (`Dots-Aim`).
@@ -457,6 +459,10 @@ pub struct Shell {
     power_off_sent: bool,
     last_input: u64,
     swallow: Option<Key>,
+    /// The time now, also while a control call holds up the loop ([`Shell::set_clock`]).
+    clock_ms: Option<Box<dyn Fn() -> u64>>,
+    /// A key pressed before this was meant for the screen shown then ([`Shell::forget_all`]).
+    keys_from: u64,
     force_off: bool,
     screen_on: bool,
     dimmed: bool,
@@ -562,6 +568,8 @@ impl Shell {
             power_off_sent: false,
             last_input: 0,
             swallow: None,
+            clock_ms: None,
+            keys_from: 0,
             force_off: false,
             screen_on: false,
             dimmed: false,
@@ -726,6 +734,12 @@ impl Shell {
         self.screen_on
     }
 
+    /// The clock behind [`Now::mono_ms`], read when a slow control call returns. Without one
+    /// (the simulator) calls take no time.
+    pub fn set_clock(&mut self, ms: impl Fn() -> u64 + 'static) {
+        self.clock_ms = Some(Box::new(ms));
+    }
+
     /// The video layout last requested.
     pub fn video(&self) -> Option<VideoLayout> {
         self.video
@@ -812,6 +826,11 @@ impl Shell {
     /// control call becomes a long press, and a power tap the hold that switches off.
     pub fn on_key_at(&mut self, key: Key, pressed: bool, at_ms: u64, now: Now) {
         self.now = now;
+        // Its release then finds no key down.
+        if pressed && at_ms < self.keys_from {
+            self.note(format!("key {key:?} pressed too early: ignored"));
+            return;
+        }
         // While moving every key saves the moment, even with the panel off (the Off view).
         let saves = self.overlay().is_none()
             && *self.screen() == Screen::Home
@@ -1581,7 +1600,8 @@ impl Shell {
             }
             Screen::Wifi { show_password } => match k {
                 Some(Key::K1) => {
-                    if !show_password && self.passphrase.is_none() {
+                    if !show_password {
+                        // Asked each time: a factory reset from the app changes it.
                         self.fetch_passphrase();
                     }
                     self.set_top(Screen::Wifi {
@@ -1625,6 +1645,7 @@ impl Shell {
                     self.pop();
                 }
             }
+            Screen::Wait => {}
             Screen::Performance(v) => {
                 let unit = self.settings.speed_unit;
                 let e = match g {
@@ -1847,8 +1868,16 @@ impl Shell {
             })
     }
 
+    /// camweb can take seconds to answer (it asks netd). Until then the screen says so, and what
+    /// was pressed meanwhile does not close the page with the answer before it is read.
     fn forget_all(&mut self) {
-        match self.call(Service::Camweb, "forget-all") {
+        self.push(Screen::Wait);
+        self.wake();
+        self.render();
+        let answer = self.call(Service::Camweb, "forget-all");
+        self.pop();
+        self.passphrase = None;
+        match answer {
             Ok(v) => {
                 let n = v["revoked"].as_u64().unwrap_or(0);
                 let line = format!(
@@ -1860,18 +1889,28 @@ impl Shell {
                     }
                 );
                 self.stack.retain(|s| !matches!(s, Screen::Phones { .. }));
-                self.message(
-                    "FORGOTTEN",
-                    &line,
-                    &["The Wi-Fi password changes, so phones pair again."],
-                    None,
-                );
+                let wifi: &[&str] = if v["rotated"] == true {
+                    &["The Wi-Fi password changed.", "Pair each phone again."]
+                } else {
+                    &[
+                        "The Wi-Fi password did not change.",
+                        "To change it, do Forget all again.",
+                    ]
+                };
+                self.message("FORGOTTEN", &line, wifi, None);
             }
             Err(e) => {
                 let e = views::untrusted(&e);
-                self.message("FAILED", "Forget all did not work.", &[&e], None)
+                self.message(
+                    "FAILED",
+                    "Forget all did not finish. Try again.",
+                    &["The Wi-Fi password may not have changed.", &e],
+                    None,
+                )
             }
         }
+        self.render();
+        self.keys_from = self.clock_ms.as_ref().map_or(self.now.mono_ms, |ms| ms());
     }
 
     fn revoke(&mut self, c: &Client) {
@@ -1932,8 +1971,7 @@ impl Shell {
             .call(Service::Camweb, "wifi-details")
             .or_else(|_| self.call(Service::Netd, "wifi-details"))
             .ok()
-            .and_then(|v| v["passphrase"].as_str().map(str::to_string))
-            .or(self.passphrase.take());
+            .and_then(|v| v["passphrase"].as_str().map(str::to_string));
     }
 
     fn refresh_powerd_settings(&mut self) {
@@ -2056,9 +2094,10 @@ impl Shell {
                         .as_str()
                         .filter(|s| !s.is_empty())
                         .map(str::to_string);
-                    if let Some(p) = v["passphrase"].as_str().filter(|s| !s.is_empty()) {
-                        self.passphrase = Some(p.to_string());
-                    }
+                    self.passphrase = v["passphrase"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
                     self.pair_cancelled = false;
                     if !self
                         .stack

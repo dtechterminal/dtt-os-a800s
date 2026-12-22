@@ -49,15 +49,15 @@ camweb is the only client. It needs no changes to its HTTP API: it fills `GET /a
 
 - **Transport:** a Unix stream socket at `/run/netd/netd.sock` (`--socket`), mode 0600 (`--socket-mode`). It must be owned by the user camweb runs as. At most 8 connections. A connection that sends nothing for 60 s is closed, except after `subscribe`.
 - **Framing:** one JSON object per line (`\n`), UTF-8, at most 4096 bytes per line. A longer line gets `too_large` and the connection is closed. Every message carries `"v": 1`. Requests may carry an `"id"` (any JSON value), which the reply echoes. Clients must ignore unknown fields.
-- **Replies:** `{"v":1,"id":…,"ok":true, …result fields}` or `{"v":1,"id":…,"ok":false,"error":{"code":…,"message":…}}`. Codes: `bad_request` (not JSON, wrong `v`, no `cmd`), `unknown_command`, `invalid_value`, `unavailable` (for example, the state could not be saved; nothing changed), `too_large`, `busy`.
+- **Replies:** `{"v":1,"id":…,"ok":true, …result fields}` or `{"v":1,"id":…,"ok":false,"error":{"code":…,"message":…}}`. Codes: `bad_request` (not JSON, wrong `v`, no `cmd`), `unknown_command`, `invalid_value`, `unavailable` (for example, the state could not be saved; nothing changed), `too_large`, `busy` (too many connections; for `rotate` and `home_clear` also: netd was busy for 4 s, for example starting hostapd, and nothing changed).
 
 | `cmd` | Request fields | Reply fields |
 |---|---|---|
 | `hotspot` | none | `hotspot`: `ssid`, `bssid`, `passphrase`, `security` (`wpa2-psk` or `wpa3-sae-transition`), `address`, `port`, `generation`, `state` (`up`/`down`); `band` (`5ghz`/`2.4ghz`) and `channel` when up; `applies_in_s` while a rotation is pending. |
 | `status` | none | `mode` (`hotspot`/`home`), `hotspot` (as above, **without `passphrase`**), `home` (`configured`, `connected`, `running`, `ssid`, `ip`, `mdns`; `band` and `channel` of the home network once seen), `firewall` (`state`: `not_applied`, `unavailable`, `applied`, `failed`, with details), `capabilities` (`wpa3`, `pmf`, `concurrent_home`, `concurrent_blocked`: `null` or `{"band","channel","reason"}` when the hotspot cannot follow the home network, `netfilter`). |
-| `rotate` | `apply_in_s` 0–60 (default 10), `reason` `api`, `forget_all` or `owner` (default `api`) | `hotspot` (new passphrase, `generation` + 1), `apply_in_s` |
+| `rotate` | `apply_in_s` 0–60 (default 10), `reason` `api`, `forget_all` or `owner` (default `api`) | `hotspot` (new passphrase, `generation` + 1), `apply_in_s`. camweb sends it for *Forget all* (2 s) and, with `home_clear`, for a factory reset (5 s), both with reason `forget_all` |
 | `home_set` | `ssid` (1–32 bytes), `passphrase` (8–63 printable ASCII); `persist` (default `true`; `false` runs the network until netd stops without saving it, see below) | `home` |
-| `home_clear` | none (clears a `persist: false` network and the saved one) | `home` |
+| `home_clear` | `apply_in_s` 0–60 (default 0): the network is forgotten and saved at once, its link is dropped (and home mode goes back to the hotspot) after this. With one interface for both it is dropped sooner if the hotspot starts sooner (a `rotate` due first): dropped later it would take the hotspot's address. Clears a `persist: false` network and the saved one | `home` |
 | `mode` | `mode`: `hotspot` or `home` (`home` needs a home network) | `mode` |
 | `subscribe` | none | `{"ok":true}`, then events on this connection until the client closes it |
 
@@ -145,7 +145,8 @@ The integration tests cover:
 - all channels failing: down, never open, and the 60 s retry;
 - a crash-looping hostapd moves to the next channel;
 - a dead udhcpd, and a dead udhcpc while wpa_supplicant runs, is started again: at once, then after 5 s doubling to 60 s while it keeps dying (the hotspot still counts as `up`);
-- rotation: saved first, applied later, never in events or logs, and a rotation that cannot be saved changes nothing;
+- rotation: saved first, applied later, never in events or logs, and a rotation that cannot be saved changes nothing; two in a row; `busy` while hostapd starts, with nothing changed later either;
+- a factory reset on the home network: the link stays until the answer is out, then the hotspot starts once with the new passphrase; a power cut in between;
 - the firewall applied against a fake kernel table;
 - single-interface home mode;
 - concurrent home Wi-Fi with a real mDNS query on loopback;

@@ -3,6 +3,7 @@ package dtt.a800s.ui.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dtt.a800s.camera.ApplyMode
+import dtt.a800s.camera.ActionResult
 import dtt.a800s.camera.CameraAction
 import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraRepository
@@ -32,8 +33,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Unpairing (API §4.4): the camera is told first; forgetting on the phone only is a separate choice. */
 sealed interface UnpairStep {
@@ -42,6 +45,15 @@ sealed interface UnpairStep {
 
     /** The camera was not told ([reason]); the pairing is still stored on the phone. */
     data class Failed(val reason: String) : UnpairStep
+}
+
+/** Factory reset (API §10.2): afterwards the camera knows no phone, so this one goes to pairing. */
+sealed interface ResetStep {
+    data object Idle : ResetStep
+    data object Working : ResetStep
+
+    /** The camera did not answer: it may have been reset. The pairing is still on the phone. */
+    data object Unconfirmed : ResetStep
 }
 
 /** What Settings asks before a device action; [gateReason]: the screen lock is asked for too (PLAN S9). */
@@ -54,7 +66,11 @@ data class ActionQuestion(val title: String, val text: String, val button: Strin
                 "Everything on the card is erased: every clip, also locked ones, and any other files. The camera sets the card up again as DTTOS and goes on recording.",
                 "Format", "Format the camera's card",
             )
-            CameraAction.FACTORY_RESET -> ActionQuestion("Reset the camera?", "Settings and pairings are erased. Clips stay on the card.", "Reset", "Reset the camera")
+            CameraAction.FACTORY_RESET -> ActionQuestion(
+                "Reset the camera?",
+                "Settings, pairings and the home Wi-Fi are erased, and the camera's Wi-Fi password changes. Every phone must pair again, this one too. Clips stay on the card.",
+                "Reset", "Reset the camera",
+            )
             CameraAction.RECORD_START, CameraAction.RECORD_STOP, CameraAction.PHOTO -> null
         }
     }
@@ -67,6 +83,7 @@ data class SettingsUi(
     val message: String? = null,
     val cameraName: String? = null,
     val unpair: UnpairStep = UnpairStep.Idle,
+    val reset: ResetStep = ResetStep.Idle,
     /** Paired, but Android holds no CDM association with the camera, so the car triggers can't start the link (UI-6). */
     val carStartMissing: Boolean = false,
     /** The CDM chooser for [carStartMissing] is up. */
@@ -94,6 +111,8 @@ class SettingsViewModel(
     private val store: PairingStore,
     private val link: CameraLink,
     private val carPresence: CarPresence = NoCarPresence(prefs),
+    /** What the pairing screen says first after a factory reset. */
+    private val pairNote: MutableStateFlow<String?> = MutableStateFlow(null),
 ) : ViewModel() {
     private val _ui = MutableStateFlow(SettingsUi(carChoiceSupported = carPresence.supported))
     val ui: StateFlow<SettingsUi> = _ui.asStateFlow()
@@ -153,6 +172,7 @@ class SettingsViewModel(
     private fun SettingsDoc.with(id: String, value: String?) = copy(values = if (value == null) values - id else values + (id to value))
 
     fun action(a: CameraAction) {
+        if (a == CameraAction.FACTORY_RESET) return factoryReset()
         viewModelScope.launch {
             try {
                 repo.action(a)
@@ -162,6 +182,51 @@ class SettingsViewModel(
             }
         }
     }
+
+    /**
+     * Factory reset: once the camera did it, this phone's pairing is void, so it is forgotten here
+     * too and the app goes to pairing, which says whether the Wi-Fi password changed. Without an
+     * answer, the camera closing the connection because it no longer knows this phone says the same;
+     * else the user chooses ([ResetStep.Unconfirmed]).
+     */
+    private fun factoryReset() {
+        if (_ui.value.reset == ResetStep.Working) return
+        if (session.connection.value !is ConnectionState.Connected) {
+            _ui.update { it.copy(message = "The camera isn't connected, so it wasn't reset.") }
+            return
+        }
+        _ui.update { it.copy(reset = ResetStep.Working, message = null) }
+        viewModelScope.launch {
+            val done = try {
+                repo.action(CameraAction.FACTORY_RESET)
+            } catch (e: CameraApiException) {
+                if (e.httpStatus != 0) {
+                    val why = if (e.code == ErrorCodes.PAIRING_MODE) "It is pairing a phone. Try again in a moment." else "(${e.code})"
+                    _ui.update { it.copy(reset = ResetStep.Idle, message = "The camera wasn't reset. $why") }
+                    return@launch
+                }
+                withTimeoutOrNull(REVOKED_WAIT_MS) {
+                    session.connection.first { it is ConnectionState.Disconnected && it.needsPairing }
+                }?.let { ActionResult() }
+            }
+            if (done == null) {
+                _ui.update { it.copy(reset = ResetStep.Unconfirmed) }
+                return@launch
+            }
+            pairNote.value = resetNote(done)
+            forgetOnPhone()
+            _ui.update { it.copy(reset = ResetStep.Idle) }
+        }
+    }
+
+    /** After [ResetStep.Unconfirmed], at the user's choice: forget the camera here and pair again. */
+    fun pairAfterReset() {
+        pairNote.value = resetNote(ActionResult())
+        forgetOnPhone()
+        _ui.update { it.copy(reset = ResetStep.Idle) }
+    }
+
+    fun dismissReset() = _ui.update { it.copy(reset = ResetStep.Idle) }
 
     /**
      * Unpair: the camera revokes this phone's key (`DELETE /clients/{kid}`), and only when that
@@ -293,4 +358,20 @@ class SettingsViewModel(
     }
 
     fun messageShown() = _ui.update { it.copy(message = null) }
+
+    companion object {
+        /** How long the camera closing the connection may come after a reset's lost answer. */
+        const val REVOKED_WAIT_MS = 5_000L
+
+        /** What the pairing screen says after a reset: a new Wi-Fi password only when the camera said so. */
+        fun resetNote(r: ActionResult): String = listOfNotNull(
+            when (r.rotated) {
+                true -> "The camera was reset and its Wi-Fi password changed."
+                false -> "The camera was reset, but its Wi-Fi password did not change. To change it, choose Forget all on the camera first: Phone, More, Phones, All."
+                null -> "The camera didn't say whether its Wi-Fi password changed."
+            },
+            if (r.homeCleared == false) "Its home Wi-Fi may still be saved." else null,
+            "To pair again, choose Phone, then Pair on the camera.",
+        ).joinToString(" ")
+    }
 }
