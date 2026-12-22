@@ -93,7 +93,8 @@ fn mark_created(chn: u32, on: bool) {
     }
 }
 
-fn is_created(chn: u32) -> bool {
+/// Whether the channel exists: it does not while its camera is down (a restart that failed).
+pub(super) fn is_created(chn: u32) -> bool {
     CREATED.load(std::sync::atomic::Ordering::SeqCst) & (1 << chn) != 0
 }
 
@@ -443,6 +444,9 @@ fn stop_venc(a: &Api, chn: u32, src: ChnPort) {
 /// Changes the rate control of a running channel (bitrate, fps, GOP, CBR/VBR, QP range). A
 /// new frame rate also re-binds the channel's source with that destination rate: the VENC
 /// rate only budgets bits, MI_SYS's bind is what drops frames (not yet run on the camera).
+///
+/// After an error the old rate runs, and the channel says so: the next request for the new
+/// one finds a difference and binds again.
 pub fn set_rate(a: &Api, chn: u32, r: &Rate) -> io::Result<()> {
     // SAFETY: zeroed POD, then filled by the getter.
     let mut c: VencChn = unsafe { std::mem::zeroed() };
@@ -451,34 +455,38 @@ pub fn set_rate(a: &Api, chn: u32, r: &Rate) -> io::Result<()> {
         (a.MI_VENC_GetChnAttr)(chn, &mut c)
     })?;
     // Frame rate numerator: the third word in both the CBR and the VBR layout (`rc_of`).
-    let old_fps = c.rc.v[2];
+    let old = c;
+    let old_fps = old.rc.v[2];
     c.rc = rc_of(r);
+    // The ports first: nothing has changed yet if they cannot be told.
+    let rebind = match bind_of(chn).filter(|_| old_fps != r.fps) {
+        Some((src, src_fps)) => Some((src, src_fps, venc_port(a, chn)?)),
+        None => None,
+    };
     // SAFETY: valid structure read back from the library, rate control replaced.
     check("MI_VENC_SetChnAttr", unsafe {
         (a.MI_VENC_SetChnAttr)(chn, &c)
     })?;
-    if old_fps != r.fps
-        && let Some((src, src_fps)) = bind_of(chn)
-    {
-        let dst = venc_port(a, chn)?;
-        trace(&format!("venc {chn} rebind {src_fps} -> {} fps", r.fps));
+    let Some((src, src_fps, dst)) = rebind else {
+        return Ok(());
+    };
+    trace(&format!("venc {chn} rebind {src_fps} -> {} fps", r.fps));
+    let bind = |fps: u32| {
         // SAFETY: valid ports; the channel is this process's and stays started.
-        unsafe {
-            (a.MI_SYS_UnBindChnPort)(&src, &dst);
-            check(
-                "MI_SYS_BindChnPort2 → VENC (rate)",
-                (a.MI_SYS_BindChnPort2)(
-                    &src,
-                    &dst,
-                    src_fps,
-                    r.fps.min(src_fps),
-                    bind::FRAME_BASE,
-                    0,
-                ),
-            )?;
+        check("MI_SYS_BindChnPort2 → VENC (rate)", unsafe {
+            (a.MI_SYS_BindChnPort2)(&src, &dst, src_fps, fps.min(src_fps), bind::FRAME_BASE, 0)
+        })
+    };
+    // SAFETY: as above.
+    unsafe { (a.MI_SYS_UnBindChnPort)(&src, &dst) };
+    bind(r.fps).inspect_err(|_| {
+        // Unbound, the stream would stand still until its camera is restarted.
+        if let Err(e) = bind(old_fps) {
+            eprintln!("recorderd: channel {chn} stays unbound: {e}");
         }
-    }
-    Ok(())
+        // SAFETY: the attributes read above.
+        unsafe { (a.MI_VENC_SetChnAttr)(chn, &old) };
+    })
 }
 
 /// Requests a key frame now.

@@ -580,9 +580,7 @@ fn cut_at_every_step(
     drop(engine); // power cut: the clip is still open
     *env.storage.on_step.lock().unwrap() = None;
     let model = std::mem::take(&mut *model.lock().unwrap());
-    let key = recorderd::identity::load_or_create(&data)
-        .unwrap()
-        .device_key;
+    let key = recorderd::identity::load_or_create(&data).device_key;
 
     let media = sd.join(format!("Event/{}", camera_folder(name))).join(name);
     let full = std::fs::read(&media).unwrap();

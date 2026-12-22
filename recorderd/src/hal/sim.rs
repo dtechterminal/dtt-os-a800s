@@ -904,6 +904,8 @@ pub struct SimEncoderControl {
     pub restarts: Arc<Mutex<Vec<StreamId>>>,
     /// `tune` calls.
     pub tunes: Arc<Mutex<Vec<super::CameraTuning>>>,
+    /// What the next `tune` fails with (setting id, reason).
+    pub tune_fails: Arc<Mutex<Option<(String, String)>>>,
     /// `overlay` frames.
     pub overlays: Arc<Mutex<Vec<OverlayFrame>>>,
     /// `overlay_speed` calls.
@@ -926,7 +928,12 @@ impl EncoderControl for SimEncoderControl {
 
     fn tune(&mut self, t: &super::CameraTuning) -> Vec<(String, String)> {
         self.tunes.lock().expect("tunes").push(*t);
-        Vec::new()
+        self.tune_fails
+            .lock()
+            .expect("tune fails")
+            .take()
+            .into_iter()
+            .collect()
     }
 
     fn overlay(&mut self, f: &OverlayFrame) {

@@ -27,9 +27,13 @@ fn time(offset: i64) -> Command {
 }
 
 fn rmc(utc: i64) -> String {
+    rmc_on(utc, "181226")
+}
+
+fn rmc_on(utc: i64, date: &str) -> String {
     let s = utc.rem_euclid(86_400);
     let body = format!(
-        "GNRMC,{:02}{:02}{:02}.00,A,1258.0000,N,07735.0000,E,0.0,0.0,181226,,,A,V",
+        "GNRMC,{:02}{:02}{:02}.00,A,5231.2000,N,01324.3000,E,0.0,0.0,{date},,,A,V",
         s / 3600,
         s / 60 % 60,
         s % 60
@@ -139,14 +143,24 @@ fn gps_steps_a_wrong_clock_after_two_agreeing_fixes() {
     let mut env =
         recorderd::simulation::build(&common::spec(2), &dir.join("sd"), &dir.join("data")).unwrap();
     let events = env.engine.bus.subscribe();
-    assert_eq!(env.engine.command(Command::Clock)["gps_sets"], 0);
+    let c = env.engine.command(Command::Clock);
+    assert_eq!(c["gps_sets"], 0, "{c}");
+    assert_eq!(c["gps_agrees"], false, "{c}");
     let s = 1_000_000u64;
     // The clock (09:00:00Z at mono 0) is 5 h 30 min ahead of GPS: it held local time.
     let gps0 = T0 - IST;
+    // A receiver that has the year wrong neither steps the clock nor agrees with it.
+    env.engine.handle(Input::Gps(s / 2, rmc_on(T0, "181206")));
+    assert_eq!(env.engine.command(Command::Clock)["gps_agrees"], false);
     // Within the margin: never stepped.
     env.engine.handle(Input::Gps(s, rmc(T0 + 1 - 2)));
     env.engine.handle(Input::Gps(2 * s, rmc(T0 + 2 + 2)));
     assert_eq!(env.clock.steps(), 0);
+    // That GPS found the clock right is said, and is no set.
+    let c = env.engine.command(Command::Clock);
+    assert_eq!(c["gps_agrees"], true, "{c}");
+    assert_eq!(c["gps_sets"], 0, "{c}");
+    assert_eq!(c["camera_source"], "gps", "{c}");
     // One wrong fix is not enough; a single bad sentence never moves a set clock.
     env.engine.handle(Input::Gps(3 * s, rmc(gps0 + 3)));
     assert_eq!(env.clock.steps(), 0);

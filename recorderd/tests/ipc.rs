@@ -6,7 +6,7 @@
 
 mod common;
 
-use std::io;
+use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -281,6 +281,9 @@ fn reference_client() {
     // Heat lowers rates; step is echoed.
     let r = c.request(&json!({"op": "heat", "step": 2}));
     assert_eq!(r["step"], 2, "{r}");
+    let r = c.request(&json!({"op": "status"}));
+    assert_eq!(r["status"]["heat_step"], 2, "{r}");
+    assert!(r["status"].get("thermal").is_none(), "{r}");
     let r = c.request(&json!({"op": "activity_verify"}));
     assert_eq!(r["ok"], true, "{r}");
 
@@ -650,6 +653,75 @@ fn line_mode_for_shell() {
         common::mp4s(&sd.join("Photo")).is_empty()
             && std::fs::read_dir(sd.join("Photo/Front")).unwrap().count() == 1
     );
+    let _ = std::fs::remove_file(&sock);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Connections that ask for nothing do not lock the others out: there are few places, and one
+/// that sends no request, or stops in the middle of one, loses its place after ten seconds.
+/// One that has made a request may idle. A request longer than any real one is refused.
+#[test]
+fn silent_connections_and_huge_requests_do_not_hold_the_socket() {
+    let dir = tempdir("ipc-silent");
+    let sock = socket_path();
+    let env =
+        recorderd::simulation::build(&common::spec(1), &dir.join("sd"), &dir.join("data")).unwrap();
+    let engine = env.engine;
+    let (tx, _rx) = queue();
+    let _server = Server::start(
+        &sock,
+        Ctx {
+            tx,
+            bus: engine.bus.clone(),
+            live: engine.live.clone(),
+            stills: Arc::new(StillCache::new(
+                engine.jpeg(),
+                engine.clock(),
+                engine.shared.clone(),
+            )),
+            lab_stall: None,
+        },
+    )
+    .unwrap();
+    let hello = json!({"op": "hello"});
+    let mut kept = Client::connect(&sock);
+    assert_eq!(kept.request(&hello)["ok"], true);
+
+    let mut huge = Client::connect(&sock);
+    huge.0.write_all(&[K_REQUEST]).unwrap();
+    huge.0
+        .write_all(&(recorderd::ipc::MAX_REQUEST as u32 + 1).to_be_bytes())
+        .unwrap();
+    let (_, p) = huge.frame().unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&p).contains("too_large"));
+    assert!(huge.frame().unwrap().is_none(), "closed");
+    drop(huge);
+
+    // Every place but one taken by clients that send nothing, half a frame's head, half a line.
+    let t = std::time::Instant::now();
+    let silent: Vec<Client> = (1..recorderd::ipc::MAX_CONNECTIONS)
+        .map(|i| {
+            let mut c = Client::connect(&sock);
+            let sent: &[u8] = match i % 3 {
+                0 => &[],
+                1 => &[K_REQUEST, 0, 0],
+                _ => b"stat",
+            };
+            c.0.write_all(sent).unwrap();
+            c
+        })
+        .collect();
+    let mut one_more = Client::connect(&sock);
+    let (_, p) = one_more.frame().unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&p).contains("busy"));
+    for mut c in silent {
+        let mut b = Vec::new();
+        c.0.read_to_end(&mut b).expect("closed by the server");
+    }
+    let waited = t.elapsed().as_secs_f64();
+    assert!((9.0..25.0).contains(&waited), "{waited}");
+    assert_eq!(Client::connect(&sock).request(&hello)["ok"], true);
+    assert_eq!(kept.request(&hello)["ok"], true, "it may idle");
     let _ = std::fs::remove_file(&sock);
     let _ = std::fs::remove_dir_all(&dir);
 }
