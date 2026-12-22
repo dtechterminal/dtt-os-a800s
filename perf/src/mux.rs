@@ -42,6 +42,22 @@ pub const CARDV_SENTENCES: &str = "PCAS03,1,1,1,2,1,0,0,0";
 /// carries. GSV every fifth epoch still lands on cardv's `.000`/`.500` epochs at 20 Hz.
 pub const HIGH_RATE_SENTENCES: &str = "PCAS03,1,0,1,5,1,0,0,0";
 
+/// The sentence set without a cardv to feed, at `hz` (one of [`RATES_HZ`]): GGA and RMC every
+/// epoch, GSA once a second (fix type, satellites used), GSV every tenth epoch (satellites in
+/// view); no GLL, VTG, ZDA or TXT, which nothing here reads. The UART driver takes one
+/// interrupt for every byte, each with a wake-up of a kernel worker, so bytes cost CPU: from
+/// power-on the chip sends all of them, 6.1 KB/s at 10 Hz (camera, 22 Dec 2026: this set's GGA,
+/// RMC and GSV with GSA every epoch took the whole camera from 37 to 30.5 % of both cores).
+pub fn own_sentences(hz: u32) -> String {
+    format!("PCAS03,1,0,{},10,1,0,0,0", hz.clamp(1, 10))
+}
+
+/// Whether [`own_sentences`] leaves this kind out: one that still comes says the chip did not
+/// get the command, or has reset.
+pub fn not_ours(kind: Option<&str>) -> bool {
+    matches!(kind, Some("GLL" | "VTG" | "ZDA"))
+}
+
 /// The constellation mode of the high-rate profile (GPS only).
 pub const HIGH_RATE_MODE: u8 = 1;
 

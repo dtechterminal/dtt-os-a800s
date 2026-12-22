@@ -53,7 +53,8 @@ use serde_json::{Value, json};
 
 use crate::mux::{
     CARDV_SENTENCES, CHIP_MODE, CardvFilter, CardvWrite, Decimator, HIGH_RATE_MODE,
-    HIGH_RATE_SENTENCES, LineSplitter, is_high_rate, mode_command, pcas01_baud, rate_command,
+    HIGH_RATE_SENTENCES, LineSplitter, is_high_rate, mode_command, not_ours, own_sentences,
+    pcas01_baud, rate_command,
 };
 use crate::nmea;
 
@@ -405,6 +406,9 @@ pub struct Mux {
     started: Instant,
     /// The high-rate profile is on.
     high: bool,
+    /// Without cardv: a sentence came that the mux's own set leaves out ([`not_ours`]), so the
+    /// chip missed the command or has reset; the set and the rate are sent again.
+    untrimmed: bool,
     /// cardv's last `$PCAS03` (what to put back after the high-rate profile).
     cardv_sentences: Option<String>,
     baud: u32,
@@ -464,6 +468,7 @@ impl Mux {
             last_tod: None,
             started: Instant::now(),
             high: false,
+            untrimmed: false,
             cardv_sentences: None,
             baud: START_BAUD,
             baud_since: Instant::now(),
@@ -507,14 +512,22 @@ impl Mux {
                 self.log(&format!("high-rate profile on: GPS only, {hz} Hz"));
             }
         } else {
+            // Without cardv the sentence set is the mux's own, and it goes with the rate. Fewer
+            // sentences before a faster rate, so the line never carries all of them at 10 Hz.
+            let own = self.master.is_none();
+            if own {
+                self.write_chip(&crate::nmea::sentence(&own_sentences(hz)));
+            }
             self.write_chip(&cmd);
             if self.high {
                 // Slower first, then cardv's sentences and the constellation mode back.
-                let s = self
-                    .cardv_sentences
-                    .clone()
-                    .unwrap_or_else(|| crate::nmea::sentence(CARDV_SENTENCES));
-                self.write_chip(&s);
+                if !own {
+                    let s = self
+                        .cardv_sentences
+                        .clone()
+                        .unwrap_or_else(|| crate::nmea::sentence(CARDV_SENTENCES));
+                    self.write_chip(&s);
+                }
                 if let Some(m) = mode_command(self.mode.unwrap_or(CHIP_MODE)) {
                     self.write_chip(&m);
                 }
@@ -525,6 +538,7 @@ impl Mux {
             }
         }
         self.high = high;
+        self.untrimmed = false;
         self.rate = hz;
         self.rate_sent = Some(Instant::now());
         self.dec.set_rate(hz);
@@ -625,6 +639,9 @@ impl Mux {
             self.stats.bad_checksums += 1;
         } else {
             self.last_good = Some(Instant::now());
+        }
+        if self.master.is_none() && not_ours(nmea::kind(line)) {
+            self.untrimmed = true;
         }
         // An epoch: an RMC with a new time, or any RMC without one (no fix yet).
         let tod = nmea::time_of_day_ms(line);
@@ -904,7 +921,8 @@ impl Mux {
         }
         // Rate: the highest lease. Re-send when the chip seems to have reset or missed it
         // (measured rate far below the asked one, the default included: a command sent at the
-        // wrong line speed is lost), at most every 5 s.
+        // wrong line speed is lost; or sentences come that our own set leaves out), at most
+        // every 5 s.
         let want = self
             .clients
             .iter()
@@ -915,7 +933,8 @@ impl Mux {
         let stale = self
             .rate_sent
             .is_none_or(|t| t.elapsed().as_secs_f64() > 5.0);
-        if want != self.rate || (stale && self.measured_hz() < want as f64 * 0.7) {
+        let missed = self.untrimmed || self.measured_hz() < want as f64 * 0.7;
+        if want != self.rate || (stale && missed) {
             self.set_rate(want);
         }
         chip
@@ -1283,6 +1302,72 @@ mod tests {
         );
         assert!(a < b && b < d, "{off}");
         assert_eq!(mux.status()["profile"], "normal");
+    }
+
+    /// Without cardv the chip sends only what this software reads, in step with the rate, and
+    /// is told again when other sentences come (it missed the command, or has reset). With
+    /// cardv the sentence set stays cardv's.
+    #[test]
+    fn without_cardv_the_chip_sends_only_what_is_read() {
+        let (mut chip, uart, _p) = open_pty().unwrap();
+        let sock = std::env::temp_dir().join(format!("gps-own-{}.sock", std::process::id()));
+        let mut mux = Mux::new(uart, None, &sock).unwrap();
+        mux.step(10);
+        let two = nmea::sentence("PCAS03,1,0,2,10,1,0,0,0");
+        let got = read_some(&mut chip, 50);
+        assert!(
+            got.contains(&two) && got.contains("$PCAS02,500*1A"),
+            "{got}"
+        );
+        let mut c = UnixStream::connect(&sock).unwrap();
+        assert_eq!(ask(&mut c, &mut mux, "rate 10")["ok"], true);
+        mux.step(10);
+        let got = read_some(&mut chip, 50);
+        let (a, b) = (
+            got.find(&nmea::sentence("PCAS03,1,0,10,10,1,0,0,0"))
+                .unwrap(),
+            got.find("$PCAS02,100").unwrap(),
+        );
+        assert!(a < b, "fewer sentences before the faster rate: {got}");
+        assert_eq!(ask(&mut c, &mut mux, "rate 0")["ok"], true);
+        mux.step(10);
+        read_some(&mut chip, 50);
+        // The chip as told: its rate, and only the set's sentences. Nothing more to say.
+        let feed = |mux: &mut Mux, kinds: &[&str]| {
+            mux.epochs.clear();
+            for i in 0..4 {
+                let ago = Duration::from_millis(1500 - 500 * i);
+                mux.epochs.push_back(Instant::now() - ago);
+            }
+            for k in kinds {
+                mux.on_chip_line(nmea::sentence(k).trim());
+            }
+        };
+        mux.rate_sent = Instant::now().checked_sub(Duration::from_secs(6));
+        let set = [
+            "GNGGA,,,,,,0,00,25.5,,,,,,",
+            "GNGSA,A,1,,,,,,,,,,,,,25.5,25.5,25.5,1",
+        ];
+        feed(&mut mux, &set);
+        mux.step(10);
+        assert_eq!(read_some(&mut chip, 50), "");
+        // A sentence the set leaves out: sent again, but not more often than every 5 s.
+        feed(&mut mux, &["GNVTG,,,,,,,,,N"]);
+        mux.step(10);
+        assert!(read_some(&mut chip, 50).contains(&two));
+        feed(&mut mux, &["GNVTG,,,,,,,,,N"]);
+        mux.step(10);
+        assert_eq!(read_some(&mut chip, 50), "");
+        // The high-rate profile ends in this set, not in cardv's.
+        mux.set_baud(115200);
+        assert_eq!(ask(&mut c, &mut mux, "rate 20 gps")["ok"], true);
+        mux.step(10);
+        read_some(&mut chip, 50);
+        assert_eq!(ask(&mut c, &mut mux, "rate 0")["ok"], true);
+        mux.step(10);
+        let off = read_some(&mut chip, 50);
+        assert!(off.contains(&two), "{off}");
+        assert!(!off.contains(&nmea::sentence(CARDV_SENTENCES)), "{off}");
     }
 
     #[test]
