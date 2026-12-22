@@ -556,7 +556,7 @@ fn lab_tune_only_in_a_run_started_for_it() {
         json!({
             "ok": true,
             "values": {"ae": ae, "display_fps": fps, "display_off_fps": 30,
-                       "engine_batch_ms": 0, "mic_idle": mic},
+                       "engine_batch_ms": 0, "mic_idle": mic, "feed_batch_ms": 0},
             "counters": {"ae": {"runs": 25}},
         })
     };

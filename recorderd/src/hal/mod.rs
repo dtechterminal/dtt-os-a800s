@@ -12,6 +12,7 @@
 
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 use dtt_core::media::Camera;
 
@@ -334,6 +335,10 @@ pub trait VideoSource: Send {
     fn ring(&self) -> Option<RingStat> {
         None
     }
+    /// How long the next calls may leave access units in the ring once it has been emptied
+    /// (`feed_batch_ms`; zero: each is handed out as it comes). A source without a ring has
+    /// nothing to leave there.
+    fn batch(&mut self, _limit: Duration) {}
 }
 
 /// A source of encoded or PCM audio.

@@ -200,6 +200,10 @@ pub struct VencSource {
     map: Option<RingMap>,
     /// Where the chip's copy engine puts the access units, if it does ([`crate::stage`]).
     stage: Option<(Arc<Stage>, Fill)>,
+    /// How long access units may collect in the ring ([`VideoSource::batch`]).
+    batch: Duration,
+    /// The last [`VencSource::take`] brought one: there may be more behind it.
+    more: bool,
 }
 
 // SAFETY: the pack buffer only holds pointers between GetStream and ReleaseStream inside
@@ -304,6 +308,8 @@ impl VencSource {
             repeats: 0,
             map: None,
             stage: None,
+            batch: Duration::ZERO,
+            more: false,
         }
     }
 
@@ -389,8 +395,11 @@ impl VencSource {
             events: libc::POLLIN,
             revents: 0,
         };
+        // With a batch the ring is emptied first, without a wait; then the thread sleeps
+        // once for all that comes meanwhile, instead of once for each.
+        let drain = std::mem::take(&mut self.more) && !self.batch.is_zero();
         // SAFETY: one valid pollfd.
-        let n = unsafe { libc::poll(&mut pfd, 1, ms) };
+        let n = unsafe { libc::poll(&mut pfd, 1, if drain { 0 } else { ms }) };
         if n < 0 {
             let e = io::Error::last_os_error();
             if e.kind() == io::ErrorKind::Interrupted {
@@ -400,6 +409,9 @@ impl VencSource {
         }
         if n == 0 {
             self.empty = 0;
+            if drain {
+                std::thread::sleep(self.batch);
+            }
             return Ok(None);
         }
         let c = self.calls;
@@ -496,6 +508,7 @@ impl VencSource {
             self.lose();
         } else {
             self.lost = None;
+            self.more = true;
         }
         let r = &mut self.ring;
         // The copy's own time: the calls that drop cache lines and the comparison are
@@ -615,6 +628,10 @@ impl VideoSource for VencSource {
 
     fn ring(&self) -> Option<RingStat> {
         Some(self.ring)
+    }
+
+    fn batch(&mut self, limit: Duration) {
+        self.batch = limit;
     }
 }
 
@@ -1385,6 +1402,57 @@ mod tests {
             assert!(src.read(0).unwrap().is_none());
         }
         assert!(t.elapsed() < Duration::from_millis(20 * EMPTY_WAKE_MS));
+    }
+
+    /// With a batch the ring is emptied without a wait, then left alone for that long, and
+    /// what came meanwhile is handed out together. Without one, or once it is taken back, an
+    /// access unit is handed out as it comes.
+    #[test]
+    fn a_batched_source_empties_the_ring_and_then_leaves_it_alone() {
+        use std::io::Read as _;
+        const CHN: u32 = 978;
+        const BATCH: Duration = Duration::from_millis(200);
+        let (mut r, mut w) = readable();
+        chan(CHN, |c| {
+            c.fd = Some(r.as_raw_fd());
+            c.frames = (1..=3).map(|n| frame(n, n as u8, 8)).collect();
+        });
+        let mut src = source(CHN);
+        let next = |src: &mut VencSource| src.next_au().unwrap().expect("a frame").pts_us;
+        src.batch(BATCH);
+        let t = Instant::now();
+        assert_eq!([next(&mut src), next(&mut src), next(&mut src)], [1, 2, 3]);
+        assert!(t.elapsed() < BATCH, "{:?}", t.elapsed());
+        // The ring is empty. Two frames come 10 ms later: both are there after the batch.
+        r.read_exact(&mut [0]).unwrap();
+        let mut w2 = w.try_clone().unwrap();
+        let encoder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            chan(CHN, |c| c.frames = [frame(4, 4, 8), frame(5, 5, 8)].into());
+            w2.write_all(b"x").unwrap();
+        });
+        let t = Instant::now();
+        assert_eq!(next(&mut src), 4);
+        assert!(t.elapsed() >= BATCH, "{:?}", t.elapsed());
+        encoder.join().unwrap();
+        let t = Instant::now();
+        assert_eq!(next(&mut src), 5);
+        assert!(t.elapsed() < BATCH, "{:?}", t.elapsed());
+        // Somebody watches: the next one is not left lying.
+        src.batch(Duration::ZERO);
+        r.read_exact(&mut [0]).unwrap();
+        let late = Duration::from_millis(10);
+        let encoder = std::thread::spawn(move || {
+            std::thread::sleep(late);
+            chan(CHN, |c| c.frames = [frame(6, 6, 8)].into());
+            w.write_all(b"x").unwrap();
+            w
+        });
+        let t = Instant::now();
+        assert_eq!(next(&mut src), 6);
+        assert!(t.elapsed() < BATCH, "{:?}", t.elapsed());
+        drop(encoder.join());
+        assert_eq!(src.ring().unwrap().empty_wakes, 0);
     }
 
     /// A destroyed channel (the descriptor hangs up, or `Query` fails): the descriptor is

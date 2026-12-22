@@ -274,6 +274,7 @@ esac
 #   display_off_fps=5..30      the same under the opaque views
 #   engine_batch_ms=0..100     how long the engine lets inputs collect
 #   mic_idle=0|1               the microphone unread while sound recording is off
+#   feed_batch_ms=0..100       how long frames may wait in the encoder's ring
 # Honoured in every image: a default can be undone here. A list with anything else in it is
 # said and none of it is passed on: recorderd's own choice. The keys and values are those of
 # recorderd/src/tune.rs, whose test compares the two. A recorderd from before the option
@@ -291,6 +292,7 @@ tune_ok() {
 		display_off_fps=[5-9] | display_off_fps=[12][0-9] | display_off_fps=30) ;;
 		engine_batch_ms=[0-9] | engine_batch_ms=[1-9][0-9] | engine_batch_ms=100) ;;
 		mic_idle=[01]) ;;
+		feed_batch_ms=[0-9] | feed_batch_ms=[1-9][0-9] | feed_batch_ms=100) ;;
 		*) return 1 ;;
 		esac
 		case $seen in *,"${item%%=*}",*) return 1 ;; esac

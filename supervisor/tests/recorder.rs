@@ -1377,7 +1377,7 @@ fn recorderd_wrapper_takes_the_cpu_switches_whole_or_not_at_all() {
     let dir = std::env::temp_dir().join(format!("recorderd-tune-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let sw = dir.join("recorder");
-    let all = "ae=pace,display_fps=15,display_off_fps=10,engine_batch_ms=100,mic_idle=1";
+    let all = "ae=pace,display_fps=15,display_off_fps=10,engine_batch_ms=100,mic_idle=1,feed_batch_ms=100";
     let line = format!("recorder=recorderd\ntune={all}\nwriteback=paced\n");
     let cases = [
         // Nothing asked: nothing passed on, and nothing said.

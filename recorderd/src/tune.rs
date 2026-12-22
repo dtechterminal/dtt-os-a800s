@@ -12,6 +12,7 @@
 //! | `display_off_fps` | 5–30 | 30 | [`Tune::display_off_fps`] |
 //! | `engine_batch_ms` | 0–100 | 0 | [`Tune::engine_batch_ms`] |
 //! | `mic_idle` | 0, 1 | 0 | [`Tune::mic_idle`] |
+//! | `feed_batch_ms` | 0–100 | 0 | [`Tune::feed_batch_ms`] |
 //!
 //! For the code a switch turns on:
 //!
@@ -56,9 +57,10 @@ const DISPLAY_FPS: usize = 1;
 const DISPLAY_OFF_FPS: usize = 2;
 const ENGINE_BATCH_MS: usize = 3;
 const MIC_IDLE: usize = 4;
+const FEED_BATCH_MS: usize = 5;
 
 /// Every switch, in the order they are shown.
-pub const KEYS: [Key; 5] = [
+pub const KEYS: [Key; 6] = [
     Key {
         name: "ae",
         allowed: Allowed::Words(&["off", "count", "pace", "rest"]),
@@ -82,6 +84,11 @@ pub const KEYS: [Key; 5] = [
     Key {
         name: "mic_idle",
         allowed: Allowed::Range(0, 1),
+        default: 0,
+    },
+    Key {
+        name: "feed_batch_ms",
+        allowed: Allowed::Range(0, 100),
         default: 0,
     },
 ];
@@ -231,6 +238,12 @@ impl Tune {
         self.get(MIC_IDLE) != 0
     }
 
+    /// `feed_batch_ms`: how long a video feed leaves access units in the encoder's ring
+    /// before it takes them together (0: each as it comes).
+    pub fn feed_batch_ms(&self) -> u32 {
+        self.get(FEED_BATCH_MS)
+    }
+
     /// Sets the switches of `KEY=VALUE[,KEY=VALUE…]` and leaves the others: all of them, or,
     /// if anything in it is wrong, none. When a value changed, what [`Self::on_change`]
     /// registered runs on this thread, after all are set.
@@ -312,15 +325,17 @@ mod tests {
         assert_eq!((t.display_fps(), t.display_off_fps()), (30, 30));
         assert_eq!(t.engine_batch_ms(), 0);
         assert!(!t.mic_idle());
+        assert_eq!(t.feed_batch_ms(), 0);
         assert_eq!(
             t.text(),
-            "ae=off display_fps=30 display_off_fps=30 engine_batch_ms=0 mic_idle=0"
+            "ae=off display_fps=30 display_off_fps=30 engine_batch_ms=0 mic_idle=0 feed_batch_ms=0"
         );
         assert_eq!(
             t.status(),
             json!({
                 "values": {"ae": "off", "display_fps": 30, "display_off_fps": 30,
-                           "engine_batch_ms": 0, "mic_idle": 0},
+                           "engine_batch_ms": 0, "mic_idle": 0,
+                           "feed_batch_ms": 0},
                 "counters": {},
             })
         );
@@ -344,16 +359,21 @@ mod tests {
         assert_eq!((t.display_fps(), t.display_off_fps()), (15, 10));
         t.set("mic_idle=1").unwrap();
         assert!(t.mic_idle());
+        t.set("feed_batch_ms=90").unwrap();
+        assert_eq!((t.engine_batch_ms(), t.feed_batch_ms()), (100, 90));
         t.set("ae=pace").unwrap();
         assert_eq!(
             t.text(),
-            "ae=pace display_fps=15 display_off_fps=10 engine_batch_ms=100 mic_idle=1"
+            "ae=pace display_fps=15 display_off_fps=10 engine_batch_ms=100 mic_idle=1 feed_batch_ms=90"
         );
         assert_eq!(t.status()["values"]["ae"], "pace");
         assert_eq!(t.status()["values"]["display_off_fps"], 10);
         // Back to today's behaviour by hand, as an owner undoes a shipped default.
-        t.set("ae=off,display_fps=30,display_off_fps=30,engine_batch_ms=0,mic_idle=0")
-            .unwrap();
+        t.set(
+            "ae=off,display_fps=30,display_off_fps=30,engine_batch_ms=0,mic_idle=0,\
+             feed_batch_ms=0",
+        )
+        .unwrap();
         assert_eq!(t.text(), Tune::new().text());
     }
 
@@ -380,6 +400,7 @@ mod tests {
             "engine_batch_ms=00",
             "mic_idle=2",
             "mic_idle=on",
+            "feed_batch_ms=101",
             "rear_idle_fps=5",
             "ae=pace,",
             ",ae=pace",
@@ -474,7 +495,7 @@ mod tests {
         for l in [
             "",
             "ae",
-            "ae=pace,display_fps=15,display_off_fps=10,engine_batch_ms=100,mic_idle=1",
+            "ae=pace,display_fps=15,display_off_fps=10,engine_batch_ms=100,mic_idle=1,feed_batch_ms=100",
             "ae=pace,",
             ",ae=pace",
             "ae=pace,,mic_idle=1",

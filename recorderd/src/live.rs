@@ -382,6 +382,11 @@ impl LiveFeed {
         self.hub.cam(self.stream.camera)
     }
 
+    /// Whether somebody watches this stream: its access units are then wanted as they come.
+    pub fn watched(&self) -> bool {
+        self.cam().viewers.load(Ordering::Relaxed) > 0
+    }
+
     /// Converts one access unit of the stream and publishes it, with any that waited, in
     /// order. An access unit of another stream is ignored.
     pub fn publish(&mut self, au: &AccessUnit) {

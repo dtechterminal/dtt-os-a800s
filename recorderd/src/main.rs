@@ -1448,7 +1448,7 @@ mod tests {
     fn the_tune_option_sets_the_switches_or_says_why_not() {
         use recorderd::tune::{Ae, Tune};
         const DEFAULTS: &str =
-            "ae=off display_fps=30 display_off_fps=30 engine_batch_ms=0 mic_idle=0";
+            "ae=off display_fps=30 display_off_fps=30 engine_batch_ms=0 mic_idle=0 feed_batch_ms=0";
         let t = Tune::new();
         assert_eq!(
             args(&["run", "--sd", "/mnt/mmc"]).tune(&t),
@@ -1473,7 +1473,7 @@ mod tests {
         let line = args(&["run", "--tune", "ae=pace,display_fps=15", "--sd", "/x"]).tune(&t);
         assert_eq!(
             line,
-            "recorderd: tune: ae=pace display_fps=15 display_off_fps=30 engine_batch_ms=0 mic_idle=0"
+            "recorderd: tune: ae=pace display_fps=15 display_off_fps=30 engine_batch_ms=0 mic_idle=0 feed_batch_ms=0"
         );
         assert_eq!((t.ae(), t.display_fps()), (Ae::Pace, 15));
     }

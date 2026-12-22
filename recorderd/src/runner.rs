@@ -327,6 +327,20 @@ fn batch_ms() -> u32 {
     }
 }
 
+/// Access units a video feed takes one by one before it leaves any in the ring: some ten
+/// seconds, until the engine is open and the start is over.
+const FEED_SETTLED: u64 = 300;
+
+/// `feed_batch_ms`: how long a video feed that has taken `taken` access units since its start
+/// or its last error may leave the next in the encoder's ring. Not at all while somebody
+/// watches the stream live.
+fn feed_batch(ms: u32, taken: u64, watched: bool) -> Duration {
+    if watched || taken < FEED_SETTLED {
+        return Duration::ZERO;
+    }
+    Duration::from_millis(ms.into())
+}
+
 /// Sends an input the engine must see now and not at the end of its batch: whatever somebody
 /// waits for, and what changes whether frames are kept. False when the queue is gone. Blocks
 /// while the queue is full, as `send`. Without a queue nobody is rung for: the bell belongs to
@@ -730,9 +744,13 @@ pub fn start_media_feeds(
             probe.source(&ring);
         }
         let mut live = live.and_then(|hub| LiveFeed::for_stream(hub, &info, &streams));
+        let mut taken = 0u64;
         media_feed(feed_name(info.stream), tx.clone(), probe, move |p| {
+            let watched = live.as_ref().is_some_and(LiveFeed::watched);
+            v.batch(feed_batch(TUNE.feed_batch_ms(), taken, watched));
             match v.next_au() {
                 Ok(Some(au)) => {
+                    taken += 1;
                     // A rear camera that is not recorded shows the decoder's no-signal
                     // picture: its times are not judged for gaps.
                     let judged = !rear || REAR_RECORDED.load(Ordering::Relaxed);
@@ -747,6 +765,7 @@ pub fn start_media_feeds(
                 }
                 Ok(None) => Ok(None),
                 Err(e) => {
+                    taken = 0;
                     p.error(v.ring());
                     // No next access unit may come soon to take along what waits.
                     if let Some(l) = &mut live {
@@ -985,6 +1004,15 @@ pub fn queue() -> (SyncSender<Input>, Receiver<Input>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_feed_leaves_frames_lying_once_settled_and_while_nobody_watches() {
+        let ms = Duration::from_millis;
+        assert_eq!(feed_batch(0, FEED_SETTLED, false), Duration::ZERO);
+        assert_eq!(feed_batch(100, FEED_SETTLED - 1, false), Duration::ZERO);
+        assert_eq!(feed_batch(100, FEED_SETTLED, false), ms(100));
+        assert_eq!(feed_batch(100, FEED_SETTLED, true), Duration::ZERO);
+    }
 
     #[test]
     fn thread_names_fit_the_kernel_limit_and_differ() {

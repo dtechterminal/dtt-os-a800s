@@ -1246,16 +1246,17 @@ it works as it did before the switch existed, and any switch can be set back to 
 | `display_off_fps` | 5–30 | 30 | the same while opaque views cover it (layout `off`); a sleeping panel keeps its own 5 |
 | `engine_batch_ms` | 0–100 | 0 | how long the engine lets inputs collect before it takes them; 0: it wakes for each |
 | `mic_idle` | 0, 1 | 0 | 1: the microphone is not read while sound recording is off |
+| `feed_batch_ms` | 0–100 | 0 | how long a video feed leaves frames in the encoder's ring once it has emptied it; 0: it wakes for each |
 
 Each switch has its section below: "Exposure runs" (`ae`), "The panel's frame rate"
-(`display_fps`, `display_off_fps`), "Engine in batches" (`engine_batch_ms`) and "Microphone
-unread while sound is off" (`mic_idle`).
+(`display_fps`, `display_off_fps`), "Engine in batches" (`engine_batch_ms`; the video feeds'
+`feed_batch_ms` too) and "Microphone unread while sound is off" (`mic_idle`).
 
 - `recorderd run --tune ae=pace,display_fps=15`, or `tune=ae=pace,display_fps=15` in
   `/data/recorder`, which `dtt-recorderd` passes on, in every image. A list with an unknown key
   or a value outside the table is said in the log and none of it is set, by the launcher and by
   recorderd; recording starts all the same. recorderd logs what holds at the start:
-  `recorderd: tune: ae=pace display_fps=15 display_off_fps=30 engine_batch_ms=0 mic_idle=0`.
+  `recorderd: tune: ae=pace display_fps=15 display_off_fps=30 engine_batch_ms=0 mic_idle=0 feed_batch_ms=0`.
 - `{"op":"lab_tune","set":"ae=rest"}` on the socket (framed mode; `recorderd call`) sets
   switches while recording and leaves the others; the list is taken whole or not at all.
   Without `set` it only shows. The reply has `values`, every switch, and `counters`, what the
@@ -1412,7 +1413,16 @@ after the last look into the queue ends the poll, so no wake-up is lost (`Bell::
 argument). If there is no pipe, or it cannot be polled, the log says so once
 (`recorderd: engine_batch_ms: …; the engine wakes for each input again`) and it does.
 
-Frames of a rear without a camera on the cable stay in their feed with this switch: counted as
+`feed_batch_ms=N` does the same one step earlier: a video feed takes all the frames the encoder's
+ring holds, then sleeps N ms instead of waking for each (`venc.rs` `take`, `runner.rs`
+`feed_batch`). The ring holds several times 100 ms of the stream. Each frame is still taken by
+itself (query, get, copy, release), so what is saved is the wake-ups. A feed wakes for each frame
+for its first 300, after an error of its source, and while somebody watches its stream live; a
+viewer who comes during the sleep gets the cached GOP at once and the next frames up to N ms
+later. A frame reaches a file up to N ms later, so a power cut costs that much more; its
+presentation time is the encoder's.
+
+With `engine_batch_ms` frames of a rear without a camera on the cable stay in their feed: counted as
 fed and `kept_in_feed`, shown in live view as before, their bytes added to the picture guard's at
 the next presence read. Only while the engine has judged every read of the decoder that was sent,
 has decided that there is no camera, and the last read found none (`runner.rs` `rear_stays`). An
