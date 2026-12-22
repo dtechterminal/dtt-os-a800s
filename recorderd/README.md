@@ -788,26 +788,26 @@ the four had was not measured; each is a wait every fragment behind it shared.
   alone, listed as a protected clip set of one picture; `tests/slow_card.rs`.) A whole-camera stop writes no thumbnail, neither one still being
   encoded nor one already encoded (`thumbs.dropped` counts both); a clean stop waits up
   to 2 s for it.
-- **Requests** (`Engine::run_requests`). Not an event, a delete and a mark of an older time
-  read, move or delete files. The engine did that itself, after a barrier: on the camera Not
-  an event for about 30 clips held it up to 6.4 s, and 500 to 2,600 frames were lost in
-  every run. Now each is a list of tasks for the card writer: one that finds the clips on the
-  card, then one for each clip set, given to the writer when the one before is done, so the
-  recording's writes go between; and one request after the other. The answer goes out when
-  the last is done. The socket's thread waits 30 s for it, and camweb 35 s for Not an event
-  and delete (5 s for everything else): it used to give up after 5 s, while the clips were still being moved,
-  and the owner tapped again. For a set in memory, which may be open, the engine's names
-  change when the command comes and the task is queued at once, as for a protect: what is
-  recorded after it, a new clip set or a mark that protects the set again comes behind it in
-  the queue. The card is never searched for a set in memory that is not in `Event`: a second
-  request for it is `not_found`, also when a mark protects the set again before its turn
-  comes. A photo's JPEGs are encoded on the engine and written by the card writer. A stop
-  finishes the requests that came before it, once the clips are closed;
-  what is left at a format is answered with `sd_busy`, at a pulled card with `sd_missing`.
-  The engine still waits for the card where nothing is recorded: at a stop, a format, a card
-  put in, and at the 64 MB floor, where the loop pass decides whether a clip set may start.
-  And the photo's encode can wait up to 1.5 s for a picture. Meant to end the loss above; not
-  yet measured on the camera.
+- **Requests** (`Engine::run_requests`). Not an event, a delete and a mark of an older
+  time read, move or delete files. The engine did that itself, after a barrier: on the
+  camera Not an event for about 30 clips held it up to 6.4 s, and 500 to 2,600 frames were
+  lost in every run. Now each is a list of tasks for the card writer: one that finds the
+  clips on the card, then one for each clip set, given to the writer when the one before
+  is done, so the recording's writes go between; and one request after the other. The
+  answer goes out when the last is done. The socket's thread waits 30 s for it, and camweb
+  35 s for Not an event and delete (5 s for everything else): it used to give up after 5
+  s, while the clips were still being moved, and the owner tapped again. For a set in
+  memory, which may be open, the engine's names change when the command comes and the task
+  is queued at once, as for a protect: what is recorded after it, a new clip set or a mark
+  that protects the set again comes behind it in the queue. The card is never searched for
+  a set in memory that is not in `Event`: a second request for it is `not_found`, also
+  when a mark protects the set again before its turn comes. A photo's JPEGs are encoded on
+  the engine and written by the card writer. A stop finishes the requests that came before
+  it, once the clips are closed; what is left at a format is answered with `sd_busy`, at a
+  pulled card with `sd_missing`. The engine still waits for the card where nothing is
+  recorded: at a stop, a format, a card put in, and at the 64 MB floor, where the loop
+  pass decides whether a clip set may start. And the photo's encode can wait up to 1.5 s
+  for a picture. Meant to end the loss above; not yet measured on the camera.
 - **The loop pass.** `make_room` read the card's free space and then listed every clip set
   with its size: one `stat` per file on the card, each a linear search of its folder on
   FAT (on the order of a second cold for about 1,300 clips, by the scan's own note). It
