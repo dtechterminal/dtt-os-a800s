@@ -5,6 +5,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -38,10 +39,13 @@ import androidx.navigationevent.NavigationEventDispatcherOwner
 import androidx.navigationevent.NavigationEventHandler
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The back gesture between screens. The screen shrinks to 90 % within the finger's first 100 dp and
@@ -49,6 +53,9 @@ import kotlinx.coroutines.launch
  * what is drawn. The screen underneath lies still in its place, a little darker. Let go, the upper
  * screen slides out to the right, from whichever edge the swipe came, while the lower one gets its
  * light back; cancelled, the upper one goes back the way it came.
+ *
+ * Nothing moves before the lower screen is there ([composed]): building it can take several frames,
+ * and a flick is over sooner. The upper screen would shrink, stand still, and then leave.
  *
  * Navigation 3 can only run a finished transition back and forth: on release it plays what is left
  * of the same curve. So the gesture does not reach it ([BackRelay]): it gets one fixed position,
@@ -70,23 +77,40 @@ class BackMotion(private val scope: CoroutineScope) {
     private var gone by mutableStateOf(false)
     private var ending: Job? = null
 
+    /** 0–1: the upper screen catches up with a finger that went ahead while the lower one was built. */
+    private val catching = Animatable(1f)
+    private var beginning: Job? = null
+
+    /** The keys of the screens that are composed, and what the gesture waits for. */
+    private val present = mutableSetOf<Any>()
+    private var awaited: Pair<Any, CompletableDeferred<Unit>>? = null
+
     /** From a gesture's start until its screens rest. */
     var active = false
         private set
 
     fun start(e: NavigationEvent, upperKey: Any, lowerKey: Any) {
         ending?.cancel()
+        beginning?.cancel()
         active = true
         first = e
         last = e
         gone = false
-        scope.launch {
+        val below = CompletableDeferred<Unit>()
+        awaited = lowerKey to below
+        if (lowerKey in present) below.complete(Unit)
+        beginning = scope.launch {
+            // A gesture begun during the one before: its screens rest until this one begins.
+            upper = null
+            lower = null
+            withTimeoutOrNull(BUILD_MS) { below.await() }
             // The keys last: a screen must not be drawn with the values of the gesture before.
             leaving.snapTo(0f)
             returning.snapTo(0f)
-            if (!active) return@launch
+            catching.snapTo(0f)
             upper = upperKey
             lower = lowerKey
+            scope.launch { catching.animateTo(1f, tween(CATCH_MS, easing = LinearOutSlowInEasing)) }
         }
     }
 
@@ -96,6 +120,8 @@ class BackMotion(private val scope: CoroutineScope) {
 
     /** [left]: called when the upper screen is out of sight. */
     fun commit(left: () -> Unit) = end {
+        // A flick ends before the lower screen is built.
+        beginning?.join()
         leaving.animateTo(1f, tween(LEAVE_MS, easing = LEAVE))
         // The upper one stays away until it is [removed]: how long that takes is not ours.
         gone = true
@@ -103,17 +129,27 @@ class BackMotion(private val scope: CoroutineScope) {
     }
 
     fun cancel() = end {
+        beginning?.cancelAndJoin()
         returning.animateTo(1f, tween(RETURN_MS, easing = RETURN))
         upper = null
     }
 
+    /** The screen with [key] is composed: from the next frame on it is drawn. */
+    fun composed(key: Any) {
+        present += key
+        awaited?.takeIf { it.first == key }?.second?.complete(Unit)
+    }
+
     /** The screen with [key] is no longer composed. */
     fun removed(key: Any) {
+        present -= key
         if (key == upper) upper = null
     }
 
     /** The screen with [key] came on top; it may be the one that just left, opened again before it was [removed]. */
-    fun opened(key: Any) = removed(key)
+    fun opened(key: Any) {
+        if (key == upper) upper = null
+    }
 
     private fun end(animation: suspend CoroutineScope.() -> Unit) {
         ending?.cancel()
@@ -126,7 +162,7 @@ class BackMotion(private val scope: CoroutineScope) {
 
     /** How the screen with [key] is drawn now, or null: as it is. Read while drawing, so a frame composes nothing. */
     internal fun pose(key: Any, width: Float, density: Density): Pose? = when (key) {
-        upper -> if (gone) Pose(x = 2 * width) else upperPose(first, last, leaving.value, returning.value, width, density)
+        upper -> if (gone) Pose(x = 2 * width) else upperPose(first, last, leaving.value, 1 - catching.value * (1 - returning.value), width, density)
         lower -> Pose(dim = DIM * (1 - leaving.value))
         else -> null
     }
@@ -163,6 +199,10 @@ class BackMotion(private val scope: CoroutineScope) {
         const val DIM = 0.3f
         private val CORNER_LEAST = 4.dp
         private val CORNER_MOST = 28.dp
+
+        /** The longest wait for the lower screen, should it never say that it is there. */
+        const val BUILD_MS = 400L
+        const val CATCH_MS = 80
 
         const val LEAVE_MS = 200
         const val RETURN_MS = 310
@@ -277,7 +317,10 @@ fun <T : Any> rememberBackMotionDecorator(motion: BackMotion, outer: NavigationE
     val density = LocalDensity.current
     return remember(motion, outer, background, density) {
         NavEntryDecorator(decorate = { entry ->
-            DisposableEffect(entry.contentKey) { onDispose { motion.removed(entry.contentKey) } }
+            DisposableEffect(entry.contentKey) {
+                motion.composed(entry.contentKey)
+                onDispose { motion.removed(entry.contentKey) }
+            }
             // Nothing is drawn by it: it is how long Navigation 3 keeps the two screens.
             LocalNavAnimatedContentScope.current.transition.animateFloat(
                 transitionSpec = { if (motion.active) tween(2 * BackMotion.HOLD_MS, easing = LinearEasing) else snap() }, label = "back gesture",

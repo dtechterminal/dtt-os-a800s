@@ -30,7 +30,8 @@ class BackMotionTest {
     /** What Navigation 3 would hear. */
     private class Heard : NavigationEventHandler<NavigationEventInfo>(NavigationEventInfo.None, isBackEnabled = true, isForwardEnabled = false) {
         val events = mutableListOf<String>()
-        override fun onBackStarted(event: NavigationEvent) { events += "started ${event.progress}" }
+        var onStarted = {}
+        override fun onBackStarted(event: NavigationEvent) { events += "started ${event.progress}"; onStarted() }
         override fun onBackProgressed(event: NavigationEvent) { events += "progressed" }
         override fun onBackCompleted() { events += "completed" }
         override fun onBackCancelled() { events += "cancelled" }
@@ -53,6 +54,8 @@ class BackMotionTest {
         init {
             NavigationEventDispatcher().apply { addInput(finger); addHandler(relay) }
             relay.owner.navigationEventDispatcher.addHandler(heard)
+            motion.composed("upper")
+            heard.onStarted = { motion.composed("lower") }
         }
 
         fun pose(key: Any) = motion.pose(key, 1080f, Density(3f))
@@ -140,6 +143,54 @@ class BackMotionTest {
         assertEquals(2 * 1080f, r.pose("upper")!!.x, "however long Navigation 3 keeps it")
         r.motion.removed("upper")
         assertNull(r.pose("upper"), "opened again, it shows")
+    }
+
+    /** The owner's own swipes: the finger is up again before the lower screen is built. */
+    @Test
+    fun aFlickMovesNothingUntilTheLowerScreenIsThereAndThenTheWholeWay() = runTest {
+        val r = Rig(this)
+        r.heard.onStarted = {}
+        r.finger.backStarted(at(0f))
+        r.finger.backProgressed(at(0.3f))
+        advanceTimeBy(40)
+        r.finger.backCompleted()
+        advanceTimeBy(20)
+        assertNull(r.pose("upper"), "not shrunk and standing still")
+        r.motion.composed("lower")
+        runCurrent()
+        val start = assertNotNull(r.pose("upper"))
+        assertEquals(1f, start.scale, "from where it was")
+        assertEquals(0f, start.x)
+        val way = List(27) { advanceTimeBy(8); r.pose("upper")!!.x }
+        assertTrue(way[3] < 540f, "no part of the way is skipped: $way")
+        assertTrue(way.zipWithNext().all { (a, b) -> b >= a }, "always outwards: $way")
+        advanceTimeBy(50)
+        assertEquals("completed", r.heard.events.last())
+    }
+
+    @Test
+    fun aSwipeCancelledBeforeTheLowerScreenIsThereMovesNothing() = runTest {
+        val r = Rig(this)
+        r.heard.onStarted = {}
+        r.finger.backStarted(at(0f))
+        r.finger.backProgressed(at(0.3f))
+        advanceTimeBy(20)
+        r.finger.backCancelled()
+        advanceTimeBy(20)
+        r.motion.composed("lower")
+        repeat(60) { advanceTimeBy(8); assertNull(r.pose("upper")) }
+        assertFalse(r.motion.active)
+    }
+
+    @Test
+    fun aLowerScreenThatNeverSaysItIsThereDoesNotHoldTheGesture() = runTest {
+        val r = Rig(this)
+        r.heard.onStarted = {}
+        r.finger.backStarted(at(0f))
+        r.finger.backProgressed(at(0.3f))
+        r.finger.backCompleted()
+        advanceTimeBy(BackMotion.BUILD_MS + 300)
+        assertEquals("completed", r.heard.events.last())
     }
 
     @Test
