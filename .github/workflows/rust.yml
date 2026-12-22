@@ -4,7 +4,8 @@ name: rust
 
 on:
   push:
-    branches: [main]
+    # Work and release tags are on api-core (owner, 22 Dec 2026: all checks on every push).
+    branches: [main, api-core]
   pull_request:
   workflow_dispatch:
 
@@ -38,6 +39,9 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # recorderd as a normal image has it: the camera backend, no bench subcommands
+      # (os/build.sh without a lab directory).
+      - run: cargo clippy --locked -p recorderd --no-default-features --features sigmastar --all-targets -- -D warnings
       # The device crates again for the camera target (Linux-only code paths).
       # camweb is not listed yet: on 32-bit ARM it trips clippy::result_large_err
       # (camweb owner to fix; see the Phase 1 OS report).
@@ -50,6 +54,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The simulated cameras make their streams with it (camweb's mock, recorderd's).
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: cargo test --locked --workspace
       # The recorder simulations again with card I/O on the writer thread, as on the camera
       # (CAMERA-ISSUES R20); the run above is the deterministic in-line mode.
