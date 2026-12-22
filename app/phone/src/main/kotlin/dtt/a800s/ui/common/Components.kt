@@ -53,8 +53,15 @@ import androidx.compose.ui.unit.dp
 import dtt.a800s.ui.theme.LocalFixedColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.WeakHashMap
 
-/** Decodes JPEG bytes off the main thread; keeps showing the previous frame while the next decodes. */
+/** The pictures decoded from bytes that something still holds. Main thread only. */
+private val decodedJpegs = WeakHashMap<ByteArray, ImageBitmap>()
+
+/**
+ * Decodes JPEG bytes off the main thread; keeps showing the previous frame while the next decodes.
+ * Bytes shown before show at once: a screen the user comes back to has its picture from its first frame.
+ */
 @Composable
 fun JpegImage(
     bytes: ByteArray?,
@@ -63,12 +70,15 @@ fun JpegImage(
     contentScale: ContentScale = ContentScale.Crop,
     alignment: Alignment = Alignment.Center,
 ) {
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, bytes) {
+    val bitmap by produceState(initialValue = bytes?.let(decodedJpegs::get), bytes) {
         if (bytes != null) {
-            val decoded = withContext(Dispatchers.Default) {
+            val decoded = decodedJpegs[bytes] ?: withContext(Dispatchers.Default) {
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
             }
-            if (decoded != null) value = decoded
+            if (decoded != null) {
+                decodedJpegs[bytes] = decoded
+                value = decoded
+            }
         }
     }
     val b = bitmap
