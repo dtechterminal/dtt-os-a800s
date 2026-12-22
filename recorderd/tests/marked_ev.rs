@@ -158,3 +158,99 @@ fn not_an_event_refuses_ids_that_are_no_clips() {
     engine.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A power cut between the two steps of a move can leave one file under two names, one in
+/// `Event` and one in a loop folder. To remove either, or to move one over the other, frees
+/// the bytes of both: the clip is a protected one by either name, and Not an event leaves it.
+#[test]
+fn a_clip_with_two_names_is_a_protected_one_by_either() {
+    // A closed clip of a few seconds, as a mark of its time wants it.
+    let cal = tempdir("two-names-src");
+    let env =
+        recorderd::simulation::build(&common::spec(3), &cal.join("sd"), &cal.join("data")).unwrap();
+    let mut e = env.engine;
+    let (_tx, rx) = queue();
+    run_merged(&mut e, &env.clock, env.sources, &rx, SimOptions::default()).unwrap();
+    e.shutdown();
+    let clip = std::fs::read(cal.join("sd/Normal/Front/NO20261218-090000-000001F.mp4")).unwrap();
+
+    for code in ["EV", "MK"] {
+        let dir = tempdir("two-names");
+        let sd = dir.join("sd");
+        let event = format!("Event/Front/{code}20261217-090000-000001F.mp4");
+        let normal = "Normal/Front/NO20261217-090000-000001F.mp4".to_owned();
+        for f in [&event, &normal] {
+            std::fs::create_dir_all(sd.join(f).parent().unwrap()).unwrap();
+            std::fs::write(sd.join(f), &clip).unwrap();
+        }
+        let there = || {
+            [&event, &normal].map(|f| std::fs::read(sd.join(f)).is_ok_and(|bytes| bytes == clip))
+        };
+        let env = recorderd::simulation::build(&common::spec(1), &sd, &dir.join("data")).unwrap();
+        let mut engine = env.engine;
+        let ids = [&event, &normal].map(|f| f.replace("Front/", "").replace("F.mp4", ""));
+
+        let manifest = sd.join(format!(
+            "Event/.h_Front/{code}20261217-090000-000001F.mp4.manifest.json"
+        ));
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        std::fs::write(&manifest, "{}").unwrap();
+        let r = engine.command(Command::NotEvent {
+            ids: vec![ids[0].clone()],
+            by: None,
+        });
+        assert_eq!(r["failed"][&ids[0]]["code"], "unavailable", "{r}");
+        assert!(manifest.exists(), "it is still an Event clip");
+        assert_eq!(there(), [true, true]);
+
+        // A mark of its time: the Event clip is the marked one, and nothing is moved over it.
+        let r = engine.command(Command::Mark {
+            at: Some(1_797_584_400 - 86_400 + 1),
+            pre_s: 0,
+            post_s: 10,
+            by: None,
+        });
+        assert_eq!(r["ok"], true, "{r}");
+        engine.writer_barrier();
+        assert_eq!(there(), [true, true]);
+        let moments = engine.command(Command::Moments);
+        assert_eq!(moments["items"][0]["clip_ids"][0], ids[0], "{moments}");
+
+        let mut delete = |paths: &[&String], ids: &[&String], include_protected| {
+            let own = |v: &[&String]| v.iter().map(|s| (*s).clone()).collect();
+            engine.command(Command::Delete {
+                paths: own(paths),
+                ids: own(ids),
+                include_protected,
+                by: None,
+            })
+        };
+        for (paths, ids) in [
+            (&[&event][..], &[][..]),
+            (&[&normal], &[]),
+            (&[], &[&ids[0]]),
+            (&[], &[&ids[1]]),
+        ] {
+            let key = paths.iter().chain(ids).next().unwrap();
+            let r = delete(paths, ids, false);
+            assert_eq!(r["failed"][key]["code"], "protected", "{r}");
+            assert_eq!(there(), [true, true], "{key}");
+        }
+        for (paths, ids) in [
+            (&[&event][..], &[][..]),
+            (&[&normal], &[]),
+            (&[], &[&ids[0]]),
+            (&[], &[&ids[1]]),
+        ] {
+            let r = delete(paths, ids, true);
+            assert_eq!(r["deleted"].as_array().unwrap().len(), 1, "{r}");
+            assert!(!sd.join(&event).exists() && !sd.join(&normal).exists());
+            for f in [&event, &normal] {
+                std::fs::write(sd.join(f), &clip).unwrap();
+            }
+        }
+        engine.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    let _ = std::fs::remove_dir_all(&cal);
+}

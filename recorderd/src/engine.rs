@@ -906,8 +906,9 @@ fn lock_on_card(
     (clip_s, offset_s): (i64, i64),
     known: &HashSet<String>,
 ) -> Vec<CardSet> {
-    let sets: Vec<(i64, ClipName, crate::storage::ClipSet)> = crate::storage::scan_names(root)
-        .into_iter()
+    let all = crate::storage::scan_names(root);
+    let sets: Vec<(i64, ClipName, &crate::storage::ClipSet)> = all
+        .iter()
         .filter(|s| s.category != Category::Photo)
         .filter_map(|s| {
             let n = ClipName::parse(&format!("{}F.mp4", s.base)).ok()?;
@@ -959,8 +960,11 @@ fn lock_on_card(
                 };
                 let dir = dir.split_once('/').map_or("", |x| x.1);
                 let to = format!("Event/{dir}/EV{}", &name[2..]);
-                // A file that is there already is never replaced.
-                if root.join(&to).exists() || !crate::writer::rename_on(w, root, f, &to) {
+                // A file that is in Event already, under this name or an older code's, is
+                // never replaced: after a power cut it is this one, on the same clusters.
+                if !crate::storage::second_names(&all, std::slice::from_ref(f)).is_empty()
+                    || !crate::writer::rename_on(w, root, f, &to)
+                {
                     continue;
                 }
                 moved.push((f.clone(), to.clone()));
@@ -4746,6 +4750,12 @@ impl Engine {
                 failed.insert(id, err("not_found", "No such clip.")["error"].clone());
                 continue;
             };
+            // Moving one of two names over the other would free the clusters of both.
+            if !crate::storage::second_names(&sets, &sets[at].files).is_empty() {
+                let e = err("unavailable", "Also in Normal after a power cut.");
+                failed.insert(id, e["error"].clone());
+                continue;
+            }
             let set = sets.swap_remove(at);
             let new_base = format!("NO{}", &base[2..]);
             // Stop hashing and drop windows of a set still being written.
@@ -4899,6 +4909,10 @@ impl Engine {
                 failed.insert(key, e);
                 continue;
             }
+            // A clip with a second name in Event is the protected one, whichever of its names
+            // it was asked for by: deleting either frees the clusters of both.
+            let twins = crate::storage::second_names(&sets, &files);
+            let protected = protected || !twins.is_empty();
             if protected && !include_protected {
                 failed.insert(key, err("protected", "Protected clip.")["error"].clone());
                 continue;
@@ -4908,6 +4922,10 @@ impl Engine {
                 .filter_map(|f| std::fs::metadata(root.join(f)).ok())
                 .map(|m| m.len())
                 .sum();
+            // Both names go, the one in Event last.
+            let mut files = files;
+            files.extend(twins);
+            files.sort_by_key(|f| f.starts_with("Event/"));
             if protected {
                 // Queued hashing of these files stops first; then a manifest written just
                 // now is removed with the rest.
