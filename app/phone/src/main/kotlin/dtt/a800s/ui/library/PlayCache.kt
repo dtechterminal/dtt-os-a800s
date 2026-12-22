@@ -295,6 +295,7 @@ class PlayCache(
                 "not_found" -> "This clip is no longer on the camera"
                 ErrorCodes.PHONE_FULL -> "The phone's storage is full. Make some room, then play the clip again."
                 ErrorCodes.IO_ERROR -> "The phone can't keep a copy of the clip"
+                "not_connected" -> "The connection to the camera dropped. Try again in a moment."
                 else -> "Couldn't fetch the clip (${e.code})"
             }
             else -> "Couldn't play the clip"

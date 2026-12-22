@@ -1,5 +1,11 @@
 package dtt.a800s.ui.library
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.runtime.saveable.rememberSaveable
+import dtt.a800s.ui.common.ImmersiveWhile
+import dtt.a800s.ui.common.LandscapeWhile
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -62,6 +68,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
+import dtt.a800s.camera.FileKind
 import dtt.a800s.camera.logic.TrackGeo
 import dtt.a800s.camera.logic.Trips
 import dtt.a800s.ui.common.Badge
@@ -75,6 +82,7 @@ import dtt.a800s.ui.common.BoardText
 import dtt.a800s.transfer.Destination
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.common.OfflineCard
+import dtt.a800s.ui.common.OfflineRow
 import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.common.GroupButton
 import dtt.a800s.ui.common.JpegImage
@@ -119,9 +127,16 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
     val screen = LocalConfiguration.current
     // The whole picture at the screen's width; where that leaves too little below (landscape), lower.
     val pictureHeight = minOf(screen.screenWidthDp * 9f / 16f, screen.screenHeightDp * 0.42f).dp
+    // The player's full-screen button; Back leaves full screen first.
+    var wantsFull by rememberSaveable { mutableStateOf(false) }
+    val full = wantsFull && ui.playback?.error == null && ui.playback != null
+    LandscapeWhile(full)
+    ImmersiveWhile(full)
+    BackHandler(enabled = full) { wantsFull = false }
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            Pictures(ui, c, pictureHeight, statusTop, onBack, onPack = vm::incidentPack, onPlay = { side -> vm.play(side) }, onFullQuality = { side, ms -> vm.play(side, fullQuality = true, fromMs = ms) }, onPlayerError = { vm.stopPlayback(it) }, onPosition = { played.longValue = it }, onWaiting = vm::playerWaiting, onPlayed = vm::playerAt)
+            Pictures(ui, c, pictureHeight, statusTop, full, { wantsFull = it }, if (full) ({ wantsFull = false }) else onBack, onPack = vm::incidentPack, onPlay = { side -> vm.play(side) }, onFullQuality = { side, ms -> vm.play(side, fullQuality = true, fromMs = ms) }, onPlayerError = { vm.stopPlayback(it) }, onPosition = { played.longValue = it }, onWaiting = vm::playerWaiting, onPlayed = vm::playerAt)
+            if (full) return@Column
             // The player has its own seek bar in this place; it does not show the impact.
             if (ui.playback?.playing != true || impact != null) c?.durationS?.let { Timeline(it, impact) }
             Column(
@@ -134,7 +149,7 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
                 } else {
                     val note = ui.offline
                     if (note != null) OfflineCard(note, extra = "The clip opens once the camera is back.")
-                    else Txt(ui.message ?: "Loading the clip…", style = BoardText.body, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    else Txt(ui.message ?: if (ui.retrying) "The camera isn't answering. Trying again…" else "Loading the clip…", style = BoardText.body, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 val place = ui.place
                 if (c != null && place != null) ClipMap(c, ui, place, { played.longValue }, onTrip, Modifier.fillMaxWidth().weight(1f).heightIn(min = 120.dp))
@@ -168,7 +183,9 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
                         TextButton(onClick = vm::messageShown) { Text("OK") }
                     }
                 }
-                if (c != null) Actions(c, ui, vm)
+                // Saving, sharing and locking need the camera.
+                val offline = ui.offline
+                if (c != null && offline != null) OfflineRow(offline) else if (c != null) Actions(c, ui, vm)
             }
         }
     }
@@ -177,7 +194,8 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
 /**
  * The picture block, under the status bar: front thumbnail full width, rear inset bottom right, peak
  * g bottom left, Play in the middle; while a camera plays, its video in the same place with the
- * controls under it, and Switch camera beside More. [height]: the picture's own.
+ * controls under it, and Switch camera beside More. [height]: the picture's own; with [full] it
+ * takes the whole screen, and the buttons come and go with the player's controls.
  */
 @Composable
 private fun Pictures(
@@ -185,6 +203,8 @@ private fun Pictures(
     c: Clip?,
     height: androidx.compose.ui.unit.Dp,
     statusTop: androidx.compose.ui.unit.Dp,
+    full: Boolean,
+    onFull: (Boolean) -> Unit,
     onBack: () -> Unit,
     onPack: () -> Unit,
     onPlay: (CameraSide) -> Unit,
@@ -195,32 +215,37 @@ private fun Pictures(
     onPlayed: (Long) -> Unit,
 ) {
     val pb = ui.playback
-    Box(Modifier.fillMaxWidth()) {
+    val controls = remember { mutableStateOf(true) }
+    Box(if (full) Modifier.fillMaxSize().background(Color.Black) else Modifier.fillMaxWidth()) {
         Column {
-            Box(Modifier.fillMaxWidth().height(statusTop).background(Color.Black))
+            if (!full) Box(Modifier.fillMaxWidth().height(statusTop).background(Color.Black))
             if (pb != null && pb.playing) {
                 val which = if (pb.side == CameraSide.FRONT) "Front camera" else "Rear camera"
                 // One player for the preview and the full quality, but never for both cameras.
                 key(pb.side) {
                     ClipVideo(
-                        pb.file, pb.startMs, height, "$which video" + if (pb.lowRes) ", preview quality" else "", onPlayerError, onPosition = onPosition, onPlayed = onPlayed,
+                        pb.file, pb.startMs, height, "$which video" + if (pb.lowRes) ", preview quality" else "", onPlayerError,
+                        full = full, onFull = onFull, controls = controls, onPosition = onPosition, onPlayed = onPlayed,
                         stream = pb.stream, picture = if (pb.side == CameraSide.FRONT) ui.front else ui.rear, downloaded = pb.downloaded, onWaiting = onWaiting,
                     ) { ms ->
                         // The camera burns its stamp into the full files only; the preview copy is clean.
                         if (pb.lowRes && c != null) {
                             Stamp(c.localTime.plusNanos(ms * 1_000_000), ui.speedAt(ms), Modifier.align(Alignment.BottomStart).padding(8.dp))
-                            PreviewPill(pb, onClick = { onFullQuality(pb.side, ms) }, Modifier.align(Alignment.BottomEnd).padding(end = 8.dp))
+                            if (!full || controls.value || pb.upgrading) PreviewPill(pb, onClick = { onFullQuality(pb.side, ms) }, Modifier.align(Alignment.BottomEnd).padding(end = 8.dp))
                         }
                         if (pb.stalled) FetchingNote("Waiting for the camera…")
                     }
                 }
             } else {
-                Box(Modifier.fillMaxWidth().height(height).background(Color.Black)) { FirstFrames(ui, c, onPlay) }
+                Box((if (full) Modifier.fillMaxSize() else Modifier.fillMaxWidth().height(height)).background(Color.Black)) { FirstFrames(ui, c, onPlay) }
             }
         }
-        PictureIconButton(BoardIcons.Back, "Back to Library", onBack, Modifier.padding(start = 8.dp, top = statusTop + 6.dp))
+        if (full && pb?.playing == true && !controls.value) return@Box
+        // In full screen the bars are away, and the camera hole is at a side.
+        val edge = if (full) Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(top = 6.dp) else Modifier.padding(top = statusTop + 6.dp)
+        PictureIconButton(BoardIcons.Back, if (full) "Leave full screen" else "Back to Library", onBack, edge.padding(start = 8.dp))
         if (c != null) {
-            Row(Modifier.align(Alignment.TopEnd).padding(end = 8.dp, top = statusTop + 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.align(Alignment.TopEnd).then(edge).padding(end = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (pb != null && ui.playable.size > 1) {
                     val other = if (pb.side == CameraSide.FRONT) CameraSide.REAR else CameraSide.FRONT
                     PictureIconButton(BoardIcons.Videocam, "Switch camera: play the ${if (other == CameraSide.FRONT) "front" else "rear"}", { onPlay(other) })
@@ -452,9 +477,9 @@ private fun ClipFacts(c: Clip, noPlace: Boolean, modifier: Modifier) {
     BoardGroup(modifier.verticalScroll(rememberScrollState())) {
         files.forEachIndexed { i, f ->
             BoardRow(
-                if (f.camera == CameraSide.FRONT) "Front video" else "Rear video", groupShape(i, count),
+                (if (f.camera == CameraSide.FRONT) "Front " else "Rear ") + if (f.kind == FileKind.PHOTO) "photo" else "video", groupShape(i, count),
                 subtitle = Format.bytes(f.sizeBytes) + if (f.growing) " · still recording" else "",
-                leading = { BlobIcon(BoardIcons.Videocam, BlobShapes.Cookie, BlobTone.Primary) },
+                leading = { BlobIcon(if (f.kind == FileKind.PHOTO) BoardIcons.Photo else BoardIcons.Videocam, BlobShapes.Cookie, BlobTone.Primary) },
             )
         }
         if (noPlace) BoardRow(
@@ -471,7 +496,7 @@ private fun ClipFacts(c: Clip, noPlace: Boolean, modifier: Modifier) {
  */
 @Composable
 private fun ClipMap(c: Clip, ui: ViewerUi, p: TrackGeo.ClipPlace, playedMs: () -> Long, onTrip: (Long) -> Unit, modifier: Modifier) {
-    val moves = ui.playback?.file != null && ui.placeAt(0) != null
+    val moves = ui.playback?.playing == true && ui.placeAt(0) != null
     val impact = p.trip?.brakePoints?.any { it.t == p.point.t } == true
     val content = remember(p, moves) {
         MapContent(

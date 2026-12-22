@@ -3,11 +3,31 @@ package dtt.a800s.ui.library
 import android.net.Uri
 import android.view.SurfaceView
 import androidx.annotation.OptIn
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.unit.toSize
+import dtt.a800s.ui.common.PicturePill
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.MutableState
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalAccessibilityManager
+import dtt.a800s.ui.common.DttIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -67,7 +87,9 @@ import java.util.Locale
  * Plays a clip from the phone (the Viewer's copy, [PlayCache]: [file], or [stream] while it still
  * downloads) with Media3's ExoPlayer on a
  * SurfaceView of [height], and under it, so that nothing covers what the camera burned into the
- * picture: play/pause, a seek bar and the time. Starts at [startMs] (a Performance result's
+ * picture: play/pause, a seek bar, the time and the full-screen button. With [full] it fills the
+ * screen: the controls lie on the picture then and go after a few seconds; a tap brings them back
+ * or sends them away ([controls]). Two fingers or a double tap zoom into the picture ([VideoZoom]). Starts at [startMs] (a Performance result's
  * run). Pauses when the screen goes to the background and releases the player when it leaves.
  * [over] is drawn on the video, with the position played, ms into the clip.
  * [onPosition] hears that position too (the place under the finger on the seek bar), and [onPlayed]
@@ -80,7 +102,8 @@ import java.util.Locale
 @OptIn(UnstableApi::class)
 @Composable
 fun ClipVideo(
-    file: File?, startMs: Long, height: Dp, label: String, onError: (String) -> Unit, modifier: Modifier = Modifier, onPosition: (Long) -> Unit = {}, onPlayed: (Long) -> Unit = {},
+    file: File?, startMs: Long, height: Dp, label: String, onError: (String) -> Unit, modifier: Modifier = Modifier, full: Boolean = false, onFull: (Boolean) -> Unit = {}, controls: MutableState<Boolean> = remember { mutableStateOf(true) },
+    onPosition: (Long) -> Unit = {}, onPlayed: (Long) -> Unit = {},
     stream: ClipStream? = null, picture: ByteArray? = null, downloaded: List<ClosedFloatingPointRange<Float>> = emptyList(), onWaiting: (Boolean) -> Unit = {},
     over: @Composable BoxScope.(positionMs: Long) -> Unit = {},
 ) {
@@ -107,6 +130,8 @@ fun ClipVideo(
     var dragging by remember { mutableStateOf<Float?>(null) }
     var pictured by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(false) }
+    // Kept from the preview to full quality: that is when one looks closer.
+    val zoom = remember { VideoZoom() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(player, lifecycle) {
         val listener = object : Player.Listener {
@@ -150,50 +175,91 @@ fun ClipVideo(
     val shown = dragging?.let { (it * duration).toLong() } ?: position
     LaunchedEffect(shown) { onPosition(shown) }
     LaunchedEffect(position) { onPlayed(position) }
-    Column(modifier.fillMaxWidth()) {
-        Box(Modifier.fillMaxWidth().height(height).background(Color.Black)) {
+    // Nothing hides while the clip is paused or a finger is on the seek bar.
+    val patience = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(CONTROLS_MS, containsControls = true) ?: CONTROLS_MS
+    LaunchedEffect(full, controls.value, playing, dragging == null) {
+        if (!full) controls.value = true
+        else if (controls.value && playing && dragging == null) {
+            delay(patience)
+            controls.value = false
+        }
+    }
+    // One place for the video in and out of full screen, so its surface and decoder stay.
+    Box(modifier.then(if (full) Modifier.fillMaxSize().background(Color.Black) else Modifier.fillMaxWidth())) {
+        Box(
+            (if (full) Modifier.fillMaxSize() else Modifier.fillMaxWidth().height(height).background(Color.Black))
+                .clipToBounds()
+                .onSizeChanged { zoom.resize(it.toSize(), aspect) }
+                .pointerInput(zoom) { zoomGestures(zoom) }
+                .pointerInput(full) { detectTapGestures(onDoubleTap = zoom::toggle, onTap = { if (full) controls.value = !controls.value }) }
+                .semantics { if (full) onClick(if (controls.value) "Hide the controls" else "Show the controls") { controls.value = !controls.value; true } },
+        ) {
             AndroidView(
                 factory = { SurfaceView(it).also { v -> player.setVideoSurfaceView(v) } },
                 modifier = Modifier.align(Alignment.Center).aspectRatio(aspect).semantics { contentDescription = label },
+                // The view's own scale and place: the system moves a SurfaceView's picture with them.
+                update = { v -> v.scaleX = zoom.scale; v.scaleY = zoom.scale; v.translationX = zoom.offset.x; v.translationY = zoom.offset.y },
                 onRelease = { v -> player.clearVideoSurfaceView(v) },
             )
             if (!pictured && picture != null) JpegImage(picture, contentDescription = null, modifier = Modifier.fillMaxSize())
-            over(shown)
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            IconButton(
-                onClick = { Util.handlePlayPauseButtonAction(player) },
-                modifier = Modifier.size(48.dp),
-            ) { Icon(if (playing) BoardIcons.Pause else BoardIcons.Play, if (playing) "Pause" else "Play", Modifier.size(24.dp)) }
-            val total = duration.coerceAtLeast(1)
-            val here = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-            Slider(
-                value = dragging ?: (position.toFloat() / total).coerceIn(0f, 1f),
-                onValueChange = { dragging = it },
-                onValueChangeFinished = {
-                    dragging?.let { player.seekTo((it * total).toLong()) ; position = (it * total).toLong() }
-                    dragging = null
-                },
-                enabled = duration > 0,
-                modifier = Modifier.weight(1f).drawBehind {
-                    // What is on the phone, while the rest still downloads.
-                    val y = size.height - 4.dp.toPx()
-                    if (downloaded != WHOLE) for (part in downloaded) {
-                        drawLine(here, Offset(part.start * size.width, y), Offset(part.endInclusive * size.width, y), 3.dp.toPx(), StrokeCap.Round)
-                    }
-                }.semantics { stateDescription = "${clock(position)} of ${clock(duration)}" },
+            // Above the controls while they lie on the picture.
+            Box(Modifier.fillMaxSize().then(if (full) Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = if (controls.value) CONTROLS_HEIGHT else 0.dp) else Modifier)) { over(shown) }
+            if (zoom.zoomed) PicturePill(
+                String.format(LocalConfiguration.current.locales[0], "%.1f×", zoom.scale),
+                Modifier.align(Alignment.TopCenter).padding(top = 12.dp).clickable(role = Role.Button, onClickLabel = "Show the whole picture") { zoom.reset() },
             )
-            Txt("${clock(position)} / ${clock(duration)}", style = Dt.style(12f, 600, tabular = true), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (!full || controls.value) {
+            val fixed = LocalFixedColors.current
+            val ink = if (full) fixed.onScrim else MaterialTheme.colorScheme.onSurfaceVariant
+            Row(
+                (
+                    if (full) Modifier.align(Alignment.BottomCenter).background(Brush.verticalGradient(listOf(Color.Transparent, fixed.pictureShade)))
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)).heightIn(min = CONTROLS_HEIGHT)
+                    else Modifier.padding(top = height + 4.dp)
+                    ).fillMaxWidth().padding(start = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                IconButton(
+                    onClick = { Util.handlePlayPauseButtonAction(player) },
+                    modifier = Modifier.size(48.dp),
+                ) { Icon(if (playing) BoardIcons.Pause else BoardIcons.Play, if (playing) "Pause" else "Play", Modifier.size(24.dp), tint = if (full) ink else LocalContentColor.current) }
+                val total = duration.coerceAtLeast(1)
+                val here = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                Slider(
+                    value = dragging ?: (position.toFloat() / total).coerceIn(0f, 1f),
+                    onValueChange = { dragging = it },
+                    onValueChangeFinished = {
+                        dragging?.let { player.seekTo((it * total).toLong()) ; position = (it * total).toLong() }
+                        dragging = null
+                    },
+                    enabled = duration > 0,
+                    modifier = Modifier.weight(1f).drawBehind {
+                        // What is on the phone, while the rest still downloads.
+                        val y = size.height - 4.dp.toPx()
+                        if (downloaded != WHOLE) for (part in downloaded) {
+                            drawLine(here, Offset(part.start * size.width, y), Offset(part.endInclusive * size.width, y), 3.dp.toPx(), StrokeCap.Round)
+                        }
+                    }.semantics { stateDescription = "${clock(position)} of ${clock(duration)}" },
+                )
+                Txt("${clock(position)} / ${clock(duration)}", style = Dt.style(12f, 600, tabular = true), color = ink)
+                IconButton(onClick = { onFull(!full) }, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        if (full) DttIcons.ExitFullScreen else DttIcons.FullScreen, if (full) "Leave full screen" else "Full screen",
+                        Modifier.size(20.dp), tint = if (full) ink else LocalContentColor.current,
+                    )
+                }
+            }
         }
     }
 }
 
 /** All of the clip is on the phone. */
 private val WHOLE = listOf(0f..1f)
+/** How long the controls stay on a full-screen video. */
+private const val CONTROLS_MS = 3000L
+private val CONTROLS_HEIGHT = 56.dp
 
 private fun clock(ms: Long): String {
     val s = (ms.coerceAtLeast(0) / 1000)

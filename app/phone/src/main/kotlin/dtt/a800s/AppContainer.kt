@@ -115,6 +115,9 @@ class AppContainer(context: Context) {
 
     val trips = TripsRepository(repository, connection, scope, fakeCamera?.data?.places ?: emptyList())
 
+    /** The place Library shows clips near to; in memory only, never kept. */
+    val pickedPlace = MutableStateFlow<dtt.a800s.ui.library.PickedPlace?>(null)
+
     val files = DeviceFiles(app)
     /** The Viewer's clip copies to play. */
     val playCache = dtt.a800s.ui.library.PlayCache(repository, { files.playback })

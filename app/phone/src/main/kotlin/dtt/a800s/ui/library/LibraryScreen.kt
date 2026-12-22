@@ -1,6 +1,10 @@
 package dtt.a800s.ui.library
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.LocalContentColor
+import dtt.a800s.ui.common.DttIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -77,10 +81,11 @@ import java.time.ZoneId
  * Library board: filter chips, clips grouped by drive in a three-column grid of thumbnails, Select /
  * Done, and the floating selection bar (save, save to gallery, share, delete behind the S9 check, clear). The board's
  * search button is left out: the app has no clip search. The button beside Select shows the same
- * clips on a time axis instead ([TimelineView]).
+ * clips on a time axis instead ([TimelineView]); the pin picks a place on the map and leaves the clips
+ * recorded near it ([PlacePickScreen]).
  */
 @Composable
-fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, onOpen: (id: String, atS: Double?) -> Unit) {
+fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, onPlace: () -> Unit = {}, onOpen: (id: String, atS: Double?) -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
     // S9: deleting from the camera needs the phone's biometric or screen lock.
@@ -110,6 +115,12 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
         onBack = if (ui.selecting) vm::clearSelection else onBack,
         scroll = false,
         actions = {
+            if (!ui.selecting) IconButton(onClick = { haptics.perform(HapticEvent.Tick); onPlace() }, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    DttIcons.Gps, contentDescription = "Find clips near a place", modifier = Modifier.size(22.dp),
+                    tint = if (ui.near != null) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                )
+            }
             if (!ui.selecting) IconButton(onClick = { haptics.perform(HapticEvent.Tick); vm.setTimeline(!ui.asTimeline) }, modifier = Modifier.size(48.dp)) {
                 Icon(
                     if (ui.asTimeline) BoardIcons.Tiles else BoardIcons.Timeline,
@@ -126,6 +137,7 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
         },
     ) {
         LazyRow(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ui.near?.let { n -> item(key = "near") { PlacePill(n, onPlace) { haptics.perform(HapticEvent.Tick); vm.clearPlace() } } }
             items(LibraryFilter.entries) { f -> FilterPill(f.label, ui.filter == f) { haptics.perform(HapticEvent.Tick); vm.setFilter(f) } }
         }
         ui.busy?.let { b ->
@@ -143,16 +155,16 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
                 ConnectingNote()
             } else if (ui.loading && ui.groups.isEmpty()) {
                 Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { CircularWavyProgressIndicator() }
-            } else if (ui.groups.isEmpty() && offline == null) {
+            } else if (ui.groups.isEmpty() && (offline == null || ui.near != null)) {
                 Txt(
-                    "Nothing in this filter yet.", style = BoardText.body, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
+                    emptyText(ui), style = BoardText.body, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 48.dp),
                 )
             }
             if (ui.asTimeline) {
                 Column {
                     if (offline != null) OfflineRow(offline, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
-                    if (ui.timeline.isNotEmpty()) TimelineView(ui.timeline, ui.filter, vm.thumbs, onOpen)
+                    if (ui.timeline.isNotEmpty()) TimelineView(ui.timeline, ui.filter, ui.near, vm.thumbs, onOpen)
                 }
             } else LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp)) {
                 if (offline != null) {
@@ -205,6 +217,11 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
     }
 }
 
+private fun emptyText(ui: LibraryUi): String = when {
+    ui.near == null -> "Nothing in this filter yet."
+    else -> "No clips here within ${Format.radius(ui.near.radiusM)} of the place you picked. Clips without a GPS position are left out."
+}
+
 private fun offlineExtra(ui: LibraryUi): String? = when {
     ui.listedAt != null -> "Clips below are the list from ${listTime(ui.listedAt)}. They open once the camera is back."
     ui.saved.isEmpty() -> "No clips are saved on this phone yet."
@@ -237,7 +254,7 @@ private fun SavedRow(f: SavedFiles.Saved, onOpen: () -> Unit) {
 
 /** Board filter chip: 36 dp, radius 10; selected is secondaryContainer with a check. */
 @Composable
-private fun FilterPill(label: String, on: Boolean, onClick: () -> Unit) {
+internal fun FilterPill(label: String, on: Boolean, onClick: () -> Unit) {
     val s = MaterialTheme.colorScheme
     Box(Modifier.padding(vertical = 4.dp).clickable(role = Role.Tab, onClick = onClick).semantics { selected = on }) {
         Row(
@@ -249,6 +266,27 @@ private fun FilterPill(label: String, on: Boolean, onClick: () -> Unit) {
         ) {
             if (on) Icon(BoardIcons.Check, contentDescription = null, tint = s.onSecondaryContainer, modifier = Modifier.size(16.dp))
             Txt(label, style = Dt.style(13.5f, if (on) 600 else 500), color = if (on) s.onSecondaryContainer else s.onSurfaceVariant, maxLines = 1)
+        }
+    }
+}
+
+/** The place the clips are near to: a tap opens the map again, the cross shows all clips. */
+@Composable
+private fun PlacePill(p: PickedPlace, onOpen: () -> Unit, onClear: () -> Unit) {
+    val s = MaterialTheme.colorScheme
+    Row(
+        Modifier.padding(vertical = 4.dp).height(36.dp).clip(RoundedCornerShape(10.dp)).background(s.primary),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier.fillMaxHeight().clickable(role = Role.Button, onClickLabel = "Change the place", onClick = onOpen).padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(DttIcons.Gps, contentDescription = null, tint = s.onPrimary, modifier = Modifier.size(16.dp))
+            Txt("Within ${Format.radius(p.radiusM)}", style = Dt.style(13.5f, 600), color = s.onPrimary, maxLines = 1)
+        }
+        Box(Modifier.fillMaxHeight().width(36.dp).clickable(role = Role.Button, onClick = onClear), contentAlignment = Alignment.Center) {
+            Icon(BoardIcons.Close, contentDescription = "Show clips from everywhere", tint = s.onPrimary, modifier = Modifier.size(16.dp))
         }
     }
 }

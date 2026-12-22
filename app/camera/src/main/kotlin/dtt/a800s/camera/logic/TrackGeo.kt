@@ -3,6 +3,7 @@ package dtt.a800s.camera.logic
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.sin
 
 /**
  * Track geometry for the maps (PLAN §7: computed on the phone from the raw GPS logs): the box a
@@ -73,6 +74,16 @@ object TrackGeo {
         return a.lat + (b.lat - a.lat) * f to a.lon + (b.lon - a.lon) * f
     }
 
+    /** A closed ring of points [radiusM] metres around a point, as latitude and longitude. */
+    fun ring(lat: Double, lon: Double, radiusM: Double, corners: Int = 72): List<Pair<Double, Double>> {
+        val dLat = radiusM / M_PER_DEG
+        val dLon = dLat / max(cos(Math.toRadians(lat)), 0.01)
+        return List(corners) { i ->
+            val a = 2 * Math.PI * i / corners
+            lat + dLat * sin(a) to lon + dLon * cos(a)
+        }.let { it + it.first() }
+    }
+
     /** Where a clip was recorded: its part of a trip, or where the car was parked. */
     data class ClipPlace(
         val trip: Trips.Trip?,
@@ -88,9 +99,10 @@ object TrackGeo {
 
     /**
      * Places a clip recorded from [fromS] to [toS] (Unix seconds) on the trips: the trip that spans
-     * it, else the end of the latest trip that ended before it (the car parked there), else null.
+     * it, else where the fixes of its time are when the car stood still ([runs], [Trips.runs]), else
+     * the end of the latest trip that ended before it (the car parked there), else null.
      */
-    fun clipPlace(trips: List<Trips.Trip>, fromS: Long, toS: Long): ClipPlace? {
+    fun clipPlace(trips: List<Trips.Trip>, fromS: Long, toS: Long, runs: List<List<GpsLines.Line.Point>> = emptyList()): ClipPlace? {
         val trip = trips.firstOrNull { fromS <= it.end.epochSecond && toS >= it.start.epochSecond }
         if (trip != null) {
             val seg = segment(trip.points, fromS, toS)
@@ -99,6 +111,8 @@ object TrackGeo {
             val point = brake ?: at(seg.ifEmpty { trip.points }, (fromS + toS) / 2) ?: return null
             return ClipPlace(trip, seg, point, parked = false)
         }
+        val stood = runs.filter { it.first().t <= toS && it.last().t >= fromS }.flatMap { segment(it, fromS, toS) }
+        if (stood.isNotEmpty()) return ClipPlace(null, emptyList(), stood[stood.size / 2], parked = true)
         val before = trips.filter { it.end.epochSecond <= fromS && fromS - it.end.epochSecond <= PARKED_MAX_S }.maxByOrNull { it.end }
         val spot = before?.points?.lastOrNull() ?: return null
         return ClipPlace(before, emptyList(), spot, parked = true)

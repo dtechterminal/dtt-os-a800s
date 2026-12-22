@@ -39,6 +39,8 @@ import dtt.a800s.ui.home.HomeScreen
 import dtt.a800s.ui.home.HomeViewModel
 import dtt.a800s.ui.library.LibraryScreen
 import dtt.a800s.ui.library.LibraryViewModel
+import dtt.a800s.ui.library.PlacePickScreen
+import dtt.a800s.ui.library.PlacePickViewModel
 import dtt.a800s.ui.library.ViewerScreen
 import dtt.a800s.ui.library.ViewerViewModel
 import dtt.a800s.ui.live.LiveScreen
@@ -86,6 +88,8 @@ object Routes {
     @Serializable data object Home : NavKey
     @Serializable data object Live : NavKey
     @Serializable data class Library(val category: String? = null) : NavKey
+    /** Picks a place on the map; Library then shows the clips recorded near it. */
+    @Serializable data object PlacePick : NavKey
     /** One clip; [atS]: open it playing from this point (a Performance result's run, the Library timeline's line; seconds into the clip). */
     @Serializable data class Viewer(val clipId: String, val atS: Double? = null) : NavKey
     @Serializable data object Trips : NavKey
@@ -196,8 +200,11 @@ fun AppNav(
             LiveScreen(viewModel { LiveViewModel(session, c.repository.holdingWifiForLive(c.liveWifi, "phone live"), c.phoneHeat.readings(), c.library.thumbs::trimMemory) }, ::back)
         }
         entry<Routes.Library> { k ->
-            val vm = viewModel { LibraryViewModel(k.category?.let(ClipCategory::fromWire), c.repository, session, c.trips, c.files, c.library.clips, transfers = c.transfers, thumbs = c.library.thumbs, prefs = c.prefs) }
-            LibraryScreen(vm, c.files, ::back) { id, atS -> go(Routes.Viewer(id, atS)) }
+            val vm = viewModel { LibraryViewModel(k.category?.let(ClipCategory::fromWire), c.repository, session, c.trips, c.files, c.library.clips, transfers = c.transfers, thumbs = c.library.thumbs, prefs = c.prefs, picked = c.pickedPlace) }
+            LibraryScreen(vm, c.files, ::back, onPlace = { go(Routes.PlacePick) }) { id, atS -> go(Routes.Viewer(id, atS)) }
+        }
+        entry<Routes.PlacePick> {
+            PlacePickScreen(viewModel { PlacePickViewModel(c.trips, session, c.library.clips, c.pickedPlace) }, ::back)
         }
         entry<Routes.Viewer> { k ->
             val vm = viewModel {

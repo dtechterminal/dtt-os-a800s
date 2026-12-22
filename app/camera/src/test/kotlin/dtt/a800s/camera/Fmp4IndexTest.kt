@@ -274,6 +274,7 @@ class Fmp4IndexTest {
         assertEquals(31.5, ClipPlayback.startS(31.5, 60.0))
         assertEquals(31.5, ClipPlayback.startS(31.5, null))
         assertEquals(0.0, ClipPlayback.startS(75.0, 60.0))
+        assertEquals(0.0, ClipPlayback.startS(59.6, 60.0), "in the last second there is nothing left to see")
         assertEquals(0.0, ClipPlayback.startS(-1.0, 60.0))
         assertEquals(0.0, ClipPlayback.startS(Double.NaN, 60.0))
     }
