@@ -279,6 +279,7 @@ From `os/out/legal-manifest.csv` (Buildroot `legal-info`, target packages):
 | linux-headers | 4.9.337 | GPL-2.0 (with syscall note) | headers only, nothing linked |
 | gcc runtime (`libgcc_s`, `libatomic`) | 15.3.0 | GPL-3.0 with GCC Runtime Library Exception | |
 | libnl | 3.12.0 | LGPL-2.1+ | dynamically linked by hostapd, wpa_supplicant, iw |
+| `dtt_flash_cpu.ko`, our kernel module | with the image | GPL-2.0 | "Our kernel modules" below |
 | skeleton-init-common, skeleton-init-sysv | Buildroot 2026.11 | GPL-2.0-or-later | Buildroot's base rootfs files and init scripts (Buildroot itself is GPL-2.0) |
 
 Non-copyleft:
@@ -302,6 +303,13 @@ Every release carries the corresponding source as `dtt-os-X.Y.Z-sources.tar` (ab
 | `buildroot/buildroot-2026.11.tar.xz` | Buildroot itself (GPL-2.0): the skeleton and init scripts in the image come from it |
 | `dtt-os/` | this directory (the BR2_EXTERNAL tree) without `out/` |
 | `configs/busybox.config` | the busybox configuration the image was built with |
+
+### Our kernel modules
+
+`board/a800s/modules/` has kernel modules of our own, GPL-2.0 unlike the rest of the repository: they use kernel functions that only GPL modules may. `dtt_flash_cpu` is in every image (`rcS` loads it: [board/a800s/modules/dtt_flash_cpu/README.md](board/a800s/modules/dtt_flash_cpu/README.md)). The duties that come with giving someone the `.ko`:
+
+- **Source, build files and licence text with it.** They are in the module's directory (its `.c`, `Kbuild`, `kernel.config`, `build.sh`, `Dockerfile`, `COPYING`), next to the prebuilt `.ko` in the repository, and `legal-sources.py` packs the whole of `os/` into `sources.tar` as `dtt-os/`. `SOURCES.md` names the directory. A release image carries `dtt_flash_cpu.ko`: `tools/release/check-sources.py` refuses a release whose `sources.tar` lacks its source.
+- Buildroot's `legal-manifest.csv` does not know our modules (they are not Buildroot packages). The kernel headers they are compiled with are named by address and SHA-256 in each module's `inside.sh`; to have everything in one place, add `linux-4.9.84.tar.xz` (about 90 MB) with `legal-sources.py --extra`. The stock kernel itself stays on the owner's camera and is not ours to give.
 
 The script fails if a GPL/LGPL package has no source or the tar is over GitHub's 2 GiB asset limit; the release workflow then checks the tar again with `tools/release/check-sources.py` against the released `legal-manifest.csv` and does not publish without it. Local builds make it with `DTT_LEGAL_SOURCES=1 os/build.sh`. The vendor files (stock kernel, glibc, vendor libraries) are not in our image; they stay on the owner's camera.
 

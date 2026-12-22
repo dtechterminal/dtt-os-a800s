@@ -223,6 +223,13 @@ fn the_system_clock_is_utc() {
     assert!(!clock.set_utc_us(clock.mono_us(), sys()));
 }
 
+/// A clean stop saves the time in the RTC, and says so when it cannot (a missing RTC here).
+#[test]
+fn a_clean_stop_saves_the_clock_in_the_rtc() {
+    let none = tempdir("clock-rtc").join("rtc0");
+    assert!(recorderd::sys::save_clock(&none).is_err());
+}
+
 #[test]
 fn rtc_fields_are_struct_rtc_time() {
     use recorderd::sys::rtc_fields;

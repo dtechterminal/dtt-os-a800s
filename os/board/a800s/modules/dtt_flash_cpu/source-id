@@ -1,0 +1,7 @@
+#!/bin/sh
+# The id of everything the .ko is made from. build.sh puts it into the module (modinfo field
+# dtt_src); post-build.sh and check.py compare, so a .ko older than its source is not used.
+set -eu
+cd "$(dirname "$0")"
+sum() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; }
+cat dtt_flash_cpu.c Kbuild kernel.config stock.symvers Dockerfile inside.sh | sum | cut -c1-16

@@ -68,6 +68,11 @@ if [ -n "$DBG" ]; then
 	say "dtt-sdlog daemon started (pid $!)"
 fi
 
+# Writes and erases of the internal flash on CPU 1, away from the interrupts of the picture path:
+# on CPU 0 they cost recorded frames (docs/CAMERA-ISSUES.md R21, modules/dtt_flash_cpu/README.md).
+# Before anything writes. It refuses a kernel it does not know, and nothing here needs it.
+step insmod /usr/lib/dtt_flash_cpu.ko || say "dtt_flash_cpu not loaded: writes to flash can cost frames"
+
 # UBI: the stock kernel command line already attaches it (`ubi.mtd=UBI,2048`,
 # PHASE0.md step 3). Create our volumes on first boot, then mount them.
 # Free space on the owner's camera: 81 LEBs of 124 KiB (9.8 MiB) next to the
@@ -98,6 +103,13 @@ if step mount -t ubifs -o nosuid,nodev,noexec ubi0:dtt /run/dtt-vol; then
 else
 	say "UBI volume dtt not mounted"
 fi
+# Random numbers of the last boot: the kernel has none of its own for the first minute or so, and
+# until then hostapd refuses every phone, which reads that as a wrong password (docs/
+# CAMERA-ISSUES.md A60). Takes the saved seed and saves the next; a boot without one saves its
+# own when it can (service `random-seed`).
+step mkdir -p /data/random-seed && step chmod 0700 /data/random-seed && step seedrng -d /data/random-seed >/dev/null \
+	|| say "no random seed"
+
 # Stock settings for the stock recorder (Phase 1 only, CONTRACTS "nvconf").
 step mount -t ubifs -o nosuid,nodev ubi0:miservice /config || true
 

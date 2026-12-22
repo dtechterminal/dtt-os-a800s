@@ -731,6 +731,6 @@ pub trait Clock: Send + Sync {
     /// Whether the wall clock has been set (phone, GPS or NTP).
     fn valid(&self) -> bool;
     /// Steps the wall clock so that monotonic `mono_us` is `utc_us` (GPS discipline), and the
-    /// RTC with it. Returns false if not permitted.
+    /// RTC with it if the clock was far off. Returns false if not permitted.
     fn set_utc_us(&self, mono_us: u64, utc_us: i64) -> bool;
 }

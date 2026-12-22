@@ -204,6 +204,18 @@ pkg_override = true
 # and would start a second set on the same interface.
 kill_group_on_exit = true
 
+# The random numbers for the next boot (rcS, /data/random-seed). rcS saves them right after it has
+# loaded the last ones; with none to load (first boot, or after a factory reset) the kernel has
+# too few then, and what it saves does not count. So once more here, when it has enough.
+[[service]]
+name = "random-seed"
+exec = ["/bin/sh", "-c", "[ -e /data/random-seed/seed.credit ] || exec /usr/sbin/seedrng -d /data/random-seed"]
+oneshot = true
+restart = "never"
+after = ["netd"]
+start_delay_s = 180
+nice = 19
+
 # camweb: the only network surface (API port 8080, no capability needed for it).
 # CAP_SYS_TIME for PUT /api/v1/time (the clock holds UTC; camweb also writes /dev/rtc0, group
 # camweb in mdev.conf, and the zone file /data/camweb/utc_offset_s: CONTRACTS "Camera clock";
