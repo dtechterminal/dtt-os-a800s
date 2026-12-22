@@ -576,7 +576,8 @@ fn record(
                     cw.protected = true;
                     cw.start_hash(h);
                 }
-                cw.push_video(*pts_us, *key, annexb, "t").unwrap();
+                cw.push_video(*pts_us, *key, &annexb.to_vec().into(), "t")
+                    .unwrap();
                 frames += 1;
             }
             Input::Audio(f) => {
@@ -652,7 +653,7 @@ fn head_and_buffers_are_the_old_fragment_byte_for_byte() {
                 track_id,
                 base_decode_time,
                 run,
-                data,
+                data: data.into_iter().map(Into::into).collect(),
             });
         }
         let seq = r.next() as u32;
@@ -1026,6 +1027,8 @@ fn what_the_fragment_cut_costs_on_this_host() {
     let mut head = 0;
     for seq in 0..ROUNDS as u32 {
         let (samples, video, audio) = make(&mut r);
+        let video = video.into_iter().map(Into::into).collect();
+        let audio = audio.into_iter().map(Into::into).collect();
         let t = Instant::now();
         let parts = fragment_parts(
             seq,

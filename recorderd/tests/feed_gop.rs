@@ -43,12 +43,13 @@ impl VideoSource for Synthetic {
             std::thread::sleep(w);
         }
         let mut data = vec![0u8; self.size];
-        data[..8].copy_from_slice(&self.n.to_be_bytes());
+        // Inverted: the number's own zeros would make a start code.
+        data[..8].copy_from_slice(&(!self.n).to_be_bytes());
         let au = AccessUnit {
             stream: self.stream,
             pts_us: self.n * 33_333,
             key: self.n.is_multiple_of(GOP),
-            data,
+            data: data.into(),
         };
         self.n += 1;
         Ok(Some(au))
@@ -89,7 +90,7 @@ fn a_stalled_engine_makes_the_feeds_drop_whole_gops_low_resolution_first() {
             Ok(input) => {
                 dequeued(&input);
                 if let Input::Video(a) = input {
-                    let n = u64::from_be_bytes(a.data[..8].try_into().unwrap());
+                    let n = !u64::from_be_bytes(a.data.bytes()[..8].try_into().unwrap());
                     let i = usize::from(a.stream == StreamId::FRONT_LOW);
                     got[i].push((n, a.key));
                 }

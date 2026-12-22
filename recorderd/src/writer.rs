@@ -484,7 +484,7 @@ impl Op {
     fn bytes(&self) -> u64 {
         match self {
             Op::Create { init, .. } => init.len() as u64,
-            Op::Write { bytes, .. } => bytes.len() as u64,
+            Op::Write { bytes, .. } => bytes.held() as u64,
             _ => 0,
         }
     }
@@ -2656,7 +2656,7 @@ mod tests {
         let want: Vec<u8> = bufs.concat();
         let filled = bufs.iter().filter(|b| !b.is_empty()).count();
         let head = bufs.remove(0);
-        let parts = Parts::new(head, bufs);
+        let parts = Parts::new(head, bufs.into_iter().map(Into::into).collect());
         assert_eq!(parts.len(), want.len());
         let op = Op::Write {
             id,
@@ -2911,7 +2911,7 @@ mod tests {
         let each = rest / samples.max(1);
         let mut bufs: Vec<Vec<u8>> = (1..samples).map(|k| fill(each, k)).collect();
         bufs.push(fill(rest - each * (samples.max(1) - 1), samples));
-        let parts = Parts::new(head, bufs);
+        let parts = Parts::new(head, bufs.into_iter().map(Into::into).collect());
         assert_eq!(parts.len(), len);
         parts
     }

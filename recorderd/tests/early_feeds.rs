@@ -38,7 +38,7 @@ impl VideoSource for Burst {
             stream: StreamId::FRONT_MAIN,
             pts_us: u64::from(100 - self.left) * 33_333,
             key: false,
-            data: vec![0; AU],
+            data: vec![0; AU].into(),
         }))
     }
 }

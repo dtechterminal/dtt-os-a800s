@@ -51,6 +51,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use serde_json::{Value, json};
 
 use crate::hal::{Clock, RingRead, RingStat};
+use crate::nalus::LayoutStat;
 use crate::pipeline::{AUDIO_SLOT, FEED_SLOTS, SLOTS, feed_slot_name, slot_name};
 
 /// A ledger line at most this often (and one at the stop).
@@ -447,6 +448,8 @@ pub struct FeedCounters {
     mapped_bytes: AtomicU64,
     verify_ns: AtomicU64,
     mismatches: AtomicU64,
+    /// [`LayoutStat::words`].
+    layout: [AtomicU64; LayoutStat::WORDS],
     /// 0 too early to say, 1 the number never moves, 2 it moves.
     seq_known: AtomicU8,
     seq_gaps: AtomicU64,
@@ -492,6 +495,7 @@ impl FeedCounters {
             mapped_bytes: AtomicU64::new(0),
             verify_ns: AtomicU64::new(0),
             mismatches: AtomicU64::new(0),
+            layout: [const { AtomicU64::new(0) }; LayoutStat::WORDS],
             seq_known: AtomicU8::new(0),
             seq_gaps: AtomicU64::new(0),
             seq_missing: AtomicU64::new(0),
@@ -577,6 +581,7 @@ impl FeedCounters {
             mapped_bytes: r(&self.mapped_bytes),
             verify_ns: r(&self.verify_ns),
             mismatches: r(&self.mismatches),
+            layout: LayoutStat::from_words(std::array::from_fn(|i| r(&self.layout[i]))),
             seq_known: match self.seq_known.load(Ordering::Relaxed) {
                 0 => None,
                 v => Some(v == 2),
@@ -709,7 +714,7 @@ pub struct FeedSnap {
     pub copied_bytes: u64,
     /// Time that copy took, ns.
     pub copy_ns: u64,
-    /// Time the key NAL unit search took, ns.
+    /// Time spent finding the NAL units and writing their lengths, ns.
     pub scan_ns: u64,
     /// How the source was asked to copy.
     pub read: RingRead,
@@ -732,6 +737,8 @@ pub struct FeedSnap {
     /// Packs whose cached bytes were not the direct ones, where the two were compared: two
     /// lines of every pack, or every byte with [`RingRead::Verify`].
     pub mismatches: u64,
+    /// Where the NAL units came from, and what the checks found.
+    pub layout: LayoutStat,
     /// Whether the encoder numbers its frames ([`SeqTrack::known`]).
     pub seq_known: Option<bool>,
     /// Jumps in the frame numbers.
@@ -804,6 +811,7 @@ impl FeedSnap {
             "duplicates": self.duplicates,
             "empty_wakes": self.empty_wakes,
             "read": read,
+            "layout": self.layout.json(),
             "seq": seq,
             "pts": self.pts.json(),
             "capture_ms": if self.capture.n == 0 { Value::Null } else { self.capture.json(true) },
@@ -971,6 +979,9 @@ impl FeedProbe {
         c.verify_ns.store(r.verify_ns, Ordering::Relaxed);
         c.mismatches
             .store(u64::from(r.mismatches), Ordering::Relaxed);
+        for (a, v) in c.layout.iter().zip(r.layout.words()) {
+            a.store(v, Ordering::Relaxed);
+        }
     }
 }
 
@@ -1363,9 +1374,22 @@ mod tests {
             inv_max_ns: 912_345,
             maps: 31,
             mapped_bytes: 4_149_248,
+            layout: LayoutStat {
+                trusted: 900,
+                checked: 67,
+                scanned: 67,
+                ..LayoutStat::default()
+            },
             ..RingStat::default()
         };
         probe.took(34_333, 100, Some(ring), true);
+        assert_eq!(
+            c.snapshot().json()["layout"],
+            json!({
+                "mode": "trust", "trusted": 900, "checked": 67, "fallbacks": 0,
+                "mismatches": 0, "scanning": false, "scanned": 67, "rebuilt": 0,
+            })
+        );
         assert_eq!(
             c.snapshot().json()["read"],
             json!({

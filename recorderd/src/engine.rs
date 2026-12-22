@@ -2376,7 +2376,7 @@ impl Engine {
             }
         };
         self.step("fragment", t);
-        // The cut alone, apart from the access unit's conversion that `fragment` also holds.
+        // The cut alone, apart from the rest of `push_video` that `fragment` also holds.
         if let Some(ms) = cut {
             self.steps.note("cut", ms);
         }
@@ -4186,8 +4186,8 @@ impl Engine {
             "feed_errors": crate::ledger::feed_errors_json(&self.feed_failures()),
         });
         if detail {
-            // Each named step's own times: `fragment` is one access unit into its clip (its
-            // conversion to a sample, and the cut when one is due), `cut` the cut alone.
+            // Each named step's own times: `fragment` is one access unit into its clip (with
+            // the cut when one is due), `cut` the cut alone.
             v["engine"]["steps"] = self.steps.json();
             // The feeds' counters are process-wide: only an engine fed by them shows them.
             v["feeds"] = if self.ledger.feeds {
