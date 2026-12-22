@@ -1602,6 +1602,15 @@ impl Engine {
         self.io.barrier();
     }
 
+    /// Waits until the background recovery's thread has reported (tests, whose simulated time
+    /// can end before the thread does).
+    pub fn recovery_barrier(&mut self) {
+        while self.recovery.as_ref().is_some_and(|p| p.done.is_some()) {
+            self.poll_recovery();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     /// Waits until the card writer has done everything queued and every request is answered
     /// (tests; the end of a stop, when all clips are closed).
     pub fn writer_barrier(&mut self) {
