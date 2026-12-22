@@ -95,7 +95,7 @@ pub enum Ae {
     Count,
     /// A result equal to the last one is not sent to the sensor and the ISP again.
     Filter,
-    /// `filter`, and in steady light fewer runs.
+    /// In steady light fewer runs. Every result is sent on, as with `count`.
     Pace,
 }
 
