@@ -397,6 +397,63 @@ fn a_reset_on_the_home_network_answers_first_then_goes_back_to_the_hotspot() {
     assert_eq!(running(&sys, "/usr/sbin/wpa_supplicant"), 1);
 }
 
+/// The two commands of a reset can fall in different seconds: the home link still goes before
+/// the hotspot starts on the same interface, or the hotspot would lose its address. The same
+/// for a hotspot tried again (`retry_at`) before the link is dropped.
+#[test]
+fn a_reset_over_two_seconds_keeps_the_hotspots_address() {
+    let after_last_add = |sys: &FakeSys| {
+        let ip = cmds(sys, "run: /sbin/ip addr");
+        let add = ip.iter().rposition(|c| c.contains("addr add")).unwrap();
+        ip[add + 1..].to_vec()
+    };
+    let one_iface = || Config {
+        home_iface: "wlan0".into(),
+        ..Config::default()
+    };
+    let at_home = |sys: &Arc<FakeSys>| {
+        let n = netd(sys, one_iface());
+        n.start();
+        n.home_set("Home Net", "correct horse battery", true)
+            .unwrap();
+        n.set_mode(netd::state::Mode::Home).unwrap();
+        sys.clear_log();
+        n
+    };
+    let up = |sys: &FakeSys, n: &Netd| {
+        assert_eq!(n.status()["hotspot"]["state"], "up");
+        assert_eq!(running(sys, "/usr/sbin/hostapd"), 1);
+        assert_eq!(running(sys, "/usr/sbin/wpa_supplicant"), 0);
+        assert!(after_last_add(sys).is_empty(), "{:?}", after_last_add(sys));
+    };
+
+    let sys = camera(false);
+    let n = at_home(&sys);
+    n.rotate(5, "forget_all").unwrap();
+    sys.advance(1);
+    n.home_clear(5).unwrap();
+    sys.advance(4);
+    n.tick();
+    sys.advance(1);
+    n.tick();
+    up(&sys, &n);
+    assert_eq!(cmds(&sys, "spawn: /usr/sbin/hostapd").len(), 1);
+
+    // No plan worked before home mode: the hotspot is due for another try within the delay.
+    let sys = camera(false);
+    sys.on("/usr/sbin/hostapd /run/netd/hostapd.conf", |_| {
+        CmdOutput::failure(1, "no")
+    });
+    let n = at_home(&sys);
+    sys.on_ok("/usr/sbin/hostapd /run/netd/hostapd.conf", "");
+    sys.advance(60);
+    n.home_clear(5).unwrap();
+    n.tick();
+    sys.advance(5);
+    n.tick();
+    up(&sys, &n);
+}
+
 /// Twice in a row: two new passphrases, and hostapd restarts once, with the last one.
 #[test]
 fn two_rotations_in_a_row_leave_the_last_passphrase() {

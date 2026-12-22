@@ -543,6 +543,14 @@ impl Netd {
     /// Tries the plans from `from` on. Never leaves an open or half-configured hotspot: on
     /// failure everything is stopped.
     fn bring_up_hotspot(&self, g: &mut Inner, from: usize) {
+        // One interface for both: a forgotten home network still linked ([`Netd::home_clear`])
+        // goes first. Dropped later it would take the hotspot's address with it.
+        if g.home_off.is_some() && self.cfg.home_iface == self.cfg.hotspot_iface {
+            self.leave_home(g);
+            if self.cfg.firewall {
+                self.apply_firewall(g);
+            }
+        }
         let plans = g.plans.clone();
         for (i, plan) in plans.iter().enumerate().skip(from) {
             match self.try_plan(g, *plan) {
