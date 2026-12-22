@@ -145,7 +145,8 @@ file_changed)` and nothing is written. One thread receives and the calling one w
 so the listener is also called (every 100 ms) while nothing arrives, with `etag` and `totalBytes`
 null until the camera has answered. Returning `false` closes the connection at once, which frees
 the download's place on the camera; the result is then shorter than what was asked for
-(`bytesWritten`). Only a connection still being made is waited for (`connect_timeout_ms`).
+(`bytesWritten`). Only a connection still being made is waited for (`connect_timeout_ms`). A
+`dest` that cannot be written is `DttException.File`, with `full` when the phone has no room.
 
 **Update upload.** `uploadUpdateFile(path, listener)` hashes the file, asks the camera how much
 it already holds, and sends 4 MiB chunks, each signed with its own body hash; an

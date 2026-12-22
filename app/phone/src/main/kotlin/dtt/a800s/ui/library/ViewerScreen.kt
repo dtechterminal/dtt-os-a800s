@@ -36,6 +36,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -120,7 +121,7 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
     val pictureHeight = minOf(screen.screenWidthDp * 9f / 16f, screen.screenHeightDp * 0.42f).dp
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            Pictures(ui, c, pictureHeight, statusTop, onBack, onPack = vm::incidentPack, onPlay = { side -> vm.play(side) }, onFullQuality = { side, ms -> vm.play(side, fullQuality = true, fromMs = ms) }, onPlayerError = { vm.stopPlayback(it) }, onPosition = { played.longValue = it }, onWaiting = vm::playerWaiting)
+            Pictures(ui, c, pictureHeight, statusTop, onBack, onPack = vm::incidentPack, onPlay = { side -> vm.play(side) }, onFullQuality = { side, ms -> vm.play(side, fullQuality = true, fromMs = ms) }, onPlayerError = { vm.stopPlayback(it) }, onPosition = { played.longValue = it }, onWaiting = vm::playerWaiting, onPlayed = vm::playerAt)
             // The player has its own seek bar in this place; it does not show the impact.
             if (ui.playback?.playing != true || impact != null) c?.durationS?.let { Timeline(it, impact) }
             Column(
@@ -191,6 +192,7 @@ private fun Pictures(
     onPlayerError: (String) -> Unit,
     onPosition: (Long) -> Unit,
     onWaiting: (Boolean) -> Unit,
+    onPlayed: (Long) -> Unit,
 ) {
     val pb = ui.playback
     Box(Modifier.fillMaxWidth()) {
@@ -198,16 +200,19 @@ private fun Pictures(
             Box(Modifier.fillMaxWidth().height(statusTop).background(Color.Black))
             if (pb != null && pb.playing) {
                 val which = if (pb.side == CameraSide.FRONT) "Front camera" else "Rear camera"
-                ClipVideo(
-                    pb.file, pb.startMs, height, "$which video" + if (pb.lowRes) ", preview quality" else "", onPlayerError, onPosition = onPosition,
-                    stream = pb.stream, picture = if (pb.side == CameraSide.FRONT) ui.front else ui.rear, downloaded = pb.downloaded, onWaiting = onWaiting,
-                ) { ms ->
-                    // The camera burns its stamp into the full files only; the preview copy is clean.
-                    if (pb.lowRes && c != null) {
-                        Stamp(c.localTime.plusNanos(ms * 1_000_000), ui.speedAt(ms), Modifier.align(Alignment.BottomStart).padding(8.dp))
-                        PreviewPill(pb, onClick = { onFullQuality(pb.side, ms) }, Modifier.align(Alignment.BottomEnd).padding(end = 8.dp))
+                // One player for the preview and the full quality, but never for both cameras.
+                key(pb.side) {
+                    ClipVideo(
+                        pb.file, pb.startMs, height, "$which video" + if (pb.lowRes) ", preview quality" else "", onPlayerError, onPosition = onPosition, onPlayed = onPlayed,
+                        stream = pb.stream, picture = if (pb.side == CameraSide.FRONT) ui.front else ui.rear, downloaded = pb.downloaded, onWaiting = onWaiting,
+                    ) { ms ->
+                        // The camera burns its stamp into the full files only; the preview copy is clean.
+                        if (pb.lowRes && c != null) {
+                            Stamp(c.localTime.plusNanos(ms * 1_000_000), ui.speedAt(ms), Modifier.align(Alignment.BottomStart).padding(8.dp))
+                            PreviewPill(pb, onClick = { onFullQuality(pb.side, ms) }, Modifier.align(Alignment.BottomEnd).padding(end = 8.dp))
+                        }
+                        if (pb.stalled) FetchingNote("Waiting for the camera…")
                     }
-                    if (pb.stalled) FetchingNote("Waiting for the camera…")
                 }
             } else {
                 Box(Modifier.fillMaxWidth().height(height).background(Color.Black)) { FirstFrames(ui, c, onPlay) }

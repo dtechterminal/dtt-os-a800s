@@ -51,6 +51,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.ExoPlayer
 import dtt.a800s.diag.AppLog
 import dtt.a800s.ui.common.BoardIcons
@@ -69,15 +70,17 @@ import java.util.Locale
  * picture: play/pause, a seek bar and the time. Starts at [startMs] (a Performance result's
  * run). Pauses when the screen goes to the background and releases the player when it leaves.
  * [over] is drawn on the video, with the position played, ms into the clip.
- * [onPosition] hears that position too. A [file] that gives way to a [stream] (preview, then full
- * quality) goes on from the same place in the same player, so its last picture stays until the
- * new one is there; [picture] covers the video until the first one is. [downloaded] is drawn under
- * the seek bar, and [onWaiting] hears when the player stops to wait for the camera. Audio follows the media rules: it asks for audio focus, so music pauses while a clip plays.
+ * [onPosition] hears that position too (the place under the finger on the seek bar), and [onPlayed]
+ * where the player itself is. A [file] that gives way to a [stream] (preview, then full quality)
+ * goes on in the same player at the new [startMs], so its last picture stays until the new one is
+ * there; [picture] covers the video until the first one is. [downloaded] is drawn under the seek
+ * bar, and [onWaiting] hears when the player stops to wait for the camera. Audio follows the media
+ * rules: it asks for audio focus, so music pauses while a clip plays.
  */
 @OptIn(UnstableApi::class)
 @Composable
 fun ClipVideo(
-    file: File?, startMs: Long, height: Dp, label: String, onError: (String) -> Unit, modifier: Modifier = Modifier, onPosition: (Long) -> Unit = {},
+    file: File?, startMs: Long, height: Dp, label: String, onError: (String) -> Unit, modifier: Modifier = Modifier, onPosition: (Long) -> Unit = {}, onPlayed: (Long) -> Unit = {},
     stream: ClipStream? = null, picture: ByteArray? = null, downloaded: List<ClosedFloatingPointRange<Float>> = emptyList(), onWaiting: (Boolean) -> Unit = {},
     over: @Composable BoxScope.(positionMs: Long) -> Unit = {},
 ) {
@@ -89,10 +92,9 @@ fun ClipVideo(
         }
     }
     LaunchedEffect(player, file, stream) {
-        val at = if (player.mediaItemCount == 0 || player.playbackState == Player.STATE_ENDED) startMs else player.currentPosition
         when {
-            stream != null -> player.setMediaSource(ClipDataSource.source(stream), at)
-            file != null -> player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)), at)
+            stream != null -> player.setMediaSource(ClipDataSource.source(stream), startMs)
+            file != null -> player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)), startMs)
             else -> return@LaunchedEffect
         }
         player.prepare()
@@ -108,12 +110,12 @@ fun ClipVideo(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(player, lifecycle) {
         val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying || player.playWhenReady && player.playbackState == Player.STATE_BUFFERING }
+            // Also while it waits for bytes: Pause then keeps it from starting when they come.
+            override fun onEvents(p: Player, events: Player.Events) { playing = !Util.shouldShowPlayButton(p) }
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) aspect = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
             }
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_ENDED) playing = false
                 buffering = state == Player.STATE_BUFFERING
                 if (player.duration != C.TIME_UNSET) duration = player.duration
             }
@@ -147,6 +149,7 @@ fun ClipVideo(
     // Under the finger on the seek bar, the place it points at.
     val shown = dragging?.let { (it * duration).toLong() } ?: position
     LaunchedEffect(shown) { onPosition(shown) }
+    LaunchedEffect(position) { onPlayed(position) }
     Column(modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth().height(height).background(Color.Black)) {
             AndroidView(
@@ -163,14 +166,7 @@ fun ClipVideo(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             IconButton(
-                onClick = {
-                    if (player.isPlaying) player.pause()
-                    else {
-                        if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
-                        player.play()
-                    }
-                    playing = !playing
-                },
+                onClick = { Util.handlePlayPauseButtonAction(player) },
                 modifier = Modifier.size(48.dp),
             ) { Icon(if (playing) BoardIcons.Pause else BoardIcons.Play, if (playing) "Pause" else "Play", Modifier.size(24.dp)) }
             val total = duration.coerceAtLeast(1)

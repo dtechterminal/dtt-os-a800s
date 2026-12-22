@@ -1095,6 +1095,17 @@ fn an_index_is_refused_as_a_download_is() {
     assert!(ix.etag.is_some());
     assert_eq!(ix.etag, info.etag);
 
+    // One clip at a time: the next waits for its turn, but not for ever.
+    let walk = ts.state.v1.index_walk.clone();
+    let before = walk.try_lock().expect("free");
+    assert_eq!(refused(path), (503, "sd_busy".into()));
+    std::thread::scope(|s| {
+        let next = s.spawn(|| c.clip_index(path).expect("its turn"));
+        std::thread::sleep(Duration::from_millis(100));
+        drop(before);
+        assert_eq!(next.join().expect("index").fragments.len(), 3);
+    });
+
     // recorderd's word for it, as the status has it.
     for state in ["slow", "formatting"] {
         ts.state.v1.lengths.card_state(state);

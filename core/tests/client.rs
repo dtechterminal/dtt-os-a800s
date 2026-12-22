@@ -1420,7 +1420,34 @@ mod ffi {
         // What a listener throws is rethrown.
         let e = part(&path, 0, None, recorder(None, true)).unwrap_err();
         assert!(matches!(e, DttError::InvalidInput { .. }), "{e:?}");
+        // A file that cannot be written is not a lost link.
+        let l = recorder(None, false);
+        let folder = dir.to_string_lossy().into_owned();
+        let e = c
+            .download_range_to_file(path.clone(), folder, 0, None, None, l)
+            .unwrap_err();
+        assert!(matches!(e, DttError::File { full: false, .. }), "{e:?}");
         let _ = std::fs::remove_dir_all(&dir);
+
+        // The first call of a client asks for the epoch first: that too ends at once.
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fresh = DttClient::new(FfiConfig {
+            host: "127.0.0.1".into(),
+            port: silent.local_addr().unwrap().port(),
+            network_handle: None,
+            connect_timeout_ms: 2000,
+            io_timeout_ms: 40_000,
+        })
+        .unwrap();
+        fresh
+            .set_credentials("0011223344556677".into(), vec![1; 32])
+            .unwrap();
+        let t0 = Instant::now();
+        let info = fresh
+            .download_range_to_file(path.clone(), dest, 0, None, None, recorder(Some(2), false))
+            .unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+        assert_eq!((info.status, info.bytes_written), (0, 0));
 
         let ix = c.clip_index(path.clone()).unwrap();
         assert_eq!((ix.size, ix.etag, ix.init_size), (300, None, 40));

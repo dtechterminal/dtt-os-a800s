@@ -364,7 +364,34 @@ fn media_ranges_etags_slots_and_sd_latency() {
         assert_eq!(st, 206, "seek {i}");
         b2 = b;
     }
-    // Closing one frees its slot.
+    let lat = |ms: u64| {
+        c.call_json(
+            "POST",
+            &["debug", "sd-latency"],
+            &[],
+            Some(&json!({"ms": ms})),
+        )
+        .expect("latency")
+    };
+    let paused = || {
+        ts.state
+            .v1
+            .paused
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    // Both have read as far ahead as they do, and wait for their client.
+    b2.read_exact(&mut buf).expect("first MiB");
+    std::thread::sleep(Duration::from_millis(500));
+    // The card is slow: both wait. What is buffered is drained, so that they reach the pause.
+    lat(500);
+    let t0 = Instant::now();
+    for (n, b) in [(1, &mut b1), (2, &mut b2)] {
+        while paused() < n {
+            assert!(t0.elapsed() < Duration::from_secs(10), "never paused");
+            b.read_exact(&mut buf[..64 << 10]).expect("read");
+        }
+    }
+    // Closing one frees its slot; the other still waits, and the status says so.
     drop(b2);
     let t0 = Instant::now();
     while ts
@@ -377,30 +404,15 @@ fn media_ranges_etags_slots_and_sd_latency() {
         assert!(t0.elapsed() < Duration::from_secs(10), "slot not freed");
         std::thread::sleep(Duration::from_millis(50));
     }
-    // Slow SD card: new downloads get 503 sd_busy; a running one pauses, then resumes.
-    let lat = |ms: u64| {
-        c.call_json(
-            "POST",
-            &["debug", "sd-latency"],
-            &[],
-            Some(&json!({"ms": ms})),
-        )
-        .expect("latency")
-    };
-    lat(500);
+    while paused() > 1 {
+        assert!(t0.elapsed() < Duration::from_secs(10), "still counted");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let activity = c.status().expect("status").activity.expect("activity");
+    assert_eq!(activity.downloads_throttled, Some(true));
+    // New downloads get 503 sd_busy; the running one resumes when the card is free.
     let r = ts.signed(&s, "GET", &format!("/api/v1/media/{path}"), None, &[]);
     assert_eq!(err(&r), (503, "sd_busy".into()));
-    // Drain what is buffered so the stream reaches the pause.
-    let t0 = Instant::now();
-    while !ts
-        .state
-        .v1
-        .throttled
-        .load(std::sync::atomic::Ordering::Relaxed)
-    {
-        assert!(t0.elapsed() < Duration::from_secs(10), "never throttled");
-        b1.read_exact(&mut buf[..64 << 10]).expect("read");
-    }
     lat(0);
     let mut n = 0u64;
     loop {
@@ -411,12 +423,7 @@ fn media_ranges_etags_slots_and_sd_latency() {
         }
     }
     assert!(n > 90 << 20, "the transfer resumed and finished ({n})");
-    assert!(
-        !ts.state
-            .v1
-            .throttled
-            .load(std::sync::atomic::Ordering::Relaxed)
-    );
+    assert_eq!(paused(), 0);
 }
 
 /// Reads live messages until `frags` fragments arrived; returns kind counts and metadata.

@@ -31,6 +31,9 @@ const PAUSE: Duration = Duration::from_millis(100);
 /// that waits is dropped (as a paused download, API.md §8.4).
 const SLOW_POLL: Duration = Duration::from_millis(250);
 const SLOW_MAX: Duration = Duration::from_secs(30);
+/// `slow` is the recorder's word for its last writes. It counts for this long after it was last
+/// said: a recorder that is gone does not take it back.
+const SLOW_KEPT: Duration = Duration::from_secs(30);
 /// No clip is opened for this long after a format was asked for. The recorder answers before it
 /// unmounts the card and tries that for 3 s; by the end of this its status says how it went.
 const FORMAT_TIME: Duration = Duration::from_secs(30);
@@ -79,9 +82,8 @@ pub enum Length {
 }
 
 /// What the card's state allows.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Card {
-    #[default]
     Free,
     /// The recorder's writes are slow: what waits goes on waiting.
     Slow,
@@ -96,7 +98,8 @@ struct Inner {
     waiting: BTreeSet<(String, PathBuf)>,
     /// The thread runs. Changed only under the lock, with `waiting` empty when it ends.
     running: bool,
-    card: Card,
+    /// As last said, and when ([`Inner::card`]).
+    said: Option<(Card, Instant)>,
     /// A format was asked for ([`FORMAT_TIME`]).
     closed_until: Option<Instant>,
     /// Clips open now.
@@ -104,9 +107,17 @@ struct Inner {
 }
 
 impl Inner {
+    fn card(&self) -> Card {
+        match self.said {
+            Some((Card::Slow, at)) if at.elapsed() >= SLOW_KEPT => Card::Free,
+            Some((card, _)) => card,
+            None => Card::Free,
+        }
+    }
+
     /// No clip may be open.
     fn closed(&self) -> bool {
-        self.card == Card::Away || self.closed_until.is_some_and(|t| Instant::now() < t)
+        self.card() == Card::Away || self.closed_until.is_some_and(|t| Instant::now() < t)
     }
 }
 
@@ -134,12 +145,13 @@ impl Lengths {
     /// The card's state as the status has it (`sd.state`, API.md §5.2), at every sample.
     pub fn card_state(&self, state: &str) {
         let mut g = self.lock();
-        g.card = match state {
+        let card = match state {
             "ok" | "full" => Card::Free,
             "slow" => Card::Slow,
             _ => Card::Away,
         };
-        if g.card == Card::Away {
+        g.said = Some((card, Instant::now()));
+        if card == Card::Away {
             g.waiting.clear();
         }
     }
@@ -158,12 +170,12 @@ impl Lengths {
     /// Whether clips are read now: the card is neither slow nor away, and no format is due.
     pub fn reading(&self) -> bool {
         let g = self.lock();
-        g.card == Card::Free && !g.closed()
+        g.card() == Card::Free && !g.closed()
     }
 
     /// The recorder's writes are slow.
     pub fn slow(&self) -> bool {
-        self.lock().card == Card::Slow
+        self.lock().card() == Card::Slow
     }
 
     /// Announces a clip about to be opened; `None` when none may be.
@@ -533,6 +545,16 @@ pub(crate) mod tests {
         l.card_state("full");
         l.wait_idle();
         assert_eq!(known(&l, &a), Length::Known(60.0));
+    }
+
+    #[test]
+    fn slow_is_forgotten_when_the_recorder_does_not_say_it_again() {
+        let l = Lengths::default();
+        let said = |ago| l.lock().said = Some((Card::Slow, Instant::now() - ago));
+        said(SLOW_KEPT / 2);
+        assert!(l.slow() && !l.reading());
+        said(SLOW_KEPT);
+        assert!(!l.slow() && l.reading());
     }
 
     #[test]

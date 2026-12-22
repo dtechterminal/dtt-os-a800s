@@ -137,7 +137,7 @@ object CoreMapping {
         is CameraApiException -> t
         is DttException -> error(t)
         is InternalException -> CameraApiException("internal", "dtt-core failed: ${t.message}")
-        is java.io.IOException -> CameraApiException("io_error", t.message ?: t.javaClass.simpleName)
+        is java.io.IOException -> CameraApiException(ErrorCodes.IO_ERROR, t.message ?: t.javaClass.simpleName)
         // A call that raced bind(): the client it used was closed (UniFFI's "already been destroyed").
         is IllegalStateException -> if (t.message?.endsWith("has already been destroyed") == true) {
             CameraApiException(ErrorCodes.NOT_CONNECTED, "The camera link was closed")
@@ -162,6 +162,7 @@ object CoreMapping {
         }
         is DttException.Protocol -> CameraApiException("protocol", e.detail)
         is DttException.InvalidInput -> CameraApiException(ErrorCodes.INVALID_VALUE, e.detail)
+        is DttException.File -> CameraApiException(if (e.full) ErrorCodes.PHONE_FULL else ErrorCodes.IO_ERROR, e.detail)
     }
 
     // ---- time ----

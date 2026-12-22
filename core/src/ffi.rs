@@ -77,6 +77,13 @@ pub enum DttError {
         /// Details.
         detail: String,
     },
+    /// The file on the phone cannot be written; the link is fine.
+    File {
+        /// The phone's storage is full.
+        full: bool,
+        /// Details.
+        detail: String,
+    },
 }
 
 impl fmt::Display for DttError {
@@ -111,6 +118,7 @@ impl From<ClientError> for DttError {
             ClientError::NotPaired => Self::NotPaired,
             ClientError::Closed { code, reason } => Self::Closed { code, reason },
             ClientError::InvalidInput(detail) => Self::InvalidInput { detail },
+            ClientError::File { full, detail } => Self::File { full, detail },
         }
     }
 }

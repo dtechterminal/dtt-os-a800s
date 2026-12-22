@@ -203,6 +203,112 @@ class ViewerPlaybackTest {
         env.dir.deleteRecursively()
     }
 
+    private suspend fun closedClip(env: Env, category: ClipCategory = ClipCategory.NORMAL) =
+        env.rig.fake.files(FileQuery(limit = 200)).items.first { it.category == category && it.files.none { f -> f.growing } }
+
+    @Test
+    fun fullQualityStartsWhereThePreviewIsByThen() = runTest {
+        val env = connected()
+        val vm = ViewerViewModel(closedClip(env).id, env.repo, env.rig.manager, null, player = env.cache)
+        advanceTimeBy(1_000)
+        vm.play()
+        advanceTimeBy(2_000)
+        assertNotNull(vm.ui.value.playback?.file)
+        vm.play(fullQuality = true, fromMs = 500)
+        // The user moves the preview while the full quality is on its way.
+        vm.playerAt(4_000)
+        advanceTimeBy(3_000)
+        val full = assertNotNull(vm.ui.value.playback)
+        assertNotNull(full.stream)
+        assertEquals(4_000L, full.startMs)
+
+        // A preview that has come to its end: from where the full quality was asked for.
+        vm.stopPlayback()
+        vm.play()
+        advanceTimeBy(2_000)
+        vm.play(fullQuality = true, fromMs = 500)
+        vm.playerAt(5_900)
+        advanceTimeBy(3_000)
+        assertNotNull(vm.ui.value.playback?.stream)
+        assertEquals(500L, vm.ui.value.playback?.startMs)
+        env.dir.deleteRecursively()
+    }
+
+    @Test
+    fun aClipTheCameraHasClosedSinceTheListingPlaysWhileItDownloads() = runTest {
+        val env = connected()
+        val src = assertNotNull(ClipPlayback.source(closedClip(env), CameraSide.FRONT, fullQuality = true))
+        suspend fun play() = mutableListOf<PlayCache.Step>().also { l -> env.cache.prepare(src, growing = true).collect { l += it } }
+        assertIs<PlayCache.Step.Streaming>(play().single())
+        assertTrue(env.repo.paths.isEmpty())
+        assertTrue(File(env.dir, src.cacheName).isFile)
+        // Again: from that copy.
+        val asked = env.repo.ranges.size
+        assertIs<PlayCache.Step.Streaming>(play().single())
+        assertEquals(asked, env.repo.ranges.size)
+
+        // The other way round: listed as closed, and the camera still writes to it.
+        File(env.dir, src.cacheName).delete()
+        val open = object : CameraRepository by env.repo {
+            override suspend fun clipIndex(path: String) = env.repo.clipIndex(path)?.copy(etag = null)
+        }
+        PlayCache(open, { env.dir }, io = StandardTestDispatcher(testScheduler)).prepare(src, growing = false).collect {}
+        assertEquals(listOf("live-${src.cacheName}"), env.dir.list()!!.toList(), "not kept as the whole clip")
+        env.dir.deleteRecursively()
+    }
+
+    @Test
+    fun aClipUnlockedWhileItStreamsComesAsAWhole() = runTest {
+        val env = connected()
+        val clip = env.rig.fake.files(FileQuery(limit = 200)).items.first { it.type == "EV" && it.files.none { f -> f.growing } }
+        // The link drops after the first piece, so that the rest needs another request.
+        var down = true
+        val repo = object : CameraRepository by env.repo {
+            override fun downloadRange(path: String, file: File, start: Long, end: Long?, etag: String?): Flow<TransferProgress> = flow {
+                env.repo.downloadRange(path, file, start, end, etag).collect {
+                    emit(it)
+                    delay(1)
+                    if (down) throw CameraApiException(ErrorCodes.NOT_CONNECTED, "gone")
+                }
+            }
+        }
+        val vm = ViewerViewModel(clip.id, repo, env.rig.manager, null, player = PlayCache(repo, { env.dir }, io = StandardTestDispatcher(testScheduler)))
+        advanceTimeBy(500)
+        vm.play(fullQuality = true)
+        advanceTimeBy(100)
+        assertEquals(1, env.repo.ranges.size)
+        vm.notAnEvent()
+        down = false
+        advanceTimeBy(5_000)
+        val pb = assertNotNull(vm.ui.value.playback)
+        assertNull(pb.error ?: pb.note)
+        assertEquals(1f, pb.fraction)
+        assertEquals("NO", vm.ui.value.clip?.type)
+        val now = assertNotNull(ClipPlayback.source(vm.ui.value.clip!!, CameraSide.FRONT, fullQuality = true))
+        assertTrue(env.repo.ranges.size > 1)
+        assertTrue(File(env.dir, now.cacheName).isFile, env.dir.list()!!.toList().toString())
+        env.dir.deleteRecursively()
+    }
+
+    @Test
+    fun notesOfACopyThatIsGoneAreNotBelieved() = runTest {
+        val env = connected()
+        val src = assertNotNull(ClipPlayback.source(closedClip(env), CameraSide.FRONT, fullQuality = true))
+        suspend fun play(startMs: Long, forMs: Long): List<String> {
+            val job = launch { PlayCache(env.repo, { env.dir }, io = StandardTestDispatcher(testScheduler)).prepare(src, growing = false, startMs).collect {} }
+            advanceTimeBy(forMs)
+            // As the system ends the app: what is in the folder now is what stays.
+            val left = env.dir.list()!!.toList()
+            job.cancelAndJoin()
+            return left
+        }
+        play(0, 5)
+        val notes = env.dir.list()!!.single { it.endsWith(".ranges") }
+        assertTrue(File(env.dir, src.cacheName + ".stream").delete())
+        assertFalse(notes in play(4_000, 5))
+        env.dir.deleteRecursively()
+    }
+
     private fun read(s: ClipStream): ByteArray = s.open(0).use { r ->
         val out = java.io.ByteArrayOutputStream()
         val buffer = ByteArray(5_000)

@@ -218,7 +218,8 @@ below was taken from firmware 2.2.31ww and the official app's DR2800 configurati
   connection, and a third download waits up to 1 s for one.
 * **Fragment index:** `GET /api/v1/index/{path}` walks a recorderd clip with the reader the clip
   lengths use (`src/files.rs`): one 1 KB read a fragment on the blocking pool, at idle I/O
-  priority, stopped (503 `sd_busy`) when the card is slow or about to be formatted.
+  priority, stopped (503 `sd_busy`) when the card is slow or about to be formatted, and as soon as
+  the client closes the connection. One clip at a time; the next waits up to 3 s.
 * **Status:** sampled every 2 s (recording, SD with the 64 MB rule, new Event and Photo files,
   activity, temperatures: SoC from `/sys/class/mstar/msys/TEMP_R`, battery from the ip6303 `NTC`;
   recording from `/tmp/rec_status`, `"1\0"` when recording) and every 10 s (cameras, mode, audio, Wi-Fi), pushed as changed

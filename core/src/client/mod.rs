@@ -179,6 +179,13 @@ pub enum ClientError {
     },
     /// Bad argument.
     InvalidInput(String),
+    /// The file on the phone cannot be written; the link is fine.
+    File {
+        /// The phone's storage is full.
+        full: bool,
+        /// Details.
+        detail: String,
+    },
 }
 
 impl ClientError {
@@ -208,6 +215,7 @@ impl fmt::Display for ClientError {
             Self::NotPaired => f.write_str("not paired"),
             Self::Closed { code, reason } => write!(f, "closed {code}: {reason}"),
             Self::InvalidInput(m) => write!(f, "invalid input: {m}"),
+            Self::File { detail, .. } => write!(f, "file: {detail}"),
         }
     }
 }
@@ -619,6 +627,17 @@ impl RangeWanted<'_> {
     }
 }
 
+/// An error of the file written to, which says nothing about the link.
+fn file_error(e: io::Error) -> ClientError {
+    ClientError::File {
+        full: matches!(
+            e.kind(),
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+        ),
+        detail: e.to_string(),
+    }
+}
+
 /// The calling thread's side of [`ApiClient::download_range_to_file`]: writes what arrives and
 /// reports. Returning drops both channels, which ends the receiving thread.
 fn write_parts(
@@ -644,19 +663,19 @@ fn write_parts(
         match parts.recv_timeout(PROGRESS_INTERVAL.saturating_sub(last.elapsed())) {
             Ok(Part::Head(head)) => {
                 expected = wanted.check(&head)?;
-                let mut f = OpenOptions::new()
+                let f = OpenOptions::new()
                     .create(true)
                     .write(true)
                     .truncate(false)
-                    .open(dest)?;
-                f.seek(SeekFrom::Start(head.start))?;
-                file = Some(f);
+                    .open(dest)
+                    .and_then(|mut f| f.seek(SeekFrom::Start(head.start)).map(|_| f));
+                file = Some(f.map_err(file_error)?);
                 info = head;
                 report = true;
             }
             Ok(Part::Data(buf, n)) => {
                 if let Some(f) = &mut file {
-                    f.write_all(&buf[..n])?;
+                    f.write_all(&buf[..n]).map_err(file_error)?;
                 }
                 info.bytes_written += n as u64;
                 let _ = free.send(buf);
@@ -816,7 +835,12 @@ impl ApiClient {
 
     /// An unauthenticated call; statuses ≥ 400 become [`ClientError::Api`].
     fn open_call(&self, r: &Req<'_>) -> Result<Response, ClientError> {
-        let resp = self.send_once(&self.agent, r, None)?;
+        self.open_call_on(&self.agent, r)
+    }
+
+    /// [`Self::open_call`] through `agent`.
+    fn open_call_on(&self, agent: &ureq::Agent, r: &Req<'_>) -> Result<Response, ClientError> {
+        let resp = self.send_once(agent, r, None)?;
         if resp.status().as_u16() >= 400 {
             return Err(api_error(resp));
         }
@@ -847,7 +871,7 @@ impl ApiClient {
             return Err(ClientError::NotPaired);
         }
         if self.session().epoch.is_none() {
-            self.hello()?;
+            self.hello_on(agent)?;
         }
         // Sign with a snapshot of the signer, so the lock is not held over the network.
         let mut signer = {
@@ -884,7 +908,12 @@ impl ApiClient {
 
     /// `GET /api/v1/hello` (open): camera id, epoch, time, pairing state, features.
     pub fn hello(&self) -> Result<Hello, ClientError> {
-        read_json(self.open_call(&Req::new("GET", api_path(&["hello"])))?)
+        self.hello_on(&self.agent)
+    }
+
+    /// [`Self::hello`] through `agent`.
+    fn hello_on(&self, agent: &ureq::Agent) -> Result<Hello, ClientError> {
+        read_json(self.open_call_on(agent, &Req::new("GET", api_path(&["hello"])))?)
     }
 
     /// Pairs with the 6-digit fallback code (§3.2): `hello`, `pair/start`, `pair/finish`,
@@ -1502,13 +1531,15 @@ impl ApiClient {
     /// `if_range` is the `ETag` the other parts have ([`ClipIndex::etag`]). When the file is no
     /// longer that one, or the camera sends all of it instead of the part, the error is `Api`
     /// 412 `file_changed`; nothing is written then, nor on any other error of the camera's.
+    /// [`ClientError::File`] is about `dest`: trying again helps only once the phone has room.
     ///
     /// `progress` is called about every [`PROGRESS_INTERVAL`] from the start, also while nothing
     /// arrives, once after the response head and once at the end. `bytes_done` is the offset
     /// reached (`start` at first); `total_bytes` and `etag` are `None` until the head is there.
     /// Returning `false` ends the download at once, also when the link has stalled (only a
     /// connection still being made is waited for): the connection is closed, which frees its
-    /// place on the camera (§8.4), and the result has the bytes written so far. Each call has a connection of its own.
+    /// place on the camera (§8.4), and the result has the bytes written so far. Each call has a
+    /// connection of its own.
     pub fn download_range_to_file(
         &self,
         path: &str,

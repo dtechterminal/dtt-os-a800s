@@ -536,7 +536,7 @@ Parsing rules (core and camweb share them; vectors in `clip_names.json`):
 ```
 
 - `kind` is `video` or `photo`.
-- `growing` is true while the recorder may still append, which includes the 90 s protection window of today's camweb. A file dated more than 90 s in the future (the clock was ahead and has been corrected) is closed.
+- `growing` is true while the recorder may still append, which includes the 90 s protection window of today's camweb. With `recorderd` it goes by `recording.state` (§5.2): 90 s after the last write while it records or does not answer, 10 s once it says that it has stopped. A file dated more than 90 s in the future (the clock was ahead and has been corrected) is closed.
 - `duration_s` is optional. A listing never waits for the card to find a length: it gives the ones the camera knows, and the others are read after the answer, newest clip first, in the background at the lowest priority (a recorderd clip takes a read per fragment, one a second of video). A later listing has them, so a client that wants the lengths asks for the page again after a while. At most 400 clips wait to be read; a clip past that is read after another listing with it. None is read while `sd.state` is `slow` (clips that waited 30 s for that are dropped, as past the 400) or the card is missing, failing or being formatted. Without a length for good are clips whose file does not say one (a damaged file) and photos; without one for now are clips still being written or closed in the last 10 s. Lengths are not kept over a restart of the camera.
 - `protected` is true for Event and marked clips; `reason` is `gsensor`, `parking`, `manual` or `marked`.
 - `hashed` is true when a manifest exists.
@@ -552,16 +552,16 @@ Parsing rules (core and camweb share them; vectors in `clip_names.json`):
 `GET /api/v1/media/{path}`: any recording, companion or `GPSData*.txt` that the Go camweb's `resolveMediaPath` allows. Nothing else on the card is reachable.
 
 - **Ranges.** `Range` with a single range only (206; 416 if unsatisfiable). Multiple ranges get 200 with the full body. `If-Range` is honoured.
-- **Caching.** Closed files: strong `ETag` (`"<size>-<mtime ns>"`) and `Cache-Control: private, max-age=86400`. Growing files: no `ETag`, `Cache-Control: no-store`.
+- **Caching.** Closed files: strong `ETag` (`"<size>-<mtime ns>"`, the time rounded down to 2 s as the card's FAT keeps it, so a file that has not changed keeps its tag) and `Cache-Control: private, max-age=86400`. Growing files: no `ETag`, `Cache-Control: no-store`.
 - `?download=1` adds `Content-Disposition: attachment; filename=…`.
 - **Low I/O priority** (normative semantics; PLAN §7, "recording always wins"):
   - The server reads in chunks of at most 256 KiB, at idle I/O class.
   - It reads a few chunks ahead of the network (camweb: 6 of 128 KiB, its memory for a download).
   - It serves at most 2 downloads at once (503 `busy`, `Retry-After`). A download has ended when its client closes the connection, whatever the server is waiting for then. A third request waits up to 1 s for one to end before it is refused, so a player can close one connection and open the next at once.
-  - If the recorder's SD write latency is above its threshold (`sd.state` is `slow`, §5.2, sampled every 2 s) before any bytes are sent: 503 `sd_busy` with `Retry-After`.
+  - If the recorder's SD write latency is above its threshold (`sd.state` is `slow`, §5.2, sampled every 2 s, while `recorderd` records: it is about its last writes, and forgotten after 30 s without an answer) before any bytes are sent: 503 `sd_busy` with `Retry-After`.
   - If that happens during a transfer, the server **pauses** sending and keeps the connection open for up to 30 s. If the pause would last longer, it closes the connection.
   - The client MUST tolerate stalls, and MUST resume with `Range` and `If-Range` rather than starting over.
-  - `activity.downloads_throttled` shows the paused state.
+  - `activity.downloads_throttled` is true while at least one download is paused.
 - Phones add the signature headers to every request (also range requests from the media player). Browsers rely on the cookie.
 
 ### 8.5 Delete
@@ -631,7 +631,7 @@ Feature `clip_index`. `recorderd`'s clips are fragmented MP4 (`ftyp`, `moov`, th
 - `size` is the file's size and `etag` the strong `ETag` its download has (§8.4). Use it as `If-Range` for every part. It is `null` while the file may still grow; `size` and `fragments` are then those of this moment.
 - `init_size`: bytes before the first fragment. `track_id` and `timescale` (ticks a second) are the video track's.
 - A fragment is `[offset, size, start_ticks, duration_ticks, key]`. It goes from its `moof` to the next one. `key` is 1 when it starts with a key frame of the video track, 0 otherwise. A fragment that is cut off at the end of the file is left out.
-- The camera reads the head of each fragment and never the media (one read of 1 KB a fragment), at idle I/O class, and gives up when the card is slow. It keeps nothing, so ask once for a clip.
+- The camera reads the head of each fragment and never the media (one read of 1 KB a fragment), at idle I/O class, and gives up when the card is slow. It keeps nothing, so ask once for a clip. It looks up one clip at a time: another request waits up to 3 s for its turn, then gets 503 `sd_busy` with `Retry-After: 1`. When the client closes the connection it stops.
 - Errors: 404 `not_found` (also for paths that are no recording), 422 `not_fragmented` (a clip of the stock recorder, a damaged file, or a clip without a whole fragment yet: download all of it), 503 `sd_missing`, 503 `sd_busy` with `Retry-After` (the card is slow or being formatted).
 
 ---

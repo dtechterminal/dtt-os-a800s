@@ -318,6 +318,10 @@ object ErrorCodes {
     /** The camera cannot install slot packages until its one-time SD-card setup (API §11 `armed`). */
     const val NOT_ARMED = "not_armed"
     const val NOT_CONNECTED = "not_connected"
+    /** The phone's storage is full (from this app, not the camera). */
+    const val PHONE_FULL = "phone_full"
+    /** A file on the phone cannot be read or written (from this app, not the camera). */
+    const val IO_ERROR = "io_error"
     const val NOT_FOUND = "not_found"
     const val NO_THUMBNAIL = "no_thumbnail"
     const val NOT_HASHED = "not_hashed"

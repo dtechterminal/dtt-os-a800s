@@ -9,11 +9,14 @@ import dtt.a800s.camera.fake.FakeCameraRepository
 import dtt.a800s.camera.logic.ClipLayout
 import dtt.a800s.camera.logic.Fmp4Index
 import dtt.a800s.ui.library.ClipStream
+import dtt.a800s.ui.library.PlayCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -47,8 +50,11 @@ class ClipStreamTest {
         val asked = CopyOnWriteArrayList<Pair<Long, Long>>()
         @Volatile var upTo: (asked: Int) -> Long = { Long.MAX_VALUE }
         @Volatile var error: CameraApiException? = null
+        /** Where the clip is; null: at any path. */
+        @Volatile var at: String? = null
 
         override fun downloadRange(path: String, file: File, start: Long, end: Long?, etag: String?): Flow<TransferProgress> = flow {
+            if (at != null && at != path) throw CameraApiException(ErrorCodes.NOT_FOUND, "gone", 404)
             asked += start to end!!
             val nr = asked.size
             RandomAccessFile(file, "rw").use { out ->
@@ -199,6 +205,79 @@ class ClipStreamTest {
         assertIs<CameraApiException>(assertFailsWith<IOException> { s.read(0, layout.size.toInt()) }.cause)
         assertFailsWith<CameraApiException> { s.ready(4_000, 1_000) }
         s.ready(0, 100)
+    }
+
+    @Test
+    fun aFullPhoneIsNoLostLink(): Unit = runBlocking(Dispatchers.IO) {
+        val camera = Camera()
+        camera.upTo = { 20_000 }
+        camera.error = CameraApiException(ErrorCodes.PHONE_FULL, "no space")
+        val s = ClipStream(layout, part("i"))
+        withTimeout(10_000) { s.run(camera, "x", null) }
+        assertEquals(ErrorCodes.PHONE_FULL, s.state.value.failure?.code)
+        assertEquals(3, camera.asked.size)
+        assertEquals("The phone's storage is full. Make some room, then play the clip again.", PlayCache.note(s.state.value))
+    }
+
+    @Test
+    fun aClipThatIsMovedOnTheCameraGoesOnFromItsNewPlace(): Unit = runBlocking(Dispatchers.IO) {
+        val camera = Camera()
+        camera.at = "Event/a"
+        camera.upTo = { nr -> if (nr == 1) 20_000 else Long.MAX_VALUE }
+        val s = ClipStream(layout, part("j"), nearBytes = 1_000)
+        val looked = CopyOnWriteArrayList<String>()
+        val run = launch { s.run(camera, "Event/a", null) { looked += it; "Normal/a" } }
+        until("the start") { s.ranges == listOf(0L to 20_000L) }
+        camera.at = "Normal/a"
+        // A seek needs a new request.
+        s.read(layout.seekOffset(4_000) + layout.sidx.size, 100)
+        run.join()
+        assertTrue(s.complete)
+        assertEquals(listOf("Event/a"), looked.toList())
+        assertContentEquals(expected(), s.read(0, layout.size.toInt()))
+    }
+
+    @Test
+    fun theDownloadGoesWhereThePreviewIs(): Unit = runBlocking(Dispatchers.IO) {
+        val camera = Camera()
+        camera.upTo = { nr -> if (nr == 1) layout.initSize + 2_000 else Long.MAX_VALUE }
+        val s = ClipStream(layout, part("k"), nearBytes = 1_000)
+        val at = MutableStateFlow(0L)
+        val run = launch { s.run(camera, "x", null) }
+        val start = async { s.ready(at, 700) }
+        until("the start") { (s.ranges.firstOrNull()?.second ?: 0) > layout.initSize }
+        // It plays on, not far ahead of what is here: the download stays.
+        for (ms in 200L..1_400L step 200) { at.value = ms; delay(20) }
+        assertEquals(1, camera.asked.size)
+        assertTrue(start.isActive)
+        // The user moves it.
+        at.value = 4_000
+        assertEquals(4_000, withTimeout(5_000) { start.await() })
+        assertEquals(layout.seekOffset(4_000), camera.asked[1].first)
+        run.join()
+    }
+
+    @Test
+    fun aDownloadThatFellBehindThePreviewGoesOnAheadOfIt(): Unit = runBlocking(Dispatchers.IO) {
+        val camera = Camera()
+        val last = layout.seekOffset(Long.MAX_VALUE / 2)
+        // The holes stay open until the preview has come to where the download went.
+        camera.upTo = { nr -> if (nr == 2) Long.MAX_VALUE else layout.initSize + 2_000 }
+        val s = ClipStream(layout, part("l"), nearBytes = 1_000)
+        val at = MutableStateFlow(0L)
+        val run = launch { s.run(camera, "x", null) }
+        val start = async { s.ready(at, 700) }
+        for (ms in 0L..5_800L step 200) {
+            if (start.isCompleted) break
+            at.value = ms
+            delay(20)
+        }
+        val from = withTimeout(5_000) { start.await() }
+        assertEquals(last, camera.asked[1].first, "five seconds on, here the last key frame")
+        assertEquals(last, layout.seekOffset(from), "the preview has come there")
+        camera.upTo = { Long.MAX_VALUE }
+        run.join()
+        assertTrue(s.complete)
     }
 
     @Test

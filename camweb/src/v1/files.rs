@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -34,11 +34,16 @@ use crate::state::AppState;
 
 /// A file modified this recently while recording may still be written (as the Go camweb).
 pub const IN_USE_WINDOW: Duration = Duration::from_secs(90);
+/// The same with recorderd once it has said that it does not record: by the next time it is
+/// asked it may have begun again.
+pub const JUST_STOPPED: Duration = Duration::from_secs(10);
 /// Most downloads at once (§8.4).
 pub const MAX_DOWNLOADS: usize = 2;
 /// How long a download waits for one of them to end. A player that seeks closes one connection
 /// and opens the next at once, and a lost packet can put the two in the other order here.
 const SLOT_WAIT: Duration = Duration::from_secs(1);
+/// How long a lookup of a clip's fragments waits for the one before it.
+const WALK_WAIT: Duration = Duration::from_secs(3);
 /// Read size for downloads (≤ 256 KiB, §8.4).
 pub const CHUNK: usize = 128 << 10;
 /// A download paused for SD latency is closed after this long.
@@ -66,22 +71,28 @@ pub(crate) fn mtime_s(md: &std::fs::Metadata) -> i64 {
     (mtime_ns(md).div_euclid(1_000_000_000)) as i64
 }
 
-/// True while the recorder may still append: modified less than 90 s ago while recording
-/// (API.md §8.2 keeps today's 90 s protection window). A date in the future counts within the
-/// same window only: after the clock was corrected backwards, closed clips may carry dates hours
-/// ahead, while each write to an open one gives it the corrected time.
-pub fn growing(md: &std::fs::Metadata, recording: bool) -> bool {
-    recording
+/// True while the recorder may still append: modified less than `window` ago
+/// ([`V1::open_file_age`]; API.md §8.2 keeps today's 90 s while recording). A date in the
+/// future counts within the same window only: after the clock was corrected backwards, closed
+/// clips may carry dates hours ahead, while each write to an open one gives it the corrected
+/// time.
+pub fn growing(md: &std::fs::Metadata, window: Duration) -> bool {
+    !window.is_zero()
         && match md.modified().map(|m| SystemTime::now().duration_since(m)) {
-            Ok(Ok(age)) => age < IN_USE_WINDOW,
-            Ok(Err(ahead)) => ahead.duration() < IN_USE_WINDOW,
+            Ok(Ok(age)) => age < window,
+            Ok(Err(ahead)) => ahead.duration() < window,
             Err(_) => true,
         }
 }
 
-/// Strong `ETag` of a closed file.
+/// The card's FAT keeps a file's time in steps of 2 s. The kernel has the exact one until it
+/// drops the file from memory, and the rounded one after that.
+const FAT_STEP_NS: i128 = 2_000_000_000;
+
+/// Strong `ETag` of a closed file: the same whether its time comes from memory or the card.
 pub fn etag(md: &std::fs::Metadata) -> String {
-    format!("\"{}-{}\"", md.len(), mtime_ns(md))
+    let ns = mtime_ns(md);
+    format!("\"{}-{}\"", md.len(), ns - ns.rem_euclid(FAT_STEP_NS))
 }
 
 fn read_names(dir: &Path) -> Vec<String> {
@@ -164,12 +175,12 @@ fn delete_one(
     cat: Category,
     cam: Camera,
     name: &str,
-    recording: bool,
+    window: Duration,
     include_protected: bool,
 ) -> Result<(), Value> {
     let full = sd.join(cat.folder()).join(cam.folder()).join(name);
     let md = std::fs::metadata(&full).map_err(|_| fail("not_found", "no such file"))?;
-    if growing(&md, recording) {
+    if growing(&md, window) {
         return Err(fail("file_in_use", "the file is still being recorded"));
     }
     let hashed = manifest_exists(sd, cat, name);
@@ -218,7 +229,7 @@ pub fn delete(s: &AppState, req: &Req) -> HResult {
         return Err(invalid_value("at most 500 entries"));
     }
     let sd = v1.dev.sd_root();
-    let (recording, _) = v1.dev.recording();
+    let window = v1.open_file_age();
     let mut deleted = Vec::new();
     let mut failed = serde_json::Map::new();
     for p in &b.paths {
@@ -228,7 +239,7 @@ pub fn delete(s: &AppState, req: &Req) -> HResult {
                 kind: FolderKind::Recording,
                 camera,
                 name,
-            }) => delete_one(sd, category, camera, &name, recording, b.include_protected),
+            }) => delete_one(sd, category, camera, &name, window, b.include_protected),
             Some(MediaPath::Recording { .. }) => Err(fail(
                 "invalid_value",
                 "companions are deleted with their recording",
@@ -252,14 +263,14 @@ pub fn delete(s: &AppState, req: &Req) -> HResult {
                 for (cam, n) in &files {
                     let full = sd.join(cat.folder()).join(cam.folder()).join(n);
                     if let Ok(md) = std::fs::metadata(&full)
-                        && growing(&md, recording)
+                        && growing(&md, window)
                     {
                         res = Err(fail("file_in_use", "the clip is still being recorded"));
                     }
                 }
                 res.and_then(|()| {
                     files.iter().try_for_each(|(cam, n)| {
-                        delete_one(sd, cat, *cam, n, recording, b.include_protected)
+                        delete_one(sd, cat, *cam, n, window, b.include_protected)
                     })
                 })
             }
@@ -413,16 +424,14 @@ impl Reader {
         if !sd_slow(v1) {
             return true;
         }
-        let throttled = |on| {
-            v1.throttled.store(on, Ordering::Relaxed);
-            super::events::update_activity(v1);
-        };
-        throttled(true);
+        v1.paused.fetch_add(1, Ordering::Relaxed);
+        super::events::update_activity(v1);
         let since = Instant::now();
         while sd_slow(v1) && since.elapsed() < MAX_PAUSE && !self.unwanted() {
             std::thread::sleep(LOOK);
         }
-        throttled(false);
+        v1.paused.fetch_sub(1, Ordering::Relaxed);
+        super::events::update_activity(v1);
         !sd_slow(v1)
     }
 
@@ -531,28 +540,59 @@ fn stream(
 
 /// `ETag` of a recording as its download has it: none while it is being written.
 fn media_etag(v1: &V1, md: &std::fs::Metadata) -> Option<String> {
-    let (recording, _) = v1.dev.recording();
-    (!growing(md, recording)).then(|| etag(md))
+    (!growing(md, v1.open_file_age())).then(|| etag(md))
+}
+
+fn sd_busy() -> ApiError {
+    ApiError::new(503, "sd_busy", "the recorder needs the SD card").retry_after(5)
+}
+
+/// Set when dropped: the client is gone and nobody waits for the answer.
+struct Gone(Arc<AtomicBool>);
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 /// `GET /api/v1/index/{path}` (feature `clip_index`): where the fragments of a recording are.
-/// One small read a fragment, never the media, and none while the recorder needs the card.
-pub fn index(s: &AppState, req: &Req) -> HResult {
-    let v1 = &s.v1;
-    v1.need("clip_index")?;
-    let mp = match MediaPath::parse(req.params.get("path")) {
-        Some(
-            mp @ MediaPath::Recording {
-                kind: FolderKind::Recording | FolderKind::LowRes,
-                ..
-            },
-        ) => mp,
-        _ => return Err(not_found("not a recording path")),
-    };
+/// One small read a fragment, never the media, for one clip at a time, and none while the
+/// recorder needs the card or once the client has closed the connection.
+pub fn index(s: Arc<AppState>, _: Request<Incoming>, params: Params) -> BoxFut {
+    Box::pin(async move {
+        let v1 = &s.v1;
+        v1.need("clip_index")?;
+        let mp = match MediaPath::parse(params.get("path")) {
+            Some(
+                mp @ MediaPath::Recording {
+                    kind: FolderKind::Recording | FolderKind::LowRes,
+                    ..
+                },
+            ) => mp,
+            _ => return Err(not_found("not a recording path")),
+        };
+        // The one before is often of the same phone, which has just closed it.
+        let turn = tokio::time::timeout(WALK_WAIT, v1.index_walk.clone().lock_owned())
+            .await
+            .map_err(|_| sd_busy().retry_after(1))?;
+        let gone = Gone(Arc::default());
+        let (st, stop) = (s.clone(), gone.0.clone());
+        tokio::task::spawn_blocking(move || {
+            // Until the last read is done, also when the client does not wait for it.
+            let _turn = turn;
+            walk(&st.v1, &mp, &stop)
+        })
+        .await
+        .map_err(|_| super::http::internal("internal error"))?
+    })
+}
+
+/// Reads the index of `mp`, until `stop` is set.
+fn walk(v1: &V1, mp: &MediaPath, stop: &AtomicBool) -> HResult {
     sd_ok(v1)?;
-    let busy = || ApiError::new(503, "sd_busy", "the recorder needs the SD card").retry_after(5);
     // Told of as every clip opened here, so that a format finds it closed; dropped after the file.
-    let _open = v1.lengths.open().ok_or_else(busy)?;
+    let _open = v1.lengths.open().ok_or_else(sd_busy)?;
     let f = File::open(v1.dev.sd_root().join(mp.to_string()))
         .map_err(|_| not_found("no such recording"))?;
     let md = f
@@ -564,7 +604,7 @@ pub fn index(s: &AppState, req: &Req) -> HResult {
     let _io = IdleIo::enter();
     let mut stopped = false;
     let go = || {
-        stopped = sd_slow(v1) || !v1.lengths.reading();
+        stopped = stop.load(Ordering::Relaxed) || sd_slow(v1) || !v1.lengths.reading();
         !stopped
     };
     match crate::files::clip_index(&f, md.len(), go) {
@@ -572,7 +612,7 @@ pub fn index(s: &AppState, req: &Req) -> HResult {
             etag: media_etag(v1, &md),
             ..ix
         }),
-        Err(_) if stopped => Err(busy()),
+        Err(_) if stopped => Err(sd_busy()),
         Err(e) if crate::files::is_bad_file(&e) => Err(ApiError::new(
             422,
             "not_fragmented",
@@ -623,8 +663,10 @@ pub fn media(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFut
             if !md.is_file() {
                 return Err(not_found("no such media file"));
             }
-            // A log is one file for the whole drive.
-            let etag = media_etag(&st.v1, &md).filter(|_| !(is_log && st.v1.dev.recording().0));
+            let etag = media_etag(&st.v1, &md).filter(|_| {
+                // A log is one file for the whole drive.
+                !is_log || st.v1.open_file_age() < IN_USE_WINDOW
+            });
             Ok((f, md, etag, patches))
         })
         .await
@@ -632,9 +674,7 @@ pub fn media(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFut
         let (f, md, etag, patches) = opened;
         let slot = wait_for_slot(&s).await?;
         if sd_slow(v1) {
-            return Err(
-                ApiError::new(503, "sd_busy", "the recorder needs the SD card").retry_after(5),
-            );
+            return Err(sd_busy());
         }
         super::events::update_activity(v1);
         let name = match &mp {
@@ -811,4 +851,26 @@ pub fn gps_points(s: &AppState, req: &Req) -> HResult {
 /// Folder of a camera's recordings in a category (helper for mock mode).
 pub fn camera_dir(sd: &Path, cat: Category, kind: FolderKind, cam: Camera) -> PathBuf {
     sd.join(cat.folder()).join(camera_folder(kind, cam))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_etag_does_not_change_when_the_card_rounds_the_time() {
+        let p = std::env::temp_dir().join(format!("camweb-etag-{}", std::process::id()));
+        let f = File::create(&p).unwrap();
+        f.set_len(1000).unwrap();
+        let at = |ns: u64| {
+            f.set_modified(UNIX_EPOCH + Duration::from_nanos(ns))
+                .unwrap();
+            etag(&f.metadata().unwrap())
+        };
+        let on_card = at(1_797_584_400_000_000_000);
+        assert_eq!(on_card, "\"1000-1797584400000000000\"");
+        assert_eq!(at(1_797_584_401_681_231_000), on_card);
+        assert_ne!(at(1_797_584_402_000_000_000), on_card);
+        std::fs::remove_file(p).unwrap();
+    }
 }

@@ -274,6 +274,8 @@ class CoreMappingTest {
         assertEquals("no_thumbnail", CoreMapping.error(DttException.Api(404u, "no_thumbnail", "none", null)).code)
         assertEquals(ErrorCodes.NOT_CONNECTED, CoreMapping.error(IllegalStateException("DttClient object has already been destroyed")).code)
         assertEquals("io_error", CoreMapping.error(java.io.IOException("disk full")).code)
+        assertEquals(ErrorCodes.PHONE_FULL, CoreMapping.error(DttException.File(true, "no space")).code)
+        assertEquals("io_error", CoreMapping.error(DttException.File(false, "denied")).code)
         assertFailsWith<IllegalArgumentException> { CoreMapping.error(IllegalArgumentException("a bug, not a camera error")) }
     }
 

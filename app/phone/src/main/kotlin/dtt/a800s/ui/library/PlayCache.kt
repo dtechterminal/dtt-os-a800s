@@ -4,9 +4,11 @@ import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.ClipIndex
 import dtt.a800s.camera.ErrorCodes
+import dtt.a800s.camera.FileQuery
 import dtt.a800s.camera.FileSink
 import dtt.a800s.camera.logic.ByteRanges
 import dtt.a800s.camera.logic.ClipLayout
+import dtt.a800s.camera.logic.ClipNames
 import dtt.a800s.camera.logic.ClipPlayback
 import dtt.a800s.camera.logic.Fmp4Index
 import dtt.a800s.diag.AppLog
@@ -65,43 +67,31 @@ class PlayCache(
     private val streaming = Mutex()
 
     /**
-     * Fetches [src] (unless a whole copy is cached and [growing] is false) and emits [Step]s;
-     * [startMs] is where the player will start. Throws the camera's [CameraApiException], or
-     * [NotPlayable].
+     * Fetches [src] (unless a whole copy is cached) and emits [Step]s; [startMs] is where the
+     * player will start. [growing] is the camera's listing, which may be minutes old: when the
+     * camera has closed the file since, its index has an ETag. Throws the camera's
+     * [CameraApiException], or [NotPlayable].
      */
     fun prepare(src: ClipPlayback.Source, growing: Boolean, startMs: Long = 0): Flow<Step> = flow {
         val d = dir()?.apply { mkdirs() } ?: throw NotPlayable("no room on the phone")
-        // A copy of a file still being recorded is only a prefix: kept under its own name, so the
-        // whole file is fetched once the camera has closed it.
-        val ready = File(d, if (growing) "live-${src.cacheName}" else src.cacheName)
-        if (ready.isFile && ready.length() > 0 && !growing) {
-            // Only box headers are read: about one read per fragment.
-            val cached = withContext(io) {
-                ready.setLastModified(System.currentTimeMillis())
-                runCatching { Fmp4Index.index(ready) }.getOrNull()
-            }
-            val layout = cached?.let(ClipLayout::of)
-            if (layout != null) {
-                emit(Step.Streaming(ClipStream.whole(layout, ready), layout.durationS))
-                return@flow
-            }
-            if (cached != null) {
-                emit(Step.Ready(ready, cached.durationS.takeIf { cached.fragments.isNotEmpty() }))
-                return@flow
-            }
-            withContext(io) { ready.delete() }
-        }
-        if (!growing && !src.lowRes) {
-            val index = indexOf(src.path)
+        val whole = File(d, src.cacheName)
+        if (!growing) cached(whole)?.let { emit(it); return@flow }
+        val index = if (src.lowRes) null else indexOf(src.path)
+        val open = if (index != null) index.etag == null else growing
+        if (!open) {
+            if (growing) cached(whole)?.let { emit(it); return@flow }
             val layout = index?.let(ClipLayout::of)
             val etag = index?.etag
             if (layout != null && etag != null) {
-                streaming.withLock { stream(d, ready, src, layout, etag, startMs) }
+                streaming.withLock { stream(d, src, layout, etag, startMs) }
                 return@flow
             }
         }
+        // A copy of a file still being recorded is only a prefix: kept under its own name, so the
+        // whole file is fetched once the camera has closed it.
+        val ready = if (open) File(d, "live-${src.cacheName}") else whole
         val part = File(d, src.cacheName + ".part")
-        if (growing) withContext(io) { part.delete() }
+        if (open) withContext(io) { part.delete() }
         emit(Step.Fetching(null))
         repo.download(src.path, FileSink(part), if (part.isFile) part.length() else 0).collect { p ->
             emit(Step.Fetching(p.totalBytes?.takeIf { it > 0 }?.let { (p.bytes.toFloat() / it).coerceIn(0f, 1f) }))
@@ -132,14 +122,35 @@ class PlayCache(
         emit(Step.Ready(ready, ix.durationS.takeIf { ix.fragments.isNotEmpty() }))
     }
 
+    /** The whole copy [ready], if it is on the phone. */
+    private suspend fun cached(ready: File): Step? = withContext(io) {
+        if (!ready.isFile || ready.length() == 0L) return@withContext null
+        ready.setLastModified(System.currentTimeMillis())
+        // Only box headers are read: about one read per fragment.
+        val index = runCatching { Fmp4Index.index(ready) }.getOrNull()
+        if (index == null) {
+            ready.delete()
+            return@withContext null
+        }
+        ClipLayout.of(index)?.let { Step.Streaming(ClipStream.whole(it, ready), it.durationS) }
+            ?: Step.Ready(ready, index.durationS.takeIf { index.fragments.isNotEmpty() })
+    }
+
     /** Plays [src] while it downloads. The partial copy has holes, so it is not a `.part` file, which has none. */
-    private suspend fun FlowCollector<Step>.stream(d: File, ready: File, src: ClipPlayback.Source, layout: ClipLayout, etag: String, startMs: Long) {
-        val part = File(d, src.cacheName + STREAM)
+    private suspend fun FlowCollector<Step>.stream(d: File, src: ClipPlayback.Source, layout: ClipLayout, etag: String, startMs: Long) {
+        // Named as the clip's file on the camera is, also when that gets another name meanwhile.
+        var ready = File(d, src.cacheName)
+        var part = File(d, src.cacheName + STREAM)
+        val naming = Mutex()
         val stream = withContext(io) {
             // Left by a whole fetch of the same file (a camera without the index).
             File(d, src.cacheName + ".part").let { it.delete(); File(d, ".${it.name}.etag").delete() }
             val here = StreamNotes.read(part, etag, layout.end)
-            if (here == null) part.delete()
+            if (here == null) {
+                part.delete()
+                // Of a copy that is gone, or of another file: they must not be taken for the new copy's.
+                StreamNotes.delete(part)
+            }
             try {
                 part.createNewFile()
             } catch (e: IOException) {
@@ -156,10 +167,27 @@ class PlayCache(
                 val notes = launch(io) {
                     while (true) {
                         delay(NOTES_EVERY_MS)
-                        StreamNotes.write(part, etag, stream)
+                        naming.withLock { StreamNotes.write(part, etag, stream) }
                     }
                 }
-                stream.run(repo, src.path, etag)
+                stream.run(repo, src.path, etag) { path ->
+                    val now = moved(src, path)
+                    if (now != null) withContext(io) {
+                        naming.withLock {
+                            val next = File(d, now.cacheName + STREAM)
+                            try {
+                                stream.rename(next)
+                                StreamNotes.delete(part)
+                                part = next
+                                ready = File(d, now.cacheName)
+                            } catch (e: IOException) {
+                                // The old name does as well.
+                                AppLog.w("DttLibrary", "play cache: ${e.message}")
+                            }
+                        }
+                    }
+                    now?.path
+                }
                 notes.cancel()
             }
         } finally {
@@ -175,6 +203,25 @@ class PlayCache(
                 }
             }
         }
+    }
+
+    /**
+     * Where the camera has [src] now that it is no longer at [path]: a clip that is locked or
+     * unlocked goes to another folder and gets another type code, but keeps its time and index.
+     */
+    private suspend fun moved(src: ClipPlayback.Source, path: String): ClipPlayback.Source? {
+        val was = (ClipNames.parse(path.substringAfterLast('/')) as? ClipNames.Result.Valid)?.clip ?: return null
+        var cursor: String? = null
+        do {
+            val page = repo.files(FileQuery(limit = 200, cursor = cursor))
+            page.items.firstOrNull { it.localTime == was.localTime && it.index == was.index }
+                ?.let { clip -> ClipPlayback.source(clip, src.side, fullQuality = true) }
+                ?.takeIf { it.path != path }
+                ?.let { return it }
+            cursor = page.nextCursor
+            // Newest first: the rest is older.
+        } while (cursor != null && page.items.lastOrNull()?.localTime?.isBefore(was.localTime) != true)
+        return null
     }
 
     /** The camera's index of the clip; its card can be busy for a moment (503). */
@@ -246,6 +293,8 @@ class PlayCache(
             is CameraApiException -> when (e.code) {
                 "file_in_use" -> "The camera is still recording this clip. Try again in a minute."
                 "not_found" -> "This clip is no longer on the camera"
+                ErrorCodes.PHONE_FULL -> "The phone's storage is full. Make some room, then play the clip again."
+                ErrorCodes.IO_ERROR -> "The phone can't keep a copy of the clip"
                 else -> "Couldn't fetch the clip (${e.code})"
             }
             else -> "Couldn't play the clip"
@@ -257,6 +306,7 @@ class PlayCache(
             return when {
                 s.failure != null -> message(s.failure)
                 waiting == null -> null
+                waiting.code == ErrorCodes.PHONE_FULL || waiting.code == ErrorCodes.IO_ERROR -> message(waiting)
                 waiting.code == ErrorCodes.NOT_CONNECTED -> "No link to the camera. What is on the phone plays; the rest comes when the camera is back."
                 else -> "The camera is busy. The rest of the clip comes in a moment."
             }
