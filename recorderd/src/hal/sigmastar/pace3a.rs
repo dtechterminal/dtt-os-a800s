@@ -57,8 +57,9 @@ const AWB_CALLS: u32 = 3;
 /// `rest`: runs in a row with the exposure within 2 %, paced ones among them, before AE and
 /// AWB rest: about two seconds after pacing began.
 const REST_RUNS: u32 = QUIET_RUNS + 20;
-/// At rest every so many frames have a run of both.
-const REST_EVERY: u64 = 30;
+/// At rest every so many frames have a run of both: three seconds. What the light does
+/// meanwhile is seen by the looks ([`LOOK_EVERY`]), not by these runs.
+const REST_EVERY: u64 = 90;
 /// At rest the brightness is looked at every so many frames, as often as pacing has runs.
 const LOOK_EVERY: u64 = 3;
 /// Equal looks in a row after which the statistics count as standing still: no picture of a
@@ -1970,7 +1971,7 @@ mod tests {
         r.pace.counters()["woke"][why].as_u64().unwrap()
     }
 
-    /// `rest`, steady light: first as `pace`, after two seconds one run of each a second, with
+    /// `rest`, steady light: first as `pace`, after two seconds one run of each in three, with
     /// a look at the brightness in every third frame. The noise of a frame wakes nothing.
     #[test]
     fn rest_leaves_nearly_all_runs_out() {
@@ -1981,11 +1982,11 @@ mod tests {
         assert_eq!(r.n("rests"), 1);
         let (looks, skipped) = (r.n("looks"), r.n("ae_skipped"));
         let f = r.frames(1800);
-        assert!((59..=61).contains(&runs(&f)), "{}", runs(&f));
-        assert!((59..=61).contains(&awb(&f)), "{}", awb(&f));
+        assert!((19..=21).contains(&runs(&f)), "{}", runs(&f));
+        assert!((19..=21).contains(&awb(&f)), "{}", awb(&f));
         assert!(f.iter().all(|f| f.awb != Some(0)), "each AWB run computes");
         assert!((520..=620).contains(&(r.n("looks") - looks)));
-        assert!((1735..=1745).contains(&(r.n("ae_skipped") - skipped)));
+        assert!((1775..=1785).contains(&(r.n("ae_skipped") - skipped)));
         assert_eq!((r.n("rests"), r.n("guard")), (1, 0));
         assert_eq!(["light", "colour", "blind"].map(|w| woke(&r, w)), [0; 3]);
         assert_eq!(r.calls(), [[2, 1], [2, 1]]);
@@ -2040,7 +2041,7 @@ mod tests {
         assert!(runs(&f) >= 1 && woke(&r, "light") == 1, "{f:?}");
         assert!(runs(&r.frames(45)) >= 14, "paced");
         r.frames(60);
-        assert_eq!((r.n("rests"), runs(&r.frames(60))), (2, 2));
+        assert_eq!((r.n("rests"), runs(&r.frames(180))), (2, 2));
         // The lamps go and the rest gets as much brighter.
         r.lib.lamps.store(0, Ordering::SeqCst);
         r.lib.level.store(324, Ordering::SeqCst);

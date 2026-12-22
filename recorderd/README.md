@@ -1276,7 +1276,7 @@ changes. On the camera, 22 Dec 2026, a still room: `off` 130 ms/s for that threa
 | `off` | at the start: nothing. No function of the library is looked up, nothing is installed. Set later in a boot that has the slots in: every frame has the vendor's run and its result, as with `count` |
 | `count` | the vendor's runs go through ours, which counts; nothing is left out or changed |
 | `pace` | once the exposure (shutter × gains) has stayed within 2 % for 15 runs: AE in every third frame, AWB every 200 ms. A run that sees it leave the 2 % brings every frame's runs back from the next frame on |
-| `rest` | as `pace`; after about two seconds of that one run of each a second, and the brightness looked at in every third frame. A change of it brings an AE run in the next frame |
+| `rest` | as `pace`; after about two seconds of that one run of each in three seconds, and the brightness looked at in every third frame. A change of it brings an AE run in the next frame |
 
 - **How.** The library has two slots per algorithm. At each start of the front (`iq-load`, before
   the IQ file) slot 0 gets the vendor's functions behind ours and slot 1 the same without a run.
