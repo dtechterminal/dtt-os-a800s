@@ -36,53 +36,65 @@ use serde_json::Value;
 /// The picture the slow encoder gives.
 const PICTURE: [u8; 6] = [0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9];
 
+/// Longest wait for something that happens at once unless the product is at fault.
+const AT_MOST: Duration = Duration::from_secs(30);
+
 /// An encoder that takes `ms` for a picture, as the camera's does while it waits for one
-/// (it gives up after 1.5 s).
+/// (it gives up after 1.5 s), and does not end before the test lets it.
 struct SlowJpeg {
     ms: u64,
-    encodes: Arc<AtomicU64>,
+    /// The threads the encodes ran on, in order of their beginnings.
+    began: Arc<Mutex<Vec<String>>>,
+    /// How many of them may end.
+    may_end: Arc<AtomicU64>,
 }
 
 impl JpegEncoder for SlowJpeg {
     fn encode(&mut self, _camera: Camera, _size: JpegSize) -> std::io::Result<Vec<u8>> {
+        let nth = {
+            let mut b = self.began.lock().unwrap();
+            b.push(std::thread::current().name().unwrap_or("?").to_owned());
+            b.len() as u64
+        };
         std::thread::sleep(Duration::from_millis(self.ms));
-        self.encodes.fetch_add(1, Ordering::SeqCst);
+        let end = Instant::now() + AT_MOST;
+        while self.may_end.load(Ordering::SeqCst) < nth {
+            if Instant::now() >= end {
+                return Err(std::io::Error::other("the test never let the encode end"));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
         Ok(PICTURE.to_vec())
     }
 }
 
-/// What a run saw while the thumbnail was not yet encoded.
-#[derive(Debug, Default)]
-struct Meanwhile {
-    /// The writer barrier of that moment, milliseconds.
-    barrier_ms: f64,
-    /// Front frames on the card by then.
-    written: u64,
-    /// The thumbnail helper's counters.
-    thumbs: Value,
+/// Waits for `what`, at most [`AT_MOST`].
+fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
+    let end = Instant::now() + AT_MOST;
+    while !f() {
+        assert!(Instant::now() < end, "{what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
-/// A hook that waits for the card writer and looks at what is on the card and what the
-/// thumbnail helper has done.
-fn meanwhile(at_us: u64, seen: &Arc<Mutex<Meanwhile>>) -> Hook {
-    let seen = seen.clone();
-    (
-        at_us,
-        Box::new(move |e: &mut Engine| {
-            let t = Instant::now();
-            e.writer_barrier();
-            let barrier_ms = t.elapsed().as_secs_f64() * 1000.0;
-            let st = e.command(Command::Status { detail: true });
-            let p = &st["status"]["pipeline"];
-            *seen.lock().unwrap() = Meanwhile {
-                barrier_ms,
-                written: p["ledger"]["streams"]["front_main"]["written"]
-                    .as_u64()
-                    .unwrap(),
-                thumbs: p["thumbs"].clone(),
-            };
-        }),
-    )
+/// While the encoder is busy, and cannot end before this returns: the card writer does
+/// everything it was given and is idle, and every front frame it was given is on the card.
+/// An encode in the card writer's queue, or one the engine waits for, would still be there
+/// when the barrier returns, or never let the test come here. (Not judged by the longest
+/// write, sync or input: those are the test host's disk. One `fdatasync` took 800 ms on a
+/// busy one, where the test allowed 500 ms.)
+///
+/// Returns the thumbnail helper's counters.
+fn card_writer_is_free(e: &mut Engine, at_least: u64) -> Value {
+    e.writer_barrier();
+    let st = e.command(Command::Status { detail: true });
+    let p = &st["status"]["pipeline"];
+    assert!(p["thumbs"]["pending"].as_u64().unwrap() >= 1, "{p}");
+    assert_eq!(p["writer"]["bytes"], 0, "{p}");
+    let front = &p["ledger"]["streams"]["front_main"];
+    assert!(front["written"].as_u64().unwrap() >= at_least, "{p}");
+    assert_eq!(front["dropped"], 0, "{p}");
+    p["thumbs"].clone()
 }
 
 /// The thumbnails on the card, by path.
@@ -99,20 +111,49 @@ fn thumbnails(sd: &std::path::Path) -> Vec<std::path::PathBuf> {
 fn a_thumbnail_encoder_that_takes_1500_ms_delays_no_fragment() {
     let dir = tempdir("slow-thumb");
     let (sd, data) = (dir.join("sd"), dir.join("data"));
-    // 14 s at four times real time: 3.5 s, in which the helper encodes the front clip's
-    // thumbnail (until 1.5 s) and then the rear's (until 3 s).
     let mut spec = common::spec(14);
     spec.writer_thread = true;
     let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
     let mut engine = env.engine;
-    let encodes: Arc<AtomicU64> = Arc::default();
+    let began: Arc<Mutex<Vec<String>>> = Arc::default();
+    let may_end: Arc<AtomicU64> = Arc::default();
     *engine.jpeg().lock().unwrap() = Box::new(SlowJpeg {
         ms: 1500,
-        encodes: encodes.clone(),
+        began: began.clone(),
+        may_end: may_end.clone(),
     });
-    let seen: Arc<Mutex<Meanwhile>> = Arc::default();
-    // 4 s into the recording, 1 s into the first encode.
-    let hooks = vec![meanwhile(4_000_000, &seen)];
+    // The front clip's thumbnail is being encoded for the first 4 s of the recording, the
+    // rear's until 9 s.
+    let front: Hook = {
+        let (began, may_end) = (began.clone(), may_end.clone());
+        (
+            4_000_000,
+            Box::new(move |e: &mut Engine| {
+                wait_for("no encode", || began.lock().unwrap().len() == 1);
+                let t = card_writer_is_free(e, 60);
+                assert_eq!(
+                    (&t["thread"], &t["asked"], &t["encoded"]),
+                    (&Value::from(true), &Value::from(2), &Value::from(0)),
+                    "{t}"
+                );
+                may_end.store(1, Ordering::SeqCst);
+            }),
+        )
+    };
+    let rear: Hook = {
+        let (began, may_end, card) = (began.clone(), may_end.clone(), sd.clone());
+        (
+            9_000_000,
+            Box::new(move |e: &mut Engine| {
+                wait_for("no second encode", || began.lock().unwrap().len() == 2);
+                let t = card_writer_is_free(e, 180);
+                assert_eq!(t["encoded"], 1, "{t}");
+                // The first picture went to the card meanwhile.
+                assert_eq!(thumbnails(&card).len(), 1);
+                may_end.store(2, Ordering::SeqCst);
+            }),
+        )
+    };
     let (_tx, rx) = queue();
     run_merged(
         &mut engine,
@@ -120,40 +161,25 @@ fn a_thumbnail_encoder_that_takes_1500_ms_delays_no_fragment() {
         env.sources,
         &rx,
         SimOptions {
-            hooks,
-            speed: Some(4.0),
+            hooks: vec![front, rear],
             ..Default::default()
         },
     )
     .unwrap();
+    assert!(engine.thumb_barrier(AT_MOST), "still encoding");
+    engine.writer_barrier();
     let detailed = engine.command(Command::Status { detail: true });
     engine.shutdown();
     let p = &detailed["status"]["pipeline"];
 
-    // While the encoder was busy with the first thumbnail, the card writer was not: it had
-    // nothing to wait for, and the first seconds of video were on the card.
-    let m = seen.lock().unwrap();
-    assert_eq!(m.thumbs["encoded"], 0, "{m:?}");
-    assert_eq!(m.thumbs["asked"], 2, "{m:?}");
-    assert_eq!(m.thumbs["thread"], true, "{m:?}");
-    assert!(m.thumbs["pending"].as_u64().unwrap() >= 1, "{m:?}");
-    assert!(m.barrier_ms < 500.0, "the writer waited: {m:?}");
-    assert!(m.written >= 60, "{m:?}");
-    // No op of the card writer took anywhere near an encode, the thumbnail's least of all:
-    // it is the write of a small file, a few milliseconds on the test host. (Before S08 it
-    // was the encode: 1500 ms here, with every fragment of that time queued behind it.)
+    // The encodes ran on the helper, and what the card writer did for a thumbnail is timed
+    // under its own name. (Before S08 it was the encode, with every fragment of that time
+    // queued behind it.)
+    assert_eq!(*began.lock().unwrap(), ["thumb", "thumb"]);
     let w = &p["writer"];
-    let thumb = &w["slowest_by_kind"]["thumbnail"];
-    assert_eq!(thumb["in"], "thumbnail", "{w}");
-    assert!(thumb["ms"].as_f64().unwrap() < 100.0, "{w}");
-    assert!(w["slowest"]["ms"].as_f64().unwrap() < 500.0, "{w}");
-    assert!(w["write"]["max_ms"].as_f64().unwrap() < 500.0, "{w}");
-    // Nor did the engine wait for it.
-    let worst = p["engine"]["slowest"]["ms"].as_f64().unwrap();
-    assert!(worst < 250.0, "engine stalled {worst} ms: {p}");
+    assert_eq!(w["slowest_by_kind"]["thumbnail"]["in"], "thumbnail", "{w}");
     assert_eq!(p["dropped_aus"], 0, "{p}");
     // Both thumbnails came, each under its clip's name, and the helper's time shows.
-    assert_eq!(encodes.load(Ordering::SeqCst), 2);
     let after = engine.pipeline_detail();
     assert_eq!(after["thumbs"]["encoded"], 2, "{after}");
     assert_eq!(after["thumbs"]["dropped"], 0, "{after}");
@@ -186,23 +212,31 @@ fn a_thumbnail_encoder_that_takes_1500_ms_delays_no_fragment() {
 fn a_still_request_that_holds_the_encoder_delays_no_fragment() {
     let dir = tempdir("held-thumb");
     let (sd, data) = (dir.join("sd"), dir.join("data"));
-    // 10 s at four times real time: 2.5 s. A still request has the encoder for the first
-    // 1.2 s (the phone's stills share its lock).
     let mut spec = common::spec(10);
     spec.writer_thread = true;
     let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
     let mut engine = env.engine;
+    // A still request has the encoder (the phone's stills share its lock) from the start until
+    // 1.2 s after the look at the card writer, 3 s into the recording.
     let jpeg = engine.jpeg();
     let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let (looked_tx, looked_rx) = std::sync::mpsc::channel();
     let still = std::thread::spawn(move || {
         let _encoder = jpeg.lock().unwrap();
         held_tx.send(()).unwrap();
+        let looked = looked_rx.recv_timeout(AT_MOST).is_ok();
         std::thread::sleep(Duration::from_millis(1200));
+        looked
     });
     held_rx.recv().unwrap();
-    let seen: Arc<Mutex<Meanwhile>> = Arc::default();
-    // 3 s into the recording: 0.75 s, the still request has the encoder yet.
-    let hooks = vec![meanwhile(3_000_000, &seen)];
+    let look: Hook = (
+        3_000_000,
+        Box::new(move |e: &mut Engine| {
+            let t = card_writer_is_free(e, 30);
+            assert_eq!(t["encoded"], 0, "{t}");
+            looked_tx.send(()).unwrap();
+        }),
+    );
     let (_tx, rx) = queue();
     run_merged(
         &mut engine,
@@ -210,34 +244,24 @@ fn a_still_request_that_holds_the_encoder_delays_no_fragment() {
         env.sources,
         &rx,
         SimOptions {
-            hooks,
-            speed: Some(4.0),
+            hooks: vec![look],
             ..Default::default()
         },
     )
     .unwrap();
-    still.join().unwrap();
+    assert!(still.join().unwrap(), "the recording waited for the still");
+    assert!(engine.thumb_barrier(AT_MOST), "still encoding");
+    engine.writer_barrier();
     let detailed = engine.command(Command::Status { detail: true });
     engine.shutdown();
     let p = &detailed["status"]["pipeline"];
 
-    let m = seen.lock().unwrap();
-    assert_eq!(m.thumbs["encoded"], 0, "{m:?}");
-    assert!(m.barrier_ms < 500.0, "the writer waited: {m:?}");
-    assert!(m.written >= 30, "{m:?}");
     let w = &p["writer"];
-    assert!(
-        w["slowest_by_kind"]["thumbnail"]["ms"].as_f64().unwrap() < 100.0,
-        "{w}"
-    );
-    assert!(w["slowest"]["ms"].as_f64().unwrap() < 500.0, "{w}");
-    assert!(
-        p["engine"]["slowest"]["ms"].as_f64().unwrap() < 250.0,
-        "{p}"
-    );
+    assert_eq!(w["slowest_by_kind"]["thumbnail"]["in"], "thumbnail", "{w}");
+    assert_eq!(p["dropped_aus"], 0, "{p}");
     // The helper waited for the encoder instead, and the thumbnails came after it.
     assert!(
-        p["thumbs"]["slowest_encode_ms"].as_f64().unwrap() >= 400.0,
+        p["thumbs"]["slowest_encode_ms"].as_f64().unwrap() >= 1200.0,
         "{p}"
     );
     assert_eq!(p["thumbs"]["encoded"], 2, "{p}");
