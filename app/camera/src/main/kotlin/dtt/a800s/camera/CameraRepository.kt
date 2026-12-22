@@ -183,7 +183,12 @@ interface CameraRepository {
     /** Atomic `PATCH`: all values validated first (`invalid_value`, `unknown_setting`). */
     suspend fun updateSettings(values: Map<String, String>): Map<String, ApplyMode>
 
-    suspend fun action(action: CameraAction)
+    /**
+     * `POST /api/v1/actions`. After [CameraAction.FACTORY_RESET] the camera knows no phone any more,
+     * closes this one's events socket (4002) and, when the result says so, restarts its Wi-Fi with a
+     * new password a few seconds later.
+     */
+    suspend fun action(action: CameraAction): ActionResult
 
     /**
      * `PUT /api/v1/time` (rotates the epoch). [country] (ISO 3166-1 alpha-2) sets the camera's

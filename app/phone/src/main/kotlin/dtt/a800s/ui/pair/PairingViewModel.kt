@@ -39,8 +39,11 @@ import kotlinx.coroutines.launch
  * Wi-Fi passphrase; then the camera asks its user to press *Approve* while both show a check code.
  */
 sealed interface PairStep {
-    /** "Press Pair phone on the camera, then scan its QR code". [note] after a cancel. */
-    data class Intro(val note: String? = null) : PairStep
+    /**
+     * "Press Pair phone on the camera, then scan its QR code". [note] after a cancel; [reset]: what
+     * the factory reset that led here did.
+     */
+    data class Intro(val note: String? = null, val reset: String? = null) : PairStep
 
     /** The scanner. [error] after a code that is not usable; scanning goes on. */
     data class Scan(val error: String? = null) : PairStep
@@ -79,6 +82,8 @@ class PairingViewModel(
     private val clientName: String,
     /** Between `pair/confirm` polls (API §3.4 sends `Retry-After: 1`). */
     private val pollMs: Long = 1_000,
+    /** Shown first: what a factory reset did. */
+    startNote: String? = null,
 ) : ViewModel() {
 
     /** The system chooser bridge; lives here so a pending chooser survives rotation. */
@@ -87,7 +92,7 @@ class PairingViewModel(
     /** STA+STA: false where the phone's other Wi-Fi drops while on the camera's (one line on pairing). */
     val keepsOtherWifi: Boolean get() = link.keepsOtherWifi
 
-    private val _step = MutableStateFlow<PairStep>(PairStep.Intro())
+    private val _step = MutableStateFlow<PairStep>(PairStep.Intro(reset = startNote))
     val step: StateFlow<PairStep> = _step.asStateFlow()
 
     private var association: Association? = null

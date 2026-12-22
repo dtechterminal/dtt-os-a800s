@@ -88,9 +88,13 @@ class CoreCamwebTest {
             check(System.nanoTime() < deadline) { "camweb did not start" }
             Thread.sleep(200)
         }
+        repo = CoreCameraRepository(ioTimeoutMs = 40_000, scratchDir = dir, verifyTimeoutMs = 30_000)
+        pair()
+    }
+
+    private fun pair() {
         // The QR payload, as the app's scanner would read it from the camera display (UI-12).
         val qr = Regex("\"qr\":\"(DTT1:[^\"]+)\"").find(http("POST", "/api/v1/debug/pairing/open"))!!.groupValues[1]
-        repo = CoreCameraRepository(ioTimeoutMs = 40_000, scratchDir = dir, verifyTimeoutMs = 30_000)
         repo.bind(LinkBinding(0, "127.0.0.1", port))
         runBlocking {
             bundle = repo.pairFinish(repo.pairStart("Host test", PairingPassword.Qr(qr)))
@@ -323,7 +327,7 @@ class CoreCamwebTest {
         assertEquals(1, moved.moved.size + moved.failed.size)
         val del = repo.delete(paths = listOf("Normal/Front/NO20000101-000000-000001F.mp4"))
         assertTrue("Normal/Front/NO20000101-000000-000001F.mp4" in del.failed, del.toString())
-        repo.action(CameraAction.PHOTO)
+        assertEquals(null, repo.action(CameraAction.PHOTO).rotated)
         repo.action(CameraAction.RECORD_STOP)
         repo.action(CameraAction.RECORD_START)
     }
@@ -424,5 +428,24 @@ class CoreCamwebTest {
         assertEquals(401, refused.httpStatus, refused.code)
         // Unpairing again is not an error for the camera; this client has no key left to send.
         assertEquals(ErrorCodes.AUTH_REQUIRED, assertFailsWith<CameraApiException> { repo.unpair() }.code)
+    }
+
+    /** The answer arrives, says what happened to the Wi-Fi password, and then the key is void. */
+    @Test(priority = 101)
+    fun factoryResetSaysThatThePasswordChangedAndRevokesThisPhone(): Unit = runBlocking {
+        pair()
+        val before = bundle.passphrase
+        val events = async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+            runCatching { repo.events().collect {} }.exceptionOrNull()
+        }
+        delay(1_000)
+        assertEquals(true, repo.action(CameraAction.FACTORY_RESET).rotated)
+        val ended = withTimeout(10.seconds) { events.await() }
+        assertEquals(ErrorCodes.REVOKED, assertIs<CameraApiException>(ended).code)
+        assertFailsWith<CameraApiException> { repo.status() }
+        // Pairing again works, with the new password.
+        pair()
+        assertTrue(bundle.passphrase != before, "a new Wi-Fi password")
+        assertNotNull(repo.status().recording)
     }
 }

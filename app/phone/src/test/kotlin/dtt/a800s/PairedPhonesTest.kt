@@ -1,7 +1,11 @@
 package dtt.a800s
 
+import dtt.a800s.camera.CameraApiException
+import dtt.a800s.camera.CameraRepository
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Want
+import dtt.a800s.data.PairedCamera
+import dtt.a800s.data.PairingStore
 import dtt.a800s.ui.settings.PairedPhonesViewModel
 import dtt.a800s.ui.settings.PhonesOutcome
 import kotlinx.coroutines.Dispatchers
@@ -18,6 +22,7 @@ import kotlinx.coroutines.test.setMain
 import org.testng.annotations.AfterMethod
 import org.testng.annotations.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
@@ -70,7 +75,47 @@ class PairedPhonesTest {
         assertNotEquals(before, stored)
         assertEquals(rig.fake.passphrase, stored, "the next join uses the camera's new passphrase")
         assertEquals(rig.fake.passphrase, rig.manager.paired.value!!.passphrase)
-        assertTrue(vm.ui.value.message!!.contains("passphrase changed"))
+        assertTrue(vm.ui.value.message!!.contains("Wi-Fi password changed"))
+        rig.manager.release(Want.UI)
+    }
+
+    /** The camera already has the new password when the phone fails to store it: no crash, pair again. */
+    @Test
+    fun aPasswordThatCannotBeSavedSaysPairAgain() = runTest {
+        val (rig, _) = connected()
+        val before = rig.store.load()!!.passphrase
+        val broken = object : PairingStore by rig.store {
+            override fun save(camera: PairedCamera) = throw IllegalStateException("could not store the pairing")
+        }
+        val vm = PairedPhonesViewModel(rig.fake, rig.manager, broken)
+        val outcomes = mutableListOf<PhonesOutcome>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.outcomes.toList(outcomes) }
+        advanceTimeBy(100)
+        vm.forgetAll()
+        advanceTimeBy(100)
+        assertNotEquals(before, rig.fake.passphrase)
+        val ui = vm.ui.value
+        assertFalse(ui.forgettingAll)
+        assertTrue("Wi-Fi password changed" in ui.message!! && "Phone, then Pair" in ui.message, ui.message)
+        assertEquals(listOf(PhonesOutcome.FAILED), outcomes)
+        rig.manager.release(Want.UI)
+    }
+
+    /** The camera refuses the change, or its answer is lost: never "changed". */
+    @Test
+    fun aRotationThatFailedIsNotCalledChanged() = runTest {
+        val (rig, _) = connected()
+        for ((status, words) in listOf(503 to "password did not change", 0 to "didn't say whether")) {
+            val repo = object : CameraRepository by rig.fake {
+                override suspend fun rotateHotspotPassphrase(): String = throw CameraApiException("unavailable", "no", status)
+            }
+            val vm = PairedPhonesViewModel(repo, rig.manager, rig.store)
+            advanceTimeBy(100)
+            vm.forgetAll()
+            advanceTimeBy(100)
+            assertTrue(words in vm.ui.value.message!!, vm.ui.value.message)
+            assertEquals(rig.fake.passphrase, rig.store.load()!!.passphrase)
+        }
         rig.manager.release(Want.UI)
     }
 }

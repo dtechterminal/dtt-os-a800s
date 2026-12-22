@@ -588,6 +588,12 @@ enum class CameraAction(val wire: String, val needsConfirm: Boolean = false) {
     FACTORY_RESET("factory_reset", needsConfirm = true),
 }
 
+/**
+ * What the camera says it did (API §10.2). Only `factory_reset` fills these in; null: it did not say.
+ * [rotated]: the hotspot's Wi-Fi password changes. [homeCleared]: the saved home network is gone.
+ */
+data class ActionResult(val rotated: Boolean? = null, val homeCleared: Boolean? = null)
+
 data class TimeResult(val time: Instant, val epoch: String)
 
 // ---- Updates (API §11) ----
