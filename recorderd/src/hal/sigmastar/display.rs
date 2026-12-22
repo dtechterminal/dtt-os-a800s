@@ -20,8 +20,9 @@
 //! at start and stays bound: tearing it down for `video off` left VDISP without a source, its
 //! output task never finished and the panel froze (CAMERA-ISSUES R18, car test boot 139). cardv
 //! rebuilds DIVP 12 on `disp switch` but always binds a preview straight back; recorderd needs
-//! no rebuild, since every layout uses the same front preview, so a layout change makes no MI
-//! call ([`crate::hal::panel`]).
+//! no rebuild, since every layout uses the same front preview: a layout change makes no MI call,
+//! or, for a layout with another frame rate, binds VPE port 1 → DIVP 12 again
+//! ([`crate::hal::panel`]).
 //!
 //! The rear full screen (`run --display-rear`; off by default until the camera shows it is
 //! safe, RECORDERD-VALIDATION V8r): cardv's picture-in-picture (`CarDV_DispStartPreviewTwoCams`,
@@ -47,7 +48,8 @@ use std::time::{Duration, Instant};
 
 use super::api::{Api, check, mi_group};
 use super::types::{ChnPort, DivpChn, DivpPort, SysWindow, bind, module, pixfmt};
-use crate::hal::panel::{PanelChain, PanelVideo, StallWatch};
+use crate::hal::panel::{FULL_FPS, PanelChain, PanelVideo, StallWatch};
+use crate::tune::TUNE;
 
 mi_group! {
     /// The MI_DISP and MI_VDISP functions. Signatures from cardv's calls (trace1).
@@ -99,12 +101,6 @@ const PANEL_CROP: SysWindow = SysWindow {
     w: PANEL.0,
     h: PANEL.1,
 };
-/// Frame rate of the display binds.
-const FPS: u32 = 30;
-/// VPE port 1 → DIVP 12's output rate while the panel is off (`sleep`, [`crate::hal::panel`]):
-/// a frame every 200 ms keeps VDISP, DIVP 15 and 14 and DISP moving, far inside MI's 5 s
-/// watchdog, for a sixth of the work.
-const SLEEP_FPS: u32 = 5;
 /// Words passed as a structure: far larger than any of the library's.
 type Words = [u32; 64];
 
@@ -163,6 +159,8 @@ pub struct MiChain {
     d: DispApi,
     /// The rear DIVP's output size (the rear preview's source).
     rear: (u16, u16),
+    /// Its pictures a second.
+    rear_fps: u32,
 }
 
 /// The panel's video path on the camera.
@@ -170,11 +168,17 @@ pub type Display = PanelVideo<MiChain>;
 
 /// Turns the panel's video path on, as cardv's `disp start` does, with the front preview bound
 /// in from the start and kept bound (CAMERA-ISSUES R18), and starts the kernel-log reader that
-/// reports stalls ([`watch_kmsg`]). `rear` is the rear DIVP's output size, for the rear
-/// preview if it is asked for ([`PanelVideo::enable_rear`]).
-pub fn start(a: &'static Api, rear: (u16, u16)) -> io::Result<Display> {
+/// reports stalls ([`watch_kmsg`]). `rear` is the rear DIVP's output size and `rear_fps` its
+/// rate, for the rear preview if it is asked for ([`PanelVideo::enable_rear`]).
+pub fn start(a: &'static Api, rear: (u16, u16), rear_fps: u32) -> io::Result<Display> {
     let d = DispApi::resolve(a)?;
-    let p = PanelVideo::start(MiChain { a, d, rear })?;
+    let chain = MiChain {
+        a,
+        d,
+        rear,
+        rear_fps,
+    };
+    let p = PanelVideo::start(chain, &TUNE)?;
     watch_kmsg(p.watch(), p.epoch());
     Ok(p)
 }
@@ -259,7 +263,7 @@ impl PanelChain for MiChain {
     }
 
     /// cardv's `CarDV_DispStartPreview`, camera 0.
-    fn start_preview(&mut self) -> io::Result<()> {
+    fn start_preview(&mut self, fps: u32) -> io::Result<()> {
         let a = self.a;
         start_divp(
             a,
@@ -274,30 +278,21 @@ impl PanelChain for MiChain {
             },
             CANVAS,
         )?;
-        bind_pair(a, &PREVIEW_VPE, &divp(DIVP_PREVIEW), "VPE 1 → DIVP 12")?;
+        self.feed(Some(fps))?;
         bind_pair(a, &divp(DIVP_PREVIEW), &VDISP_IN0, "DIVP 12 → VDISP")
     }
 
-    fn feed(&mut self, on: bool) -> io::Result<()> {
-        let a = self.a;
-        if on {
-            bind_pair(a, &PREVIEW_VPE, &divp(DIVP_PREVIEW), "VPE 1 → DIVP 12")
-        } else {
-            // SAFETY: valid ports, plain call.
-            check("MI_SYS_UnBindChnPort VPE 1 → DIVP 12", unsafe {
-                (a.MI_SYS_UnBindChnPort)(&PREVIEW_VPE, &divp(DIVP_PREVIEW))
-            })
+    fn feed(&mut self, fps: Option<u32>) -> io::Result<()> {
+        let (a, what) = (self.a, "VPE 1 → DIVP 12");
+        match fps {
+            Some(fps) => bind_rate(a, &PREVIEW_VPE, &divp(DIVP_PREVIEW), (FULL_FPS, fps), what),
+            None => unbind(a, &PREVIEW_VPE, &divp(DIVP_PREVIEW), what),
         }
     }
 
-    fn pace(&mut self, slow: bool) -> io::Result<()> {
-        let a = self.a;
-        // SAFETY: valid ports, plain call.
-        check("MI_SYS_UnBindChnPort VPE 1 → DIVP 12", unsafe {
-            (a.MI_SYS_UnBindChnPort)(&PREVIEW_VPE, &divp(DIVP_PREVIEW))
-        })?;
-        let dst = if slow { SLEEP_FPS } else { FPS };
-        bind_rate(a, &PREVIEW_VPE, &divp(DIVP_PREVIEW), dst, "VPE 1 → DIVP 12")
+    fn pace(&mut self, fps: u32) -> io::Result<()> {
+        self.feed(None)?;
+        self.feed(Some(fps))
     }
 
     /// cardv's `CarDV_DispStopPreview`. Only at exit or after a failure: a layout change never
@@ -315,7 +310,7 @@ impl PanelChain for MiChain {
 
     /// cardv's second camera of `CarDV_DispStartPreviewTwoCams`, at the whole canvas, left
     /// hidden (channel 16 disabled).
-    fn start_rear(&mut self) -> io::Result<()> {
+    fn start_rear(&mut self, fps: u32) -> io::Result<()> {
         let (a, d) = (self.a, &self.d);
         let (w, h) = self.rear;
         start_divp(
@@ -336,7 +331,7 @@ impl PanelChain for MiChain {
         check("MI_VDISP_SetInputChannelAttr 16", unsafe {
             (d.MI_VDISP_SetInputChannelAttr)(0, VDISP_OVERLAY, chn.as_ptr().cast())
         })?;
-        bind_pair(a, &rear_out(), &divp(DIVP_REAR_PREVIEW), "DIVP 1 → DIVP 13")?;
+        self.rear_feed(Some(fps))?;
         bind_pair(
             a,
             &divp(DIVP_REAR_PREVIEW),
@@ -363,16 +358,20 @@ impl PanelChain for MiChain {
         }
     }
 
-    fn rear_feed(&mut self, on: bool) -> io::Result<()> {
-        let a = self.a;
-        if on {
-            bind_pair(a, &rear_out(), &divp(DIVP_REAR_PREVIEW), "DIVP 1 → DIVP 13")
-        } else {
-            // SAFETY: valid ports, plain call.
-            check("MI_SYS_UnBindChnPort DIVP 1 → DIVP 13", unsafe {
-                (a.MI_SYS_UnBindChnPort)(&rear_out(), &divp(DIVP_REAR_PREVIEW))
-            })
+    fn rear_feed(&mut self, fps: Option<u32>) -> io::Result<()> {
+        let (a, what) = (self.a, "DIVP 1 → DIVP 13");
+        match fps {
+            Some(fps) => {
+                let rate = rear_rate(self.rear_fps, fps);
+                bind_rate(a, &rear_out(), &divp(DIVP_REAR_PREVIEW), rate, what)
+            }
+            None => unbind(a, &rear_out(), &divp(DIVP_REAR_PREVIEW), what),
         }
+    }
+
+    fn rear_pace(&mut self, fps: u32) -> io::Result<()> {
+        self.rear_feed(None)?;
+        self.rear_feed(Some(fps))
     }
 
     /// cardv's `CarDV_DispStopPreviewTwoCams` for the second camera, channel 16 disabled first.
@@ -493,22 +492,53 @@ fn start_divp(
 }
 
 fn bind_pair(a: &Api, src: &ChnPort, dst: &ChnPort, what: &str) -> io::Result<()> {
-    bind_rate(a, src, dst, FPS, what)
+    bind_rate(a, src, dst, (FULL_FPS, FULL_FPS), what)
 }
 
-/// Binds `src` → `dst` frame by frame, `src` at the full rate and `dst` taking `dst_fps` of
-/// them a second (MI drops the rest).
-fn bind_rate(a: &Api, src: &ChnPort, dst: &ChnPort, dst_fps: u32, what: &str) -> io::Result<()> {
+/// Binds `src` → `dst` frame by frame at `rate`: of the first number of pictures `dst` takes
+/// the second (MI drops the rest).
+fn bind_rate(
+    a: &Api,
+    src: &ChnPort,
+    dst: &ChnPort,
+    rate: (u32, u32),
+    what: &str,
+) -> io::Result<()> {
     // SAFETY: valid ports, plain call.
     check(
-        &format!("MI_SYS_BindChnPort2 {what} at {dst_fps} fps"),
-        unsafe { (a.MI_SYS_BindChnPort2)(src, dst, FPS, dst_fps, bind::FRAME_BASE, 0) },
+        &format!("MI_SYS_BindChnPort2 {what} at {} of {} fps", rate.1, rate.0),
+        unsafe { (a.MI_SYS_BindChnPort2)(src, dst, rate.0, rate.1, bind::FRAME_BASE, 0) },
     )
+}
+
+fn unbind(a: &Api, src: &ChnPort, dst: &ChnPort, what: &str) -> io::Result<()> {
+    // SAFETY: valid ports, plain call.
+    check(&format!("MI_SYS_UnBindChnPort {what}"), unsafe {
+        (a.MI_SYS_UnBindChnPort)(src, dst)
+    })
+}
+
+/// The rear preview's bind for `fps` pictures a second from a camera of `camera` a second:
+/// every picture, as cardv binds it (30 of 30), unless the camera has more.
+fn rear_rate(camera: u32, fps: u32) -> (u32, u32) {
+    if fps < camera {
+        (camera, fps)
+    } else {
+        (FULL_FPS, FULL_FPS)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rear_preview_takes_every_picture_unless_the_camera_has_more() {
+        assert_eq!(rear_rate(25, 30), (30, 30), "as before the switch");
+        assert_eq!(rear_rate(25, 25), (30, 30));
+        assert_eq!(rear_rate(25, 15), (25, 15));
+        assert_eq!(rear_rate(25, 5), (25, 5));
+    }
 
     #[test]
     fn words_are_cardvs() {

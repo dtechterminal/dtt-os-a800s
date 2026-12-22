@@ -691,12 +691,12 @@ pub enum VideoLayout {
     #[serde(rename = "rear")]
     Rear,
     /// Video layer off: the shell's opaque views cover the picture (menus, the Speed and Clock
-    /// views). The picture keeps flowing at the full rate, since the shell's frame buffer
-    /// reaches the panel only with the video frames.
+    /// views). The picture keeps flowing (`tune.rs` `display_off_fps`), since the shell's frame
+    /// buffer reaches the panel only with the video frames.
     #[serde(rename = "off")]
     Off,
     /// The panel is off (blanked): video layer off and the preview fed at a few frames a second
-    /// (`hal::panel`). Any other layout brings the full rate back.
+    /// (`hal::panel`). Any other layout brings its own rate back.
     #[serde(rename = "sleep")]
     Sleep,
 }

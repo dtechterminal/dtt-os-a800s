@@ -209,7 +209,7 @@ impl Tune {
     }
 
     /// `display_fps`: pictures a second the panel's preview is fed while a camera picture
-    /// shows (30: every one). A sleeping panel has its own rate.
+    /// shows (30: every one), and the rear preview always. A sleeping panel has its own rate.
     pub fn display_fps(&self) -> u32 {
         self.get(DISPLAY_FPS)
     }

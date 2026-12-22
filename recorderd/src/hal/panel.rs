@@ -19,9 +19,22 @@
 //! DISP and VPE's preview port; camera, 21 Dec 2026). So `sleep` binds VPE port 1 → DIVP 12
 //! again at a few frames a second ([`PanelChain::pace`]): one unbind and one bind, the preview,
 //! VDISP's source and every other bind stay, so VDISP keeps getting frames (well inside MI's
-//! 5 s watchdog). Any other layout, `off` included (the menus need the frame buffer at the full
-//! rate), binds it back at the full rate before it answers. A pace call that fails builds the
+//! 5 s watchdog). Any other layout, `off` included (the menus reach the panel with the video
+//! frames), binds it back at its own rate before it answers. A pace call that fails builds the
 //! preview again at the full rate, so VDISP is never left without a source.
+//!
+//! That rate is a switch ([`Tune`]): `display_fps` for the layouts with a picture,
+//! `display_off_fps` for `off`, both [`FULL_FPS`] unless set. Only a change of the rate makes a
+//! call, so with the two equal a layout change still makes none. [`follow`] applies a switch
+//! set while recording at once. The rear preview's own feed (below) follows `display_fps` too,
+//! and never a layout: VDISP keeps up to three rear pictures and shows the oldest first (read
+//! from mi_vdisp.ko), so it must not be given more of them than it puts out.
+//!
+//! The switches are given up for the full rate, with one log line and `rate_error` in `status`,
+//! when a bind at a lower rate failed where the full rate worked, or when the display stalls
+//! while its preview is fed slower than the full rate, `sleep` apart. During a stall nothing is
+//! bound again but a sleeping preview, as before the switches: an unbind waits for the stuck
+//! chain's tasks under MI_SYS's lock. The next change of either switch tries again.
 //!
 //! The rear full screen (`video rear`, opt-in: `run --display-rear`) follows the same rule. The
 //! rear preview, rear DIVP 1 → DIVP 13 → VDISP input channel 16 (cardv's picture-in-picture
@@ -45,6 +58,13 @@ use std::time::Instant;
 use serde::Serialize;
 
 use super::{VideoLayout, VideoOut};
+use crate::tune::Tune;
+
+/// The preview's full rate: every picture of the 30 fps camera.
+pub const FULL_FPS: u32 = 30;
+/// The preview's rate while the panel is off (`sleep`): a frame every 200 ms keeps VDISP, DIVP
+/// 15 and 14 and DISP moving, far inside MI's 5 s watchdog, for a sixth of the work.
+pub const SLEEP_FPS: u32 = 5;
 
 /// MI module ids of the display chain (`mod[N]` in MI's messages; `hal::sigmastar::types`).
 const MOD_DIVP: u32 = 12;
@@ -244,25 +264,28 @@ impl StallWatch {
 pub trait PanelChain: Send {
     /// DISP on, VDISP canvas, DIVP 15 and 14, their binds (cardv's `disp start`).
     fn start_base(&mut self) -> io::Result<()>;
-    /// The preview: DIVP 12 made, VPE port 1 → DIVP 12 → VDISP bound.
-    fn start_preview(&mut self) -> io::Result<()>;
-    /// VPE port 1 → DIVP 12 bound (`true`, at the full rate) or unbound (`false`), around a
-    /// front restart.
-    fn feed(&mut self, on: bool) -> io::Result<()>;
-    /// VPE port 1 → DIVP 12 bound again at a few frames a second (`slow`, the panel is off) or
-    /// at the full rate: unbind, then bind. An error may leave the preview unbound.
-    fn pace(&mut self, slow: bool) -> io::Result<()>;
+    /// The preview: DIVP 12 made, VPE port 1 → DIVP 12 (at `fps`) → VDISP bound.
+    fn start_preview(&mut self, fps: u32) -> io::Result<()>;
+    /// VPE port 1 → DIVP 12 bound at a rate, or unbound (`None`), around a front restart.
+    fn feed(&mut self, fps: Option<u32>) -> io::Result<()>;
+    /// VPE port 1 → DIVP 12 bound again at `fps`: unbind, then bind. An error may leave the
+    /// preview unbound.
+    fn pace(&mut self, fps: u32) -> io::Result<()>;
     /// Unbinds and destroys the preview (errors ignored).
     fn stop_preview(&mut self);
     /// Tears the base down in reverse (errors ignored).
     fn stop_base(&mut self);
-    /// The rear preview: DIVP 13 made, rear DIVP 1 → DIVP 13 → VDISP input channel 16 bound,
-    /// channel 16's attributes set (the whole canvas). Channel 16 stays disabled (hidden).
-    fn start_rear(&mut self) -> io::Result<()>;
+    /// The rear preview: DIVP 13 made, rear DIVP 1 → DIVP 13 (at `fps`, every picture if the
+    /// rear camera has no more) → VDISP input channel 16 bound, channel 16's attributes set
+    /// (the whole canvas). Channel 16 stays disabled (hidden).
+    fn start_rear(&mut self, fps: u32) -> io::Result<()>;
     /// VDISP input channel 16 enabled (`true`, the rear covers the front) or disabled.
     fn rear_visible(&mut self, on: bool) -> io::Result<()>;
-    /// Rear DIVP 1 → DIVP 13 bound (`true`) or unbound (`false`), around a rear restart.
-    fn rear_feed(&mut self, on: bool) -> io::Result<()>;
+    /// Rear DIVP 1 → DIVP 13 bound at a rate, or unbound (`None`), around a rear restart.
+    fn rear_feed(&mut self, fps: Option<u32>) -> io::Result<()>;
+    /// Rear DIVP 1 → DIVP 13 bound again at `fps`: unbind, then bind. An error may leave the
+    /// rear preview unbound.
+    fn rear_pace(&mut self, fps: u32) -> io::Result<()>;
     /// Unbinds and destroys the rear preview, channel 16 disabled (errors ignored).
     fn stop_rear(&mut self);
 }
@@ -335,8 +358,22 @@ pub struct DisplayHealth {
     pub rear_switches: u32,
     /// The panel is off (`sleep`) and the preview is fed at a few frames a second.
     pub slow: bool,
-    /// Times the preview was slowed down since the display started.
+    /// Times the preview was slowed down for `sleep` since the display started.
     pub sleeps: u32,
+    /// Pictures a second the front preview is bound at; 0 while it is not fed.
+    pub fps: u32,
+    /// The same of the rear preview (at most what the rear camera gives).
+    pub rear_fps: u32,
+    /// Why `display_fps` and `display_off_fps` are left aside for the full rate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate_error: Option<String>,
+}
+
+/// The switches were given up for the full rate.
+struct GaveUp {
+    /// `display_fps` and `display_off_fps` then: another value of either is tried again.
+    rates: (u32, u32),
+    why: String,
 }
 
 /// The panel's video path: built once, kept fed; layouts are bookkeeping (module docs).
@@ -347,6 +384,15 @@ pub struct PanelVideo<C: PanelChain> {
     rear: RearPreview,
     rear_switches: u32,
     layout: VideoLayout,
+    /// The layout asked for last, also a refused one: it decides the rate. A picture until the
+    /// first request.
+    asked: VideoLayout,
+    tune: &'static Tune,
+    /// What the preview was bound at last.
+    fps: u32,
+    /// What the rear preview was bound at last.
+    rear_fps: u32,
+    gave_up: Option<GaveUp>,
     /// The preview is fed at a few frames a second (`sleep`).
     slow: bool,
     sleeps: u32,
@@ -357,32 +403,191 @@ pub struct PanelVideo<C: PanelChain> {
 impl<C: PanelChain> PanelVideo<C> {
     /// Builds the chain and the preview. A base failure undoes the base and fails; a preview
     /// failure is reported ([`DisplayHealth::preview`]) and the base stays, since without DISP
-    /// the panel shows the power-on logo instead of the shell (CAMERA-ISSUES U18).
-    pub fn start(mut chain: C) -> io::Result<Self> {
+    /// the panel shows the power-on logo instead of the shell (CAMERA-ISSUES U18). `tune` has
+    /// the preview's rates; [`follow`] makes later changes of them count at once.
+    pub fn start(mut chain: C, tune: &'static Tune) -> io::Result<Self> {
         if let Err(e) = chain.start_base() {
             chain.stop_base();
             return Err(e);
         }
-        let preview = match chain.start_preview() {
-            Ok(()) => Preview::Running,
-            Err(e) => {
-                chain.stop_preview();
-                eprintln!("recorderd: display: front preview: {e}");
-                Preview::Failed(e.to_string())
-            }
-        };
-        Ok(Self {
+        let mut p = Self {
             chain,
             up: true,
-            preview,
+            preview: Preview::Suspended,
             rear: RearPreview::Off,
             rear_switches: 0,
             layout: VideoLayout::Off,
+            asked: VideoLayout::Front,
+            tune,
+            fps: FULL_FPS,
+            rear_fps: FULL_FPS,
+            gave_up: None,
             slow: false,
             sleeps: 0,
             watch: Arc::new(Mutex::new(StallWatch::default())),
             t0: Instant::now(),
-        })
+        };
+        p.bring_up(PanelChain::start_preview, "front preview");
+        Ok(p)
+    }
+
+    /// Feeds the preview at the rate the layout asks for, with `call` (made or bound again). If
+    /// that fails at a lower rate the preview is built at the full one.
+    fn bring_up(&mut self, call: impl FnOnce(&mut C, u32) -> io::Result<()>, what: &str) {
+        let fps = self.wanted();
+        let mut r = call(&mut self.chain, fps);
+        self.fps = fps;
+        if let Err(e) = &r
+            && fps < FULL_FPS
+        {
+            let why = format!("{what} at {fps} fps: {e}");
+            r = self.rebuild_full(why);
+        }
+        self.preview = match r {
+            Ok(()) => Preview::Running,
+            Err(e) => {
+                eprintln!("recorderd: display: {what}: {e}");
+                self.chain.stop_preview();
+                Preview::Failed(e.to_string())
+            }
+        };
+        self.note_slow();
+    }
+
+    /// Builds the preview again at the full rate after a call at another rate failed (`why`).
+    /// If that works the switches are given up; if not, the rate was not what was wrong.
+    fn rebuild_full(&mut self, why: String) -> io::Result<()> {
+        self.chain.stop_preview();
+        self.fps = FULL_FPS;
+        self.chain.start_preview(FULL_FPS)?;
+        eprintln!("recorderd: display: {why}; built again at {FULL_FPS} fps");
+        self.give_up(why);
+        Ok(())
+    }
+
+    /// `display_fps` and `display_off_fps`.
+    fn rates(&self) -> (u32, u32) {
+        (self.tune.display_fps(), self.tune.display_off_fps())
+    }
+
+    /// Leaves the switches aside for the full rate until one of them changes, if they ask for
+    /// less. Said once.
+    fn give_up(&mut self, why: String) {
+        let rates = self.rates();
+        if self.gave_up.is_some() || rates == (FULL_FPS, FULL_FPS) {
+            return;
+        }
+        eprintln!(
+            "recorderd: display: display_fps={} and display_off_fps={} are left aside for \
+             {FULL_FPS} fps until one of them is changed: {why}",
+            rates.0, rates.1
+        );
+        self.gave_up = Some(GaveUp { rates, why });
+    }
+
+    /// The rate for a layout with a picture, and for the rear preview.
+    fn view_fps(&self) -> u32 {
+        match self.gave_up {
+            Some(_) => FULL_FPS,
+            None => self.tune.display_fps(),
+        }
+    }
+
+    /// The rate for the layout asked for last.
+    fn wanted(&self) -> u32 {
+        match (self.asked, &self.gave_up) {
+            (VideoLayout::Sleep, _) => SLEEP_FPS,
+            (VideoLayout::Off, None) => self.tune.display_off_fps(),
+            _ => self.view_fps(),
+        }
+    }
+
+    /// The display module of a stall that is going on.
+    fn stalled(&self) -> Option<&'static str> {
+        let now = self.now_ms();
+        let w = self.watch.lock().expect("stall watch");
+        w.active(now)
+            .then(|| w.last(now).map_or("display", |s| s.module))
+    }
+
+    /// Applies the switches to what runs ([`follow`]). During a stall, or while a camera
+    /// restarts, they count from the next `video` request or the end of the restart.
+    pub fn retune(&mut self) {
+        if self.up {
+            self.set_rate(self.stalled().is_some());
+        }
+    }
+
+    /// Feeds both previews at their rates, where that changes anything (module docs).
+    fn set_rate(&mut self, stalled: bool) {
+        if stalled {
+            if self.slow {
+                self.pace(FULL_FPS);
+            } else if self.preview == Preview::Running && self.fps < FULL_FPS {
+                self.give_up(format!("the display stalled at {} fps", self.fps));
+            }
+            return;
+        }
+        let rates = self.rates();
+        if self.gave_up.as_ref().is_some_and(|g| g.rates != rates) {
+            self.gave_up = None;
+        }
+        self.pace(self.wanted());
+        // After the front's, which may have given the switches up.
+        self.pace_rear(self.view_fps());
+        if self.gave_up.is_some() {
+            self.pace(self.wanted());
+        }
+    }
+
+    /// Feeds the front preview at `fps`, if it runs and that is a change. A failed call builds
+    /// it again at the full rate.
+    fn pace(&mut self, fps: u32) {
+        if self.preview != Preview::Running {
+            return;
+        }
+        if fps != self.fps {
+            if let Err(e) = self.chain.pace(fps) {
+                if let Err(e) = self.rebuild_full(format!("preview at {fps} fps: {e}")) {
+                    eprintln!("recorderd: display: front preview: {e}");
+                    self.chain.stop_preview();
+                    self.preview = Preview::Failed(e.to_string());
+                }
+            } else {
+                self.fps = fps;
+            }
+        }
+        self.note_slow();
+    }
+
+    /// Whether what runs now is the slow feed of a panel that is off.
+    fn note_slow(&mut self) {
+        let slow = self.preview == Preview::Running
+            && self.asked == VideoLayout::Sleep
+            && self.fps == SLEEP_FPS;
+        if slow && !self.slow {
+            self.sleeps += 1;
+        }
+        self.slow = slow;
+    }
+
+    /// The same for the rear preview. A failed call builds it again, hidden, at the full rate.
+    fn pace_rear(&mut self, fps: u32) {
+        let RearPreview::Ready { shown } = self.rear else {
+            return;
+        };
+        if fps == self.rear_fps {
+            return;
+        }
+        if let Err(e) = self.chain.rear_pace(fps) {
+            self.rebuild_rear_full(format!("rear preview at {fps} fps: {e}"));
+            if shown {
+                // As after a rear restart.
+                let _ = self.set_rear_shown(true);
+            }
+        } else {
+            self.rear_fps = fps;
+        }
     }
 
     /// The stall watch, for the kernel-log reader ([`PanelVideo::now_ms`] is its clock).
@@ -417,8 +622,32 @@ impl<C: PanelChain> PanelVideo<C> {
         }
     }
 
+    /// Builds the rear preview at its rate, at the full one if that fails.
     fn build_rear(&mut self) {
-        self.rear = match self.chain.start_rear() {
+        let fps = self.view_fps();
+        let r = self.chain.start_rear(fps);
+        match r {
+            Err(e) if fps < FULL_FPS => {
+                self.rebuild_rear_full(format!("rear preview at {fps} fps: {e}"));
+            }
+            r => self.rear_built(r, fps),
+        }
+    }
+
+    /// As [`Self::rebuild_full`], for the rear preview.
+    fn rebuild_rear_full(&mut self, why: String) {
+        self.chain.stop_rear();
+        let r = self.chain.start_rear(FULL_FPS);
+        if r.is_ok() {
+            eprintln!("recorderd: display: {why}; built again at {FULL_FPS} fps");
+            self.give_up(why);
+        }
+        self.rear_built(r, FULL_FPS);
+    }
+
+    fn rear_built(&mut self, r: io::Result<()>, fps: u32) {
+        self.rear_fps = fps;
+        self.rear = match r {
             Ok(()) => {
                 eprintln!("recorderd: display: rear preview bound (DIVP 13 → VDISP channel 16)");
                 RearPreview::Ready { shown: false }
@@ -455,10 +684,10 @@ impl<C: PanelChain> PanelVideo<C> {
         }
     }
 
-    /// Shows `layout`. The front layouts and `off` make no MI call: the picture keeps flowing
-    /// whatever the layout (module docs). `sleep` slows the preview down and any other layout
-    /// brings the full rate back (one unbind and one bind each, only when it changes; never
-    /// while the preview is down, nor slowed during a stall). `rear` enables VDISP channel 16
+    /// Shows `layout`. The preview is bound again only when the layout has another rate than
+    /// the one before (module docs; one unbind and one bind, never while the preview is down;
+    /// during a stall only to end `sleep`): with the switches at their defaults, for `sleep` and
+    /// back. The picture keeps flowing whatever the layout. `rear` enables VDISP channel 16
     /// and a front layout disables it again (one call each, only when it changes; never a
     /// bind); `off` and `sleep` leave it as it is. The inset layouts show the front alone (the
     /// inset is not built). `rear` answers `unsupported` unless the rear preview was asked for
@@ -469,14 +698,10 @@ impl<C: PanelChain> PanelVideo<C> {
         if !self.up {
             return Err(io::Error::other("display not running"));
         }
-        let now = self.now_ms();
-        let stalled = {
-            let w = self.watch.lock().expect("stall watch");
-            w.active(now)
-                .then(|| w.last(now).map(|s| s.module).unwrap_or("display"))
-        };
-        // First, so even a refused layout leaves the panel's picture at the full rate.
-        self.set_slow(layout == VideoLayout::Sleep && stalled.is_none());
+        let stalled = self.stalled();
+        // First, so even a refused layout has its rate: the panel is on.
+        self.asked = layout;
+        self.set_rate(stalled.is_some());
         if layout == VideoLayout::Rear {
             match &self.rear {
                 RearPreview::Off => {
@@ -531,42 +756,6 @@ impl<C: PanelChain> PanelVideo<C> {
         Ok(())
     }
 
-    /// Feeds the preview slowly (`slow`) or at the full rate, if that changes anything and the
-    /// preview runs. A failed call builds the preview again at the full rate (module docs).
-    fn set_slow(&mut self, slow: bool) {
-        if slow == self.slow || self.preview != Preview::Running {
-            return;
-        }
-        match self.chain.pace(slow) {
-            Ok(()) => {
-                self.slow = slow;
-                if slow {
-                    self.sleeps += 1;
-                }
-            }
-            Err(e) => {
-                eprintln!(
-                    "recorderd: display: preview {}: {e}; built again at the full rate",
-                    if slow {
-                        "slowed down"
-                    } else {
-                        "back to the full rate"
-                    }
-                );
-                self.slow = false;
-                self.chain.stop_preview();
-                self.preview = match self.chain.start_preview() {
-                    Ok(()) => Preview::Running,
-                    Err(e) => {
-                        eprintln!("recorderd: display: front preview: {e}");
-                        self.chain.stop_preview();
-                        Preview::Failed(e.to_string())
-                    }
-                };
-            }
-        }
-    }
-
     /// Before the rear pipeline stops (a rear restart): the rear is hidden and DIVP 13 lets go
     /// of the rear DIVP, so the rear's channels can be destroyed.
     pub fn suspend_rear(&mut self) {
@@ -574,7 +763,7 @@ impl<C: PanelChain> PanelVideo<C> {
             if shown && let Err(e) = self.chain.rear_visible(false) {
                 eprintln!("recorderd: display: hiding the rear: {e}");
             }
-            if let Err(e) = self.chain.rear_feed(false) {
+            if let Err(e) = self.chain.rear_feed(None) {
                 eprintln!("recorderd: display: unbinding the rear preview: {e}");
             }
             self.rear = RearPreview::Suspended;
@@ -596,8 +785,16 @@ impl<C: PanelChain> PanelVideo<C> {
         }
         match &self.rear {
             RearPreview::Suspended => {
-                self.rear = match self.chain.rear_feed(true) {
-                    Ok(()) => RearPreview::Ready { shown: false },
+                let fps = self.view_fps();
+                self.rear = match self.chain.rear_feed(Some(fps)) {
+                    Ok(()) => {
+                        self.rear_fps = fps;
+                        RearPreview::Ready { shown: false }
+                    }
+                    Err(e) if fps < FULL_FPS => {
+                        self.rebuild_rear_full(format!("rear preview at {fps} fps: {e}"));
+                        self.rear.clone()
+                    }
                     Err(e) => {
                         eprintln!("recorderd: display: rear preview after a restart: {e}");
                         self.chain.stop_rear();
@@ -624,7 +821,7 @@ impl<C: PanelChain> PanelVideo<C> {
             .expect("stall watch")
             .restarting(true, now);
         if self.preview == Preview::Running {
-            if let Err(e) = self.chain.feed(false) {
+            if let Err(e) = self.chain.feed(None) {
                 eprintln!("recorderd: display: unbinding the preview: {e}");
             }
             self.preview = Preview::Suspended;
@@ -632,33 +829,22 @@ impl<C: PanelChain> PanelVideo<C> {
     }
 
     /// After the front pipeline runs again: the preview is fed again (or built again, if it
-    /// had failed), at the full rate, then slowed down again if the panel is still off.
+    /// had failed), at the rate the layout asks for.
     pub fn resume_front(&mut self) {
-        self.slow = false;
-        let r = match &self.preview {
-            Preview::Running => Ok(()),
-            Preview::Suspended => self.chain.feed(true),
+        let what = "front preview after a restart";
+        match &self.preview {
+            Preview::Running => {}
+            Preview::Suspended => self.bring_up(|c, fps| c.feed(Some(fps)), what),
             Preview::Failed(_) => {
                 self.chain.stop_preview();
-                self.chain.start_preview()
+                self.bring_up(PanelChain::start_preview, what);
             }
-        };
-        self.preview = match r {
-            Ok(()) => Preview::Running,
-            Err(e) => {
-                eprintln!("recorderd: display: front preview after a restart: {e}");
-                self.chain.stop_preview();
-                Preview::Failed(e.to_string())
-            }
-        };
+        }
         let now = self.now_ms();
         self.watch
             .lock()
             .expect("stall watch")
             .restarting(false, now);
-        if self.layout == VideoLayout::Sleep {
-            self.set_slow(true);
-        }
     }
 
     /// Tears everything down (process exit); the panel goes back to its logo layer.
@@ -697,8 +883,28 @@ impl<C: PanelChain> PanelVideo<C> {
             rear_switches: self.rear_switches,
             slow: self.slow,
             sleeps: self.sleeps,
+            fps: match self.preview {
+                Preview::Running => self.fps,
+                _ => 0,
+            },
+            rear_fps: match self.rear {
+                RearPreview::Ready { .. } => self.rear_fps,
+                _ => 0,
+            },
+            rate_error: self.gave_up.as_ref().map(|g| g.why.clone()),
         }
     }
+}
+
+/// Applies a change of the switches to the running panel at once, on the setter's thread.
+pub fn follow<C: PanelChain + 'static>(tune: &Tune, panel: &Arc<Mutex<PanelVideo<C>>>) {
+    let panel = Arc::downgrade(panel);
+    tune.on_change("panel", move || {
+        if let Some(p) = panel.upgrade() {
+            // The switches are read under the lock, so of two changes the later one stays.
+            p.lock().expect("display").retune();
+        }
+    });
 }
 
 /// The engine's view of a shared [`PanelVideo`] (the backend's front restarts share it).
@@ -820,21 +1026,48 @@ mod tests {
     /// Records the MI-level calls.
     #[derive(Default, Clone)]
     struct Fake {
-        calls: Arc<Mutex<Vec<&'static str>>>,
+        calls: Arc<Mutex<Vec<String>>>,
         fail_preview: bool,
         fail_feed: bool,
         fail_pace: bool,
         fail_rear: bool,
         fail_visible: bool,
+        /// Every bind below the full rate fails, whichever call makes it.
+        fail_below_full: bool,
     }
 
     impl Fake {
-        fn calls(&self) -> Vec<&'static str> {
+        fn calls(&self) -> Vec<String> {
             self.calls.lock().unwrap().clone()
         }
-        fn log(&self, c: &'static str) {
-            self.calls.lock().unwrap().push(c);
+        fn log(&self, c: impl Into<String>) {
+            self.calls.lock().unwrap().push(c.into());
         }
+        fn bind(&self, call: &str, fps: u32, fail: bool) -> io::Result<()> {
+            // The full rate is what the calls of before had: named without a number.
+            self.log(match fps {
+                FULL_FPS => call.to_owned(),
+                fps => format!("{call} {fps}"),
+            });
+            if fail || (self.fail_below_full && fps < FULL_FPS) {
+                Err(io::Error::other(format!("{call} failed")))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    /// Switches of a test's own, set to `list` (`""`: the defaults).
+    fn tune(list: &str) -> &'static Tune {
+        let t: &'static Tune = Box::leak(Box::new(Tune::new()));
+        if !list.is_empty() {
+            t.set(list).unwrap();
+        }
+        t
+    }
+
+    fn start(fake: &Fake, tune: &'static Tune) -> PanelVideo<Fake> {
+        PanelVideo::start(fake.clone(), tune).unwrap()
     }
 
     impl PanelChain for Fake {
@@ -842,29 +1075,20 @@ mod tests {
             self.log("start_base");
             Ok(())
         }
-        fn start_preview(&mut self) -> io::Result<()> {
-            self.log("start_preview");
-            if self.fail_preview {
-                Err(io::Error::other("DIVP 12 failed"))
-            } else {
-                Ok(())
+        fn start_preview(&mut self, fps: u32) -> io::Result<()> {
+            self.bind("start_preview", fps, self.fail_preview)
+        }
+        fn feed(&mut self, fps: Option<u32>) -> io::Result<()> {
+            match fps {
+                Some(fps) => self.bind("feed on", fps, self.fail_feed),
+                None => {
+                    self.log("feed off");
+                    Ok(())
+                }
             }
         }
-        fn feed(&mut self, on: bool) -> io::Result<()> {
-            self.log(if on { "feed on" } else { "feed off" });
-            if on && self.fail_feed {
-                Err(io::Error::other("bind failed"))
-            } else {
-                Ok(())
-            }
-        }
-        fn pace(&mut self, slow: bool) -> io::Result<()> {
-            self.log(if slow { "pace slow" } else { "pace full" });
-            if self.fail_pace {
-                Err(io::Error::other("bind failed"))
-            } else {
-                Ok(())
-            }
+        fn pace(&mut self, fps: u32) -> io::Result<()> {
+            self.bind("pace", fps, self.fail_pace)
         }
         fn stop_preview(&mut self) {
             self.log("stop_preview");
@@ -872,13 +1096,8 @@ mod tests {
         fn stop_base(&mut self) {
             self.log("stop_base");
         }
-        fn start_rear(&mut self) -> io::Result<()> {
-            self.log("start_rear");
-            if self.fail_rear {
-                Err(io::Error::other("DIVP 13 failed"))
-            } else {
-                Ok(())
-            }
+        fn start_rear(&mut self, fps: u32) -> io::Result<()> {
+            self.bind("start_rear", fps, self.fail_rear)
         }
         fn rear_visible(&mut self, on: bool) -> io::Result<()> {
             self.log(if on { "rear show" } else { "rear hide" });
@@ -888,9 +1107,17 @@ mod tests {
                 Ok(())
             }
         }
-        fn rear_feed(&mut self, on: bool) -> io::Result<()> {
-            self.log(if on { "rear feed on" } else { "rear feed off" });
-            Ok(())
+        fn rear_feed(&mut self, fps: Option<u32>) -> io::Result<()> {
+            match fps {
+                Some(fps) => self.bind("rear feed on", fps, false),
+                None => {
+                    self.log("rear feed off");
+                    Ok(())
+                }
+            }
+        }
+        fn rear_pace(&mut self, fps: u32) -> io::Result<()> {
+            self.bind("rear pace", fps, self.fail_pace)
         }
         fn stop_rear(&mut self) {
             self.log("stop_rear");
@@ -898,16 +1125,16 @@ mod tests {
     }
 
     /// Calls that bind, unbind, create or destroy anything.
-    fn chain_calls(calls: &[&str]) -> usize {
+    fn chain_calls(calls: &[String]) -> usize {
         calls
             .iter()
-            .filter(|c| !matches!(**c, "rear show" | "rear hide"))
+            .filter(|c| !matches!(c.as_str(), "rear show" | "rear hide"))
             .count()
     }
 
     fn with_rear() -> (Fake, PanelVideo<Fake>) {
         let fake = Fake::default();
-        let mut p = PanelVideo::start(fake.clone()).unwrap();
+        let mut p = start(&fake, tune(""));
         p.enable_rear(true);
         assert_eq!(fake.calls(), ["start_base", "start_preview", "start_rear"]);
         assert_eq!(p.health().rear, "ready");
@@ -988,11 +1215,11 @@ mod tests {
             fail_rear: true,
             ..Fake::default()
         };
-        let mut p = PanelVideo::start(fake.clone()).unwrap();
+        let mut p = start(&fake, tune(""));
         p.enable_rear(true);
         let h = p.health();
         assert_eq!(
-            (h.rear, h.rear_error.unwrap().contains("DIVP 13")),
+            (h.rear, h.rear_error.unwrap().contains("start_rear")),
             ("failed", true)
         );
         let e = p.show(VideoLayout::Rear).unwrap_err();
@@ -1003,7 +1230,7 @@ mod tests {
             fail_visible: true,
             ..Fake::default()
         };
-        let mut p = PanelVideo::start(fake.clone()).unwrap();
+        let mut p = start(&fake, tune(""));
         p.enable_rear(true);
         p.show(VideoLayout::Front).unwrap();
         assert!(p.show(VideoLayout::Rear).is_err());
@@ -1014,13 +1241,13 @@ mod tests {
         assert_eq!(fake.calls().len(), 5, "a failed rear is left alone");
         // The rear camera was down at the start: built at its first good restart.
         let fake = Fake::default();
-        let mut p = PanelVideo::start(fake.clone()).unwrap();
+        let mut p = start(&fake, tune(""));
         p.enable_rear(false);
         assert_eq!(p.health().rear, "waiting");
         assert!(p.show(VideoLayout::Rear).is_err());
         p.resume_rear(true);
         assert_eq!(p.health().rear, "ready");
-        assert!(fake.calls().contains(&"start_rear"));
+        assert!(fake.calls().contains(&"start_rear".to_owned()));
     }
 
     #[test]
@@ -1055,7 +1282,7 @@ mod tests {
     #[test]
     fn layout_changes_never_touch_the_chain() {
         let fake = Fake::default();
-        let mut p = PanelVideo::start(fake.clone()).unwrap();
+        let mut p = start(&fake, tune(""));
         assert_eq!(
             fake.calls(),
             ["start_base", "start_preview"],
@@ -1088,7 +1315,7 @@ mod tests {
     /// Without `--display-rear`, `rear` is refused as before and nothing is built.
     #[test]
     fn rear_is_unsupported_and_keeps_the_last_layout() {
-        let mut p = PanelVideo::start(Fake::default()).unwrap();
+        let mut p = start(&Fake::default(), tune(""));
         p.show(VideoLayout::FrontRear).unwrap();
         let e = p.show(VideoLayout::Rear).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::Unsupported);
@@ -1098,7 +1325,7 @@ mod tests {
     #[test]
     fn a_front_restart_only_unfeeds_and_feeds_the_preview() {
         let fake = Fake::default();
-        let mut p = PanelVideo::start(fake.clone()).unwrap();
+        let mut p = start(&fake, tune(""));
         p.show(VideoLayout::Front).unwrap();
         p.suspend_front();
         assert_eq!(p.health().preview, "suspended");
@@ -1127,17 +1354,17 @@ mod tests {
             fail_preview: true,
             ..Fake::default()
         };
-        let mut p = PanelVideo::start(fake.clone()).unwrap();
+        let mut p = start(&fake, tune(""));
         let h = p.health();
         assert_eq!((h.running, h.preview), (true, "failed"));
-        assert!(h.preview_error.unwrap().contains("DIVP 12"));
+        assert!(h.preview_error.unwrap().contains("start_preview"));
         p.show(VideoLayout::Off).unwrap();
         assert!(p.show(VideoLayout::Front).is_err(), "the shell goes opaque");
-        let mut p = PanelVideo::start(Fake {
+        let fake = Fake {
             fail_feed: true,
             ..Fake::default()
-        })
-        .unwrap();
+        };
+        let mut p = start(&fake, tune(""));
         p.suspend_front();
         p.resume_front();
         assert_eq!(p.health().preview, "failed");
@@ -1146,7 +1373,7 @@ mod tests {
 
     #[test]
     fn a_stall_is_in_status_and_refuses_a_picture() {
-        let mut p = PanelVideo::start(Fake::default()).unwrap();
+        let mut p = start(&Fake::default(), tune(""));
         p.show(VideoLayout::FrontRear).unwrap();
         let now = p.now_ms();
         let msg = p.watch().lock().unwrap().line(now, NOT_FINISHED);
@@ -1170,7 +1397,7 @@ mod tests {
     #[test]
     fn sleep_slows_the_preview_and_any_other_layout_restores_it() {
         let fake = Fake::default();
-        let mut p = PanelVideo::start(fake.clone()).unwrap();
+        let mut p = start(&fake, tune(""));
         p.show(VideoLayout::Front).unwrap();
         p.show(VideoLayout::Sleep).unwrap();
         p.show(VideoLayout::Sleep).unwrap();
@@ -1179,10 +1406,7 @@ mod tests {
         assert!(!p.health().slow, "menus need the full rate");
         p.show(VideoLayout::Sleep).unwrap();
         p.show(VideoLayout::FrontRearHigh).unwrap();
-        assert_eq!(
-            &fake.calls()[2..],
-            ["pace slow", "pace full", "pace slow", "pace full"]
-        );
+        assert_eq!(&fake.calls()[2..], ["pace 5", "pace", "pace 5", "pace"]);
         // Scrambled layouts with sleep among them: pace calls alternate, nothing else.
         let mut x = 777u32;
         let mut slow = false;
@@ -1202,7 +1426,7 @@ mod tests {
         assert!(calls[2..].windows(2).all(|w| w[0] != w[1]), "only changes");
         assert_eq!(
             p.health().sleeps as usize,
-            calls[2..].iter().filter(|c| **c == "pace slow").count()
+            calls[2..].iter().filter(|c| *c == "pace 5").count()
         );
         assert_eq!(p.health().slow, slow);
         // A refused rear while asleep still brings the full rate back (the panel is on).
@@ -1224,11 +1448,11 @@ mod tests {
             fail_pace: true,
             ..Fake::default()
         };
-        let mut p = PanelVideo::start(fake.clone()).unwrap();
+        let mut p = start(&fake, tune(""));
         p.show(VideoLayout::Sleep).unwrap();
         assert_eq!(
             &fake.calls()[2..],
-            ["pace slow", "stop_preview", "start_preview"]
+            ["pace 5", "stop_preview", "start_preview"]
         );
         let h = p.health();
         assert_eq!((h.preview, h.slow), ("running", false));
@@ -1236,29 +1460,23 @@ mod tests {
         assert_eq!(fake.calls().len(), 5, "already at the full rate");
     }
 
-    /// A front restart while the panel is off feeds the preview at the full rate, then slows it
-    /// down again; `sleep` asked for during the restart waits for it.
+    /// A front restart while the panel is off feeds the preview slowly again, with no unbind of
+    /// its own; `sleep` asked for during the restart waits for it.
     #[test]
-    fn a_front_restart_while_asleep_slows_the_preview_again() {
+    fn a_front_restart_while_asleep_feeds_the_preview_slowly_again() {
         let fake = Fake::default();
-        let mut p = PanelVideo::start(fake.clone()).unwrap();
+        let mut p = start(&fake, tune(""));
         p.show(VideoLayout::Sleep).unwrap();
         p.suspend_front();
         p.resume_front();
-        assert_eq!(
-            &fake.calls()[2..],
-            ["pace slow", "feed off", "feed on", "pace slow"]
-        );
+        assert_eq!(&fake.calls()[2..], ["pace 5", "feed off", "feed on 5"]);
         assert!(p.health().slow);
         p.show(VideoLayout::Front).unwrap();
         p.suspend_front();
         p.show(VideoLayout::Sleep).unwrap();
         assert!(!p.health().slow, "nothing to pace while suspended");
         p.resume_front();
-        assert_eq!(
-            &fake.calls()[6..],
-            ["pace full", "feed off", "feed on", "pace slow"]
-        );
+        assert_eq!(&fake.calls()[5..], ["pace", "feed off", "feed on 5"]);
         assert!(p.health().slow);
     }
 
@@ -1267,17 +1485,256 @@ mod tests {
     #[test]
     fn sleep_during_a_stall_keeps_the_full_rate() {
         let fake = Fake::default();
-        let mut p = PanelVideo::start(fake.clone()).unwrap();
+        let mut p = start(&fake, tune(""));
         let now = p.now_ms();
         p.watch().lock().unwrap().line(now, NOT_FINISHED);
         p.show(VideoLayout::Sleep).unwrap();
         assert_eq!(fake.calls().len(), 2);
         let fake = Fake::default();
-        let mut p = PanelVideo::start(fake.clone()).unwrap();
+        let mut p = start(&fake, tune(""));
         p.show(VideoLayout::Sleep).unwrap();
         let now = p.now_ms();
         p.watch().lock().unwrap().line(now, NOT_FINISHED);
         assert!(p.show(VideoLayout::Front).is_err());
-        assert_eq!(&fake.calls()[2..], ["pace slow", "pace full"]);
+        assert_eq!(&fake.calls()[2..], ["pace 5", "pace"]);
+    }
+
+    /// Each layout has its rate; the preview is bound again only when that changes.
+    #[test]
+    fn each_layout_is_fed_at_its_rate() {
+        let fake = Fake::default();
+        let mut p = start(&fake, tune("display_fps=15,display_off_fps=10"));
+        assert_eq!(fake.calls(), ["start_base", "start_preview 15"]);
+        for l in [
+            VideoLayout::Front,
+            VideoLayout::FrontRear,
+            VideoLayout::FrontRearHigh,
+        ] {
+            p.show(l).unwrap();
+        }
+        // Refused, but the panel is on.
+        assert!(p.show(VideoLayout::Rear).is_err());
+        assert_eq!(fake.calls().len(), 2);
+        for (l, fps, slow) in [
+            (VideoLayout::Off, 10, false),
+            (VideoLayout::Off, 10, false),
+            (VideoLayout::Sleep, 5, true),
+            (VideoLayout::Off, 10, false),
+            (VideoLayout::Front, 15, false),
+            (VideoLayout::Sleep, 5, true),
+            (VideoLayout::Front, 15, false),
+        ] {
+            p.show(l).unwrap();
+            let h = p.health();
+            assert_eq!((h.fps, h.slow), (fps, slow), "{l:?}");
+        }
+        assert_eq!(
+            &fake.calls()[2..],
+            [
+                "pace 10", "pace 5", "pace 10", "pace 15", "pace 5", "pace 15"
+            ]
+        );
+        assert_eq!(p.health().sleeps, 2);
+        // The same rate for both: a menu makes no call, as at the defaults.
+        let fake = Fake::default();
+        let mut p = start(&fake, tune("display_fps=15,display_off_fps=15"));
+        for _ in 0..50 {
+            p.show(VideoLayout::Off).unwrap();
+            p.show(VideoLayout::FrontRearHigh).unwrap();
+        }
+        assert_eq!(fake.calls().len(), 2);
+    }
+
+    /// `sleep` keeps its own rate and its own mark when the switches are as low.
+    #[test]
+    fn sleep_at_the_rate_of_the_switch_is_still_sleep() {
+        let fake = Fake::default();
+        let mut p = start(&fake, tune("display_fps=5"));
+        p.show(VideoLayout::Front).unwrap();
+        assert!(!p.health().slow);
+        p.show(VideoLayout::Sleep).unwrap();
+        p.show(VideoLayout::Sleep).unwrap();
+        let h = p.health();
+        assert_eq!((h.slow, h.sleeps, h.fps), (true, 1, 5));
+        assert_eq!(fake.calls().len(), 2);
+    }
+
+    /// A switch set while recording counts at once for the layout that shows, and nothing is
+    /// bound for one that does not concern it.
+    #[test]
+    fn a_change_of_the_switches_reaches_the_running_panel_at_once() {
+        let fake = Fake::default();
+        let t = tune("");
+        let p = Arc::new(Mutex::new(start(&fake, t)));
+        follow(t, &p);
+        p.lock().unwrap().show(VideoLayout::Front).unwrap();
+        t.set("display_fps=15").unwrap();
+        assert_eq!(p.lock().unwrap().health().fps, 15);
+        t.set("display_off_fps=10").unwrap();
+        t.set("mic_idle=1").unwrap();
+        assert_eq!(&fake.calls()[2..], ["pace 15"]);
+        p.lock().unwrap().show(VideoLayout::Off).unwrap();
+        t.set("display_off_fps=20,display_fps=30").unwrap();
+        assert_eq!(&fake.calls()[3..], ["pace 10", "pace 20"]);
+        // Asleep: the panel's own rate, until it wakes.
+        p.lock().unwrap().show(VideoLayout::Sleep).unwrap();
+        t.set("display_fps=12").unwrap();
+        assert_eq!(&fake.calls()[5..], ["pace 5"]);
+        // While the front restarts: at its end.
+        p.lock().unwrap().show(VideoLayout::Front).unwrap();
+        p.lock().unwrap().suspend_front();
+        assert_eq!(p.lock().unwrap().health().fps, 0);
+        t.set("display_fps=15").unwrap();
+        p.lock().unwrap().resume_front();
+        assert_eq!(&fake.calls()[6..], ["pace 12", "feed off", "feed on 15"]);
+        // Stopped, or gone: nothing is called.
+        p.lock().unwrap().stop();
+        let n = fake.calls().len();
+        t.set("display_fps=30").unwrap();
+        drop(p);
+        t.set("display_fps=15").unwrap();
+        assert_eq!(fake.calls().len(), n);
+    }
+
+    /// The rear preview takes no more pictures than VDISP puts out: its feed has the rate of
+    /// `display_fps`, bound once, whatever the layout.
+    #[test]
+    fn the_rear_preview_is_fed_at_the_view_rate_whatever_the_layout() {
+        let fake = Fake::default();
+        let t = tune("display_fps=15,display_off_fps=10");
+        let mut p = start(&fake, t);
+        p.enable_rear(true);
+        assert_eq!(fake.calls()[2], "start_rear 15");
+        p.show(VideoLayout::Rear).unwrap();
+        let h = p.health();
+        assert_eq!((h.rear, h.fps, h.rear_fps), ("shown", 15, 15));
+        p.show(VideoLayout::Off).unwrap();
+        p.show(VideoLayout::Front).unwrap();
+        p.show(VideoLayout::Rear).unwrap();
+        assert_eq!(
+            &fake.calls()[3..],
+            ["rear show", "pace 10", "pace 15", "rear hide", "rear show"]
+        );
+        // Another rate while it shows, then a rear restart.
+        t.set("display_fps=20").unwrap();
+        p.retune();
+        p.suspend_rear();
+        assert_eq!(p.health().rear_fps, 0);
+        p.resume_rear(true);
+        assert_eq!(
+            &fake.calls()[8..],
+            [
+                "pace 20",
+                "rear pace 20",
+                "rear hide",
+                "rear feed off",
+                "rear feed on 20",
+                "rear show"
+            ]
+        );
+        assert_eq!((p.health().rear, p.health().rear_fps), ("shown", 20));
+    }
+
+    /// A bind that fails at a lower rate leaves the panel as it was before the switches, front
+    /// and rear, until a switch is changed; the failure is not repeated at every request.
+    #[test]
+    fn a_rate_that_cannot_be_bound_is_given_up_for_the_full_one() {
+        let fake = Fake {
+            fail_below_full: true,
+            ..Fake::default()
+        };
+        let t = tune("display_fps=15,display_off_fps=10");
+        let mut p = start(&fake, t);
+        assert_eq!(
+            fake.calls(),
+            [
+                "start_base",
+                "start_preview 15",
+                "stop_preview",
+                "start_preview"
+            ]
+        );
+        let h = p.health();
+        assert_eq!((h.preview, h.fps), ("running", 30));
+        assert!(h.rate_error.unwrap().contains("15 fps"));
+        p.enable_rear(true);
+        for l in ALL {
+            p.show(l).unwrap();
+        }
+        p.suspend_front();
+        p.resume_front();
+        assert_eq!(
+            &fake.calls()[4..],
+            ["start_rear", "rear show", "feed off", "feed on"]
+        );
+        // Another value is tried, and given up again.
+        t.set("display_fps=20").unwrap();
+        p.retune();
+        p.retune();
+        assert_eq!(
+            &fake.calls()[8..],
+            ["pace 20", "stop_preview", "start_preview"]
+        );
+        assert!(p.health().rate_error.unwrap().contains("20 fps"));
+        t.set("display_fps=30,display_off_fps=30").unwrap();
+        p.retune();
+        assert_eq!(p.health().rate_error, None);
+    }
+
+    /// The same for the rear's own bind: built again at the full rate, and shown as it was.
+    #[test]
+    fn a_rear_rate_that_cannot_be_bound_is_given_up_too() {
+        let (fake, mut p) = with_rear();
+        p.show(VideoLayout::Rear).unwrap();
+        p.chain.fail_pace = true;
+        // Only the rear has a change to make.
+        p.fps = 15;
+        p.tune.set("display_fps=15").unwrap();
+        p.retune();
+        assert_eq!(
+            &fake.calls()[4..8],
+            ["rear pace 15", "stop_rear", "start_rear", "rear show"]
+        );
+        let h = p.health();
+        assert_eq!((h.rear, h.rear_fps), ("shown", 30));
+        assert_eq!(h.fps, 30, "and the front with it");
+    }
+
+    /// A preview that cannot be built at any rate is not the switch's fault.
+    #[test]
+    fn a_preview_that_fails_at_the_full_rate_too_keeps_the_switches() {
+        let fake = Fake {
+            fail_preview: true,
+            ..Fake::default()
+        };
+        let p = start(&fake, tune("display_fps=15"));
+        let h = p.health();
+        assert_eq!((h.preview, h.fps, h.rate_error), ("failed", 0, None));
+    }
+
+    /// A stall at a lower rate: nothing is bound while it lasts, by a layout or by a switch,
+    /// and the full rate holds after it.
+    #[test]
+    fn a_stall_gives_the_lower_rate_up_once_it_is_over() {
+        let fake = Fake::default();
+        let t = tune("display_fps=15,display_off_fps=10");
+        let mut p = start(&fake, t);
+        p.show(VideoLayout::Front).unwrap();
+        let now = p.now_ms();
+        p.watch().lock().unwrap().line(now, NOT_FINISHED);
+        assert!(p.show(VideoLayout::Front).is_err());
+        p.show(VideoLayout::Off).unwrap();
+        p.retune();
+        assert_eq!(fake.calls().len(), 2, "no unbind in a stall");
+        assert!(p.health().rate_error.unwrap().contains("stalled"));
+        *p.watch().lock().unwrap() = StallWatch::default();
+        p.show(VideoLayout::Off).unwrap();
+        p.show(VideoLayout::Front).unwrap();
+        assert_eq!(&fake.calls()[2..], ["pace"]);
+        // Set again: tried again.
+        t.set("display_fps=20").unwrap();
+        p.retune();
+        assert_eq!(&fake.calls()[3..], ["pace 20"]);
+        assert_eq!(p.health().rate_error, None);
     }
 }
