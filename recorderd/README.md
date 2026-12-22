@@ -84,6 +84,7 @@ The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the
 | `tests/feed_rear_absent.rs` | R20 with R19: a rear camera that is not recorded still reaches the engine (the picture guard counts its bytes), but uses none of the queue budget, makes no other stream drop, and what the queue cannot take of it is not counted as a drop: the ledger counts it as not recorded, never as lost. |
 | `tests/feed_read_mode.rs` | `pipeline.feeds.<stream>.read` from the feed's start ("Cached ring read"). Four sources that deliver nothing (as the rear source does while the rear camera has no channel): right after `start_media_feeds` each stream shows the read its source was asked for (`verify`, `cached`, and `direct` for a source without a ring), whether the cached mapping is there, and the ring's size, with `fed` 0. Before, all four read `direct`, `false` and a ring of 0 bytes until a first access unit or error. |
 | `tests/stamp_speed.rs` | The stamp's speed follows every GPS fix: a fix whose speed reads differently on the stamp goes to the backend between the once-a-second frames, a fix that reads the same does not, nor any while not recording or with the speed off. |
+| `src/hal/panel.rs` (unit tests) | The panel's video path against a recorder of the chain's calls (CAMERA-ISSUES R18): 1000 layout changes at the default rates bind and unbind nothing, `sleep` and back is one call each, a front or rear restart unfeeds and feeds, the rear switches only its overlay channel, stall reports. The rates of `display_fps` and `display_off_fps`: each layout has its own, a call only when the rate changes, a switch set while recording counts at once (or after the restart under way), the rear's feed follows `display_fps` and no layout, a bind that fails at a lower rate and a stall there end at 30 until a switch changes, and nothing is bound during the stall. |
 | `tests/encryption.rs` | S7 prototype: round trip, cut files open to a playable prefix, tampering, reordering and record transplant are detected. |
 
 ## Architecture
@@ -572,7 +573,8 @@ microphone's reads, a bind. An unbind is different: `MI_SYS_UnBindChnPort` waits
 lock until the tasks of the port it unbinds are finished, asleep 10 ms at a time, and
 nothing in the code ends that wait. recorderd unbinds when it restarts a camera's chain
 (every bind of that camera, and its preview), when the panel goes to `sleep` and when it
-comes back (one unbind and one bind each), when a preview is built again after a display
+comes back (one unbind and one bind each), when the layout changes between two that have
+different rates (`display_fps`, `display_off_fps`), when a preview is built again after a display
 stall, and when a stream's frame rate changes. So while the rear chain is restarted a
 front feed can sit in `MI_SYS_FlushInvCache` with a pack in hand for as long as an unbind
 takes, up to twice a pack, while the encoder goes on filling its ring (an estimated 0.4 to
@@ -1202,8 +1204,9 @@ it works as it did before the switch existed, and any switch can be set back to 
 | `engine_batch_ms` | 0–100 | 0 | how long the engine lets inputs collect before it takes them; 0: it wakes for each |
 | `mic_idle` | 0, 1 | 0 | 1: the microphone is not read while sound recording is off |
 
-**Nothing reads them yet**: they are parsed, checked, shown and settable, and the changes that
-use them follow one by one.
+**`ae`, `engine_batch_ms` and `mic_idle` are not read yet**: they are parsed, checked, shown
+and settable, and the changes that use them follow one by one. `display_fps` and
+`display_off_fps` are "The panel's frame rate" below.
 
 - `recorderd run --tune ae=pace,display_fps=15`, or `tune=ae=pace,display_fps=15` in
   `/data/recorder`, which `dtt-recorderd` passes on, in every image. A list with an unknown key
@@ -1216,6 +1219,51 @@ use them follow one by one.
   changes count (empty so far). Bench runs only, by the rule of `lab_card_stall`: it answers
   `unavailable` unless recorderd runs with `--lab-card-stall` ("Card stall on request").
 - The status with detail has the same `values` and `counters` as `pipeline.tune`.
+
+#### The panel's frame rate
+
+`display_fps` is the rate at which VPE port 1 is bound to DIVP 12, the panel's preview
+(`hal/panel.rs`), while the layout has a picture, `rear` included; `display_off_fps` the rate
+for `off` (menus, the Speed and Clock views). `sleep` stays at 5. Recording, live view and
+Android Auto take other outputs and keep theirs.
+
+- The preview is bound again (one unbind, one bind) only when the rate changes: at the
+  defaults for `sleep` and back, as before; with the two rates different also each time a menu
+  opens or closes, and every unbind holds `MI_SYS`'s lock ("The `MI_SYS` lock"). Two equal
+  rates leave the menus without a call.
+- A front restart feeds the preview at the layout's rate at once, `sleep` too (before, at 30
+  and then again at 5).
+- `lab_tune` applies at once to the running panel, before it answers; while a camera restarts,
+  at the end of the restart; during a display stall, at the next `video` request after it.
+- `status` `display.out`: `fps` and `rear_fps` are what the previews are bound at (0: not fed).
+- **Falling back.** A bind that fails at a lower rate is made again at 30, and a stall that MI
+  reports while the preview is fed slower than 30 (`sleep` apart) changes nothing while it
+  lasts; after either, both rates are left aside for 30 until one of them is changed. It is
+  said once (`recorderd: display: display_fps=15 and display_off_fps=10 are left aside for 30
+  fps …`) and `display.out.rate_error` has the reason.
+- At 1080p60 the bind is still told 30 for the source, as before, so the panel probably gets
+  twice the number set. Not checked.
+
+**The delay it adds.** Calculated, not measured. The panel takes a new picture every 67 ms at
+15 and every 100 ms at 10, against 33 ms: what it shows is up to that much older than the
+chain itself makes it, on average 17 ms more than today at 15 and 33 ms at 10, at most 33 and
+67 ms. The shell's frame buffer reaches the panel with the video frames, so menus and the
+clock have the same delay.
+
+The rear full screen has more, because the rear's pictures do not arrive together with the
+front's. From reading `mi_vdisp.ko` (2.2.31ww; not seen running): VDISP puts a canvas out when
+the front's picture has arrived, or 33 ms after the last one if something wakes it; a channel
+with nothing new is repeated from the canvas before, not black; and of the overlay channel it
+keeps up to three pictures, shows the oldest first and takes no more. With 25 rear pictures a
+second against 15 canvases those three places would fill, the picture would be up to 200 ms
+old, and DIVP 13 would hold on to buffers of the rear DIVP, whose output the rear encoder
+records. So below 25 the rear preview's own feed (DIVP 1 → DIVP 13) has the rate of
+`display_fps` too. It is bound at that rate once, whatever the layout, and again only when the
+switch is changed while recording. A rear picture is then at most 147 ms old at 15 (80 ms to
+the next one taken, 67 ms to the next canvas) and 220 ms at 10, against 73 ms today, plus one
+canvas if VDISP has a second one waiting; to that comes what the camera, the decoder and the
+panel take, as today. For someone who reverses by that picture: at 5 km/h the car goes 10 cm
+in the 74 ms more at 15, 20 cm in the 147 ms more at 10.
 
 ### Forced restarts (bench runs only)
 
@@ -1637,7 +1685,7 @@ One command per line (≤ 256 bytes), one JSON line back: `{"ok":true,…}` or
 | `photo` | `{"ok":true,"clip_id":…}`; JPEG from both cameras into `Photo/<Camera>` |
 | `mark` | `{"ok":true,"moment_id":…,"clip_ids_pending":true}`; 30 s before and after |
 | `mic on` / `mic off` | the `audio` setting; takes effect from the next clip |
-| `video front+rear` / `video front+rear-high` / `video front` / `video rear` / `video off` / `video sleep` | what the screen's video layer shows (the rear picture at CONTRACTS "Rear picture-in-picture"); recording is unaffected. With `--display` no layout change touches the MI chain: the front preview is bound at start and stays bound, `off` relies on the shell's opaque views (CAMERA-ISSUES R18). `sleep` is `off` with the panel blanked: VPE port 1 → DIVP 12 is bound again at 5 fps instead of 30 (one unbind, one bind; the rest of the chain stays), and any other layout binds it back at 30 before it answers (`status` `display.out.slow`, `sleeps`; `hal/panel.rs`). `rear` answers `unsupported` unless `run --display --display-rear` built the rear full screen (below; `unavailable` while the rear camera restarts or its preview failed); the inset layouts show the front alone. A layout with a picture answers `unavailable` while the preview is down or a display stall is active |
+| `video front+rear` / `video front+rear-high` / `video front` / `video rear` / `video off` / `video sleep` | what the screen's video layer shows (the rear picture at CONTRACTS "Rear picture-in-picture"); recording is unaffected. With `--display` no layout change but one to another frame rate touches the MI chain: the front preview is bound at start and stays bound, `off` relies on the shell's opaque views (CAMERA-ISSUES R18). `sleep` is `off` with the panel blanked: VPE port 1 → DIVP 12 is bound again at 5 fps instead of 30 (one unbind, one bind; the rest of the chain stays), and any other layout binds it back at its rate before it answers: 30, or what `display_fps` and `display_off_fps` say ("The panel's frame rate"; `status` `display.out.slow`, `sleeps`, `fps`; `hal/panel.rs`). `rear` answers `unsupported` unless `run --display --display-rear` built the rear full screen (below; `unavailable` while the rear camera restarts or its preview failed); the inset layouts show the front alone. A layout with a picture answers `unavailable` while the preview is down or a display stall is active |
 
 `display` in `status` (both modes; not an API.md section): `layout` (the last `video` asked for,
 or `null`) and `out`, `null` without `--display`, else `running`, `preview`
@@ -1647,7 +1695,8 @@ the last 30 s), `module`, `stuck_ms`, `since_s_ago`, `last_report_s_ago`, `repor
 `null`), `stalls` (since start), `restart_reports` (reports within 15 s of a front restart,
 not counted as stalls), `rear` (the rear full screen: `off` without `--display-rear`,
 `waiting` for the rear camera, `ready`, `shown`, `suspended` during a rear restart, `failed`
-with `rear_error`) and `rear_switches` (VDISP channel 16 calls since start). The first report of each stall is logged as `recorderd: display stalled:
+with `rear_error`), `rear_switches` (VDISP channel 16 calls since start), `slow` and `sleeps`
+(`sleep`), and `fps`, `rear_fps` and `rate_error` ("The panel's frame rate"). The first report of each stall is logged as `recorderd: display stalled:
 …`; recorderd reads them from `/dev/kmsg`.
 
 ### Rear full screen on the camera display (`--display-rear`)
@@ -1663,6 +1712,7 @@ bind or unbind). Channel 0 and the front preview are never touched, so VDISP alw
 front as a source (CAMERA-ISSUES R18). A rear restart (the no-video watchdog) hides the rear and
 unbinds DIVP 1 → DIVP 13 before the rear pipeline is destroyed, and binds it again after. Any
 failed rear call leaves the rear `failed` (refused, the front shows) until the next rear restart.
+Its rate and its delay with `display_fps` below 25: "The panel's frame rate".
 Code: `hal/panel.rs` (the state machine, unit tests), `hal/sigmastar/display.rs` (MI calls).
 
 What only the camera can show: that VDISP composites channel 16 over channel 0 at the whole
