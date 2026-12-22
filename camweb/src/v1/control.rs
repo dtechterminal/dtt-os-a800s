@@ -16,7 +16,7 @@ use super::http::{ApiError, HResult, invalid_value, json as json_resp, not_found
 use super::store::{self, Prefs};
 use super::{V1, ctx_of, recorder, require_auth, speedcams, watermark};
 use crate::hotspot::HotspotInfo;
-use crate::live::{LiveCtl, LiveError, SESSION_LIMIT, WRITE_TIMEOUT, handle_live};
+use crate::live::{LiveCtl, LiveError, SESSION_LIMIT, StopReason, WRITE_TIMEOUT, handle_live};
 use crate::logx::log;
 use crate::router::{BoxFut, Params, Req};
 use crate::settings::Setting;
@@ -111,40 +111,38 @@ pub fn live(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFut 
         if cam != "front" && cam != "rear" {
             return Err(not_found("camera is front or rear"));
         }
-        let heat_step = {
+        let rear = cam == "rear";
+        let rear_state = |g: &super::Inner| -> Option<String> {
+            g.hub.status.cameras.as_ref()?.rear.as_ref()?.state.clone()
+        };
+        let check = {
             let s = s.clone();
             move || {
                 let g = s.v1.lock();
-                g.hub
-                    .status
-                    .thermal
-                    .as_ref()
-                    .and_then(|t| t.step)
-                    .unwrap_or(0)
+                let hot = g.hub.status.thermal.as_ref().and_then(|t| t.step) >= Some(2);
+                if hot {
+                    Some(StopReason::Heat)
+                // Only `absent`, not every fault: recorderd ends the stream of a camera it
+                // restarts (`no_signal`) itself, and the client may ask again sooner then.
+                } else if rear && rear_state(&g).as_deref() == Some("absent") {
+                    Some(StopReason::CameraLost)
+                } else {
+                    None
+                }
             }
         };
-        if heat_step() >= 2 {
+        if check() == Some(StopReason::Heat) {
             return Err(
                 ApiError::new(503, "heat", "live view is off while the camera is hot")
                     .retry_after(60),
             );
         }
-        let rear_absent = {
-            let g = s.v1.lock();
-            g.hub
-                .status
-                .cameras
-                .as_ref()
-                .and_then(|c| c.rear.as_ref())
-                .and_then(|r| r.state.as_deref())
-                .is_some_and(|st| st != "ok")
-        };
-        if cam == "rear" && rear_absent {
+        if rear && rear_state(&s.v1.lock()).is_some_and(|st| st != "ok") {
             return Err(camera_unavailable("the rear camera is not connected"));
         }
         let ctl = LiveCtl {
             cancel: s.v1.cancel_rx(&auth.kid),
-            heat: Arc::new(move || heat_step() >= 2),
+            check: Arc::new(check),
             limit: SESSION_LIMIT,
             write_timeout: WRITE_TIMEOUT,
         };
@@ -565,15 +563,17 @@ pub fn action(s: &AppState, req: &Req) -> HResult {
         "photo" => fifo("capture")?,
         "format_sd" => fifo("app 14")?,
         "reboot" => {
-            s.v1.lock().hub.close_all(close_code::SHUTDOWN);
             s.v1.flush_last_seen();
-            let dev = s.dev.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(1));
-                if let Err(e) = dev.reboot() {
-                    log(&format!("reboot: {e}"));
-                }
-            });
+            // Asked first: a refusal is this request's answer, and the clients stay connected.
+            if let Err(e) = s.dev.reboot() {
+                log(&format!("reboot: {e}"));
+                return Err(ApiError::new(
+                    503,
+                    "unavailable",
+                    "the camera did not restart",
+                ));
+            }
+            s.v1.lock().hub.close_all(close_code::SHUTDOWN);
             return Ok(json_resp(StatusCode::ACCEPTED, &json!({"ok": true})));
         }
         "factory_reset" => {
@@ -836,13 +836,12 @@ pub fn clients(s: &AppState, req: &Req) -> HResult {
 }
 
 /// Revokes a key or session: closes its sockets, streams and downloads, records the event.
-/// Returns false if `kid` was not known.
-pub fn revoke_kid(v1: &V1, kid: &str) -> bool {
+/// `None` if `kid` was not known, else whether the client table without it is on flash. That is
+/// the result of this write, not `last_seen_dirty`: any other client's request sets that too.
+pub fn revoke_kid(v1: &V1, kid: &str) -> Option<bool> {
     let (snap, ev) = {
         let mut g = v1.lock();
-        let Some(i) = g.clients.iter().position(|c| c.kid == kid) else {
-            return false;
-        };
+        let i = g.clients.iter().position(|c| c.kid == kid)?;
         let c = g.clients.remove(i);
         g.verifier.keys_mut().active.remove(kid);
         v1.cancel_kid(&mut g, kid);
@@ -858,22 +857,32 @@ pub fn revoke_kid(v1: &V1, kid: &str) -> bool {
         );
         (v1.clients_snapshot(&mut g), ev)
     };
-    v1.save(store::CLIENTS_FILE, snap);
+    let saved = v1.save(store::CLIENTS_FILE, snap);
     if let Some(e) = ev {
         v1.append_history(&e);
     }
     log(&format!("revoked {kid}"));
-    true
+    Some(saved)
+}
+
+/// The answer to a revocation: with `"saved": false` when `/data` could not be written. The key
+/// is refused from now on, but would work again after a restart unless a later try saves it
+/// ([`V1::flush_last_seen`], every 5 minutes).
+pub fn revoked(saved: bool, mut answer: Value) -> Value {
+    if !saved {
+        answer["saved"] = false.into();
+    }
+    answer
 }
 
 /// `DELETE /api/v1/clients/{kid}`.
 pub fn revoke(s: &AppState, req: &Req) -> HResult {
     s.v1.need("clients")?;
     let kid = req.params.get("kid");
-    if !revoke_kid(&s.v1, kid) {
+    let Some(saved) = revoke_kid(&s.v1, kid) else {
         return Err(not_found("no such client"));
-    }
-    let mut r = ok(&json!({"ok": true}))?;
+    };
+    let mut r = ok(&revoked(saved, json!({"ok": true})))?;
     if req
         .ctx
         .auth
@@ -887,15 +896,20 @@ pub fn revoke(s: &AppState, req: &Req) -> HResult {
 }
 
 /// *Forget all* (camera display): revokes every key and session, rotates the passphrase.
-pub fn forget_all(v1: &V1) -> usize {
+/// Returns how many, and whether the empty client table is on flash.
+pub fn forget_all(v1: &V1) -> (usize, bool) {
     let kids: Vec<String> = v1.lock().clients.iter().map(|c| c.kid.clone()).collect();
+    let mut saved = None;
     for k in &kids {
-        revoke_kid(v1, k);
+        // Each write has the whole table, so the last one counts.
+        saved = revoke_kid(v1, k).or(saved);
     }
+    // Nobody left to revoke, but an earlier revocation may not be on flash yet.
+    let saved = saved.unwrap_or_else(|| v1.flush_last_seen());
     if v1.has("network") || v1.cfg.mock {
         rotate_passphrase(v1);
     } else {
         log("forget all: no netd yet, the hotspot passphrase was not rotated");
     }
-    kids.len()
+    (kids.len(), saved)
 }

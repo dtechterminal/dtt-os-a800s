@@ -1,7 +1,7 @@
 //! API.md §11 against `dtt-updater serve`'s socket protocol (updater/README.md "Socket (for
 //! camweb)"), with stand-ins for the updater and for dtt-supervisor, which starts the updater
-//! on demand (`start:updater`). Upload is staged on the card, or in the `/data` staging when
-//! the card is out; verify and install go to the updater.
+//! on demand (`start:updater`). Upload is staged in RAM, on `/data` or on the card, the first of
+//! them that can be written; verify and install go to the updater.
 
 mod common;
 
@@ -134,13 +134,14 @@ struct Setup {
     ts: TestServer,
     fake: Arc<Fake>,
     data: PathBuf,
+    ram: PathBuf,
 }
 
 fn setup() -> Setup {
     let dir = std::env::temp_dir().join(format!(
         "camweb-updater-{}-{}",
         std::process::id(),
-        rand_suffix()
+        next_suffix()
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -148,30 +149,40 @@ fn setup() -> Setup {
     fake.armed.store(true, Ordering::SeqCst);
     let data = dir.join("data-update");
     std::fs::create_dir_all(&data).unwrap();
+    // Not there yet, as on an image without the RAM disk.
+    let ram = dir.join("ram-update");
     let ts = test_server_opts(Opts {
         updater: Some(camweb::v1::updater::UpdaterCfg {
             socket: dir.join("updater.sock"),
             supervisor: Some(dir.join("supervisor.sock")),
+            ram_staging: Some(ram.clone()),
             data_staging: Some(data.clone()),
         }),
         ..Opts::default()
     });
-    let staging = vec![ts.mock.sd_root().join(".dtt-update"), data.clone()];
+    let staging = vec![
+        ts.mock.sd_root().join(".dtt-update"),
+        data.clone(),
+        ram.clone(),
+    ];
     spawn_supervisor(
         dir.join("supervisor.sock"),
         dir.join("updater.sock"),
         staging,
         fake.clone(),
     );
-    Setup { ts, fake, data }
+    Setup {
+        ts,
+        fake,
+        data,
+        ram,
+    }
 }
 
-fn rand_suffix() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .subsec_nanos() as u64
+/// A number of its own for each test's directory (two tests can read the same clock).
+fn next_suffix() -> usize {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    N.fetch_add(1, Ordering::Relaxed)
 }
 
 fn err(r: &common::Resp) -> (u16, String) {
@@ -222,7 +233,7 @@ fn wait_state(c: &dtt_core::client::ApiClient, want: &str) -> Value {
 /// Upload, verify and install of a slot package through the updater, started on demand.
 #[test]
 fn upload_verify_and_install_go_to_the_updater() {
-    let Setup { ts, fake, .. } = setup();
+    let Setup { ts, fake, data, .. } = setup();
     let p = ts.pair("phone");
     let c = &p.client;
     // Nothing started the updater yet; GET /update does, and reports what it says.
@@ -239,16 +250,12 @@ fn upload_verify_and_install_go_to_the_updater() {
     let sha = sha256_hex(&pkg);
     let r = put(&ts, &p, &sha, &pkg, 0, 100_000);
     assert_eq!(err(&r), (409, "not_armed".into()), "{}", r.text());
-    let staged = ts
-        .mock
-        .sd_root()
-        .join(".dtt-update")
-        .join(format!("{sha}.pkg"));
+    let staged = data.join(format!("{sha}.pkg"));
     assert!(!staged.exists());
     assert_eq!(c.update_status().expect("status").armed, Some(false));
     fake.armed.store(true, Ordering::SeqCst);
 
-    // Chunks are streamed to the card's staging directory.
+    // Chunks are streamed to the staging directory.
     assert_eq!(put(&ts, &p, &sha, &pkg, 0, 100_000).status, 200);
     assert_eq!(std::fs::metadata(&staged).unwrap().len(), 100_000);
     assert_eq!(put(&ts, &p, &sha, &pkg, 100_000, 200_000).status, 200);
@@ -309,11 +316,11 @@ fn upload_verify_and_install_go_to_the_updater() {
     assert_eq!(err(&r), (409, "busy".into()));
 }
 
-/// The updater refuses a package: `failed` with its code, the staged file removed. A card
-/// that is out: the package goes to the `/data` staging.
+/// The updater refuses a package: `failed` with its code, the staged file removed. No card is
+/// needed for an update.
 #[test]
-fn refused_packages_fail_with_the_updater_s_code_and_data_staging_without_a_card() {
-    let Setup { ts, fake, data } = setup();
+fn refused_packages_fail_with_the_updater_s_code_and_no_card_is_needed() {
+    let Setup { ts, fake, data, .. } = setup();
     let p = ts.pair("phone");
     let c = &p.client;
     let mut pkg = b"refuse:rollback\n".to_vec();
@@ -322,11 +329,7 @@ fn refused_packages_fail_with_the_updater_s_code_and_data_staging_without_a_card
     assert_eq!(put(&ts, &p, &sha, &pkg, 0, pkg.len()).status, 200);
     let u = wait_state(c, "failed");
     assert_eq!(u["code"], "rollback", "{u}");
-    let staged = ts
-        .mock
-        .sd_root()
-        .join(".dtt-update")
-        .join(format!("{sha}.pkg"));
+    let staged = data.join(format!("{sha}.pkg"));
     assert!(!staged.exists(), "a refused package is removed");
     assert!(c.update_upload_progress(&sha).expect("progress").is_none());
 
@@ -348,6 +351,52 @@ fn refused_packages_fail_with_the_updater_s_code_and_data_staging_without_a_card
     assert_eq!(fake.starts.load(Ordering::SeqCst), 1);
 }
 
+/// Staging: the RAM disk first; a place where camweb cannot make the file is passed over for the
+/// next one (on the camera only root can write the mounted card, and an update must not end
+/// there).
+#[test]
+fn a_package_is_staged_where_camweb_can_write() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Setup { ts, data, ram, .. } = setup();
+    let p = ts.pair("phone");
+    let c = &p.client;
+    let card = ts.mock.sd_root().join(".dtt-update");
+    let upload = |fill: u8| {
+        let pkg = vec![fill; 40_000];
+        let sha = sha256_hex(&pkg);
+        let r = put(&ts, &p, &sha, &pkg, 0, pkg.len());
+        assert_eq!(r.status, 200, "{}", r.text());
+        wait_state(c, "verified");
+        format!("{sha}.pkg")
+    };
+    // The RAM disk is there, and the others too.
+    std::fs::create_dir_all(&ram).unwrap();
+    let name = upload(1);
+    assert!(ram.join(&name).exists());
+    assert!(!data.join(&name).exists() && !card.join(&name).exists());
+    // RAM cannot be made (a file is in the way), /data/update is there but belongs to someone
+    // else: the card.
+    std::fs::remove_dir_all(&ram).unwrap();
+    std::fs::write(&ram, b"").unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::write(data.join("probe"), b"").is_ok() {
+        eprintln!("running as root: the directory is made unusable another way");
+        std::fs::remove_dir_all(&data).unwrap();
+        std::fs::write(&data, b"").unwrap();
+    }
+    let name = upload(2);
+    assert!(card.join(&name).exists());
+    // And with the card not writable either, the upload says so instead of starting.
+    std::fs::remove_dir_all(&card).unwrap();
+    std::fs::write(&card, b"").unwrap();
+    let pkg = vec![3u8; 1000];
+    let r = put(&ts, &p, &sha256_hex(&pkg), &pkg, 0, pkg.len());
+    assert_eq!(r.status, 500, "{}", r.text());
+    assert!(r.text().contains("staging"), "{}", r.text());
+    std::fs::remove_file(&card).unwrap();
+}
+
 /// An updater that cannot be started: GET /update still answers (without `armed`), an
 /// upload gets 503 `updater_unavailable` and stages nothing.
 #[test]
@@ -359,6 +408,7 @@ fn no_updater_means_503_and_no_armed_field() {
         updater: Some(camweb::v1::updater::UpdaterCfg {
             socket: dir.join("updater.sock"),
             supervisor: None,
+            ram_staging: None,
             data_staging: None,
         }),
         ..Opts::default()

@@ -333,21 +333,40 @@ pub fn time(r: &Recorder, utc_offset_s: i64, source: &str, who: &str) {
 
 // ------------------------------------------------------------------- clock
 
-/// How often recorderd has set the clock from GPS in this run (`clock` op); `None` when it does
-/// not answer.
-pub fn gps_sets(r: &Recorder) -> Option<u64> {
-    r.call(&json!({"op": "clock"}))
-        .ok()
-        .and_then(|v| v.get("gps_sets").and_then(Value::as_u64))
+/// How often recorderd has set the clock from GPS in this run, and whether a fix has agreed
+/// with the clock as it was (`clock` op); `None` when it does not answer.
+pub fn gps_clock(r: &Recorder) -> Option<(u64, bool)> {
+    let v = r.call(&json!({"op": "clock"})).ok()?;
+    Some((v["gps_sets"].as_u64()?, v["gps_agrees"] == true))
 }
 
 // ------------------------------------------------------------------- status
 
-/// The status sections recorderd owns (`recording`, `cameras`, `sd`, `gps`), for the sampler.
-pub fn status(r: &Recorder) -> Option<Value> {
-    r.call(&json!({"op": "status"}))
-        .ok()
-        .and_then(|v| v.get("status").cloned())
+/// recorderd's status for the sampler: the sections ([`owned_sections`] picks its own), and
+/// the heat step it has from powerd (0 when it does not say). The step is a plain number among
+/// the sections: a `thermal` section would replace the temperatures camweb measured.
+pub fn status(r: &Recorder) -> Option<(Value, u8)> {
+    let mut v = r.call(&json!({"op": "status"})).ok()?;
+    let st = v.get_mut("status")?.take();
+    let step = st["heat_step"].as_u64().unwrap_or(0).min(3) as u8;
+    Some((st, step))
+}
+
+/// Whether clients see the heat step (`thermal.step`, `step_name`, `actions`). Off until the
+/// owner has seen the real temperatures in the car: a step of 2 ends live view here
+/// ([`super::control::live`]) and in the app, the rear view in Android Auto with it, and live
+/// view goes on in a hot camera today. Updates are refused from step 2 either way.
+pub const HEAT_STEP_TO_CLIENTS: bool = false;
+
+/// Adds the heat step to the temperatures: powerd's names and actions (powerd/src/heat.rs).
+pub fn set_heat(t: &mut dtt_core::events::ThermalSection, step: u8) {
+    const NAMES: [&str; 4] = ["normal", "warm", "hot", "critical"];
+    const ACTIONS: [&str; 4] = ["screen_dim", "live_off", "downloads_paused", "fps_reduced"];
+    let i = usize::from(step.min(3));
+    t.step = Some(step);
+    t.step_name = Some(NAMES[i].into());
+    let n = [0, 1, 3, 4][i];
+    t.actions = Some(ACTIONS[..n].iter().map(|a| (*a).into()).collect());
 }
 
 /// recorderd's whole status with the instruments' tables in its `pipeline` object (the frame

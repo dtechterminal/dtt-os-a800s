@@ -5,11 +5,12 @@
 //! ([`super::updater`], camweb `-updater-socket`, on demand through the supervisor). Without
 //! it the feature is absent on the camera (501).
 //!
-//! - **Staging.** A package is streamed chunk by chunk to `<sd>/.dtt-update/<sha256>.pkg`, or,
-//!   when the card is missing or has too little room, to `/data/update/<sha256>.pkg`
-//!   (`-update-data-dir`; both are the updater's staging directories). The first chunk
-//!   checks the free space for the whole package (plus 1 MiB) and removes older staged
-//!   packages first; 507 `no_space` when neither place has room.
+//! - **Staging.** A package is streamed chunk by chunk to `<staging>/<sha256>.pkg`. The staging
+//!   directory is the first of these that has room and where camweb can write: the RAM disk
+//!   `/run/dtt-update`, `/data/update` (`-update-data-dir`), the card's `.dtt-update` (all are
+//!   the updater's staging directories). On the camera only root can write the mounted card, so
+//!   it comes last. The first chunk checks the free space for the whole package (plus 1 MiB)
+//!   and removes older staged packages first; 507 `no_space` when no place has room.
 //! - **Completion.** camweb checks the SHA-256 of the whole file, then asks the updater to
 //!   `verify` it: `verified` with the manifest's version, or `failed` with the updater's code
 //!   (the file is then removed).
@@ -46,7 +47,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::http::{ApiError, HResult, invalid_value, json as json_resp, not_found, ok, parse_body};
 use super::updater::{self, CallError, UpdaterCfg};
-use super::{V1, ctx_of};
+use super::{V1, auth, ctx_of};
 use crate::logx::log;
 use crate::router::{BoxFut, Params, Req};
 use crate::state::AppState;
@@ -128,18 +129,21 @@ fn updater_cfg(v1: &V1) -> Option<&UpdaterCfg> {
     v1.cfg.updater.as_ref()
 }
 
-/// The staging directories in the order they are tried: `update_dir` if set, else the card's
-/// `.dtt-update` (when mounted), then the updater's `/data` staging.
+/// The staging directories in the order they are tried: `update_dir` if set, else the
+/// updater's in RAM (where the image has one) and on `/data`, then the card's `.dtt-update`
+/// (when mounted).
 fn staging_dirs(v1: &V1) -> Vec<PathBuf> {
     if let Some(d) = &v1.cfg.update_dir {
         return vec![d.clone()];
     }
     let mut v = Vec::new();
+    if let Some(c) = updater_cfg(v1) {
+        // Only the mounted RAM disk: never a directory of our own making beside it.
+        v.extend(c.ram_staging.clone().filter(|d| d.is_dir()));
+        v.extend(c.data_staging.clone());
+    }
     if v1.dev.sd_mounted() {
         v.push(v1.dev.sd_root().join(".dtt-update"));
-    }
-    if let Some(d) = updater_cfg(v1).and_then(|c| c.data_staging.clone()) {
-        v.push(d);
     }
     v
 }
@@ -178,7 +182,8 @@ fn clean_staged(v1: &V1, keep: Option<&std::path::Path>) {
     }
 }
 
-/// Where a new package of `total` bytes is staged: the first staging directory with room.
+/// Where a new package of `total` bytes is staged: the first staging directory with room where
+/// its file can be made.
 fn pick_staging(v1: &V1, sha: &str, total: u64) -> Result<PathBuf, ApiError> {
     let dirs = staging_dirs(v1);
     if dirs.is_empty() {
@@ -188,18 +193,29 @@ fn pick_staging(v1: &V1, sha: &str, total: u64) -> Result<PathBuf, ApiError> {
     }
     clean_staged(v1, None);
     let need = total + SPACE_MARGIN;
+    let mut full = false;
+    let mut last = None;
     for d in &dirs {
         // An unknown free space (an odd file system) is tried; the write reports a full one.
-        if free_bytes(d).is_none_or(|f| f >= need) {
-            return Ok(d.join(format!("{sha}.pkg")));
+        if free_bytes(d).is_some_and(|f| f < need) {
+            full = true;
+            continue;
+        }
+        let p = d.join(format!("{sha}.pkg"));
+        match std::fs::create_dir_all(d).and_then(|()| std::fs::File::create(&p)) {
+            Ok(_) => return Ok(p),
+            Err(e) => last = Some(e),
         }
     }
-    Err(ApiError::new(
-        507,
-        "no_space",
-        "not enough free space on the SD card or in /data for the package",
-    )
-    .details(json!({"needed_bytes": need})))
+    match last {
+        Some(e) if !full => Err(super::http::internal(format!("staging: {e}"))),
+        _ => Err(ApiError::new(
+            507,
+            "no_space",
+            "not enough free space on the camera for the package",
+        )
+        .details(json!({"needed_bytes": need}))),
+    }
 }
 
 /// 503 `updater_unavailable`: the updater did not answer (or could not be started).
@@ -223,16 +239,11 @@ fn refresh(v1: &V1, cfg: &UpdaterCfg) -> Result<(), CallError> {
     Ok(())
 }
 
+/// 503 `heat` from step 2 (recorderd boots; the status section's step is the mock's).
 fn heat_refusal(v1: &V1) -> Result<(), ApiError> {
-    let step = v1
-        .lock()
-        .hub
-        .status
-        .thermal
-        .as_ref()
-        .and_then(|t| t.step)
-        .unwrap_or(0);
-    if step >= 2 {
+    let g = v1.lock();
+    let shown = g.hub.status.thermal.as_ref().and_then(|t| t.step);
+    if g.heat_step.max(shown.unwrap_or(0)) >= 2 {
         return Err(ApiError::new(503, "heat", "the camera is too hot").retry_after(60));
     }
     Ok(())
@@ -514,16 +525,15 @@ pub fn upload(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFu
         let mut n: u64 = 0;
         let mut err: Option<ApiError> = None;
         loop {
-            use hyper::body::Body as _;
-            let frame =
-                std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)).await;
-            let Some(frame) = frame else { break };
-            let Ok(frame) = frame else {
-                err = Some(super::http::bad_request("upload interrupted"));
-                break;
-            };
-            let Ok(data) = frame.into_data() else {
-                continue;
+            // A phone that left in the middle of the chunk ends here after `body_wait`: the
+            // `Writing` guard must not keep every later upload out.
+            let data = match auth::next_data(&mut body, v1.body_wait()).await {
+                Ok(Some(d)) => d,
+                Ok(None) => break,
+                Err(e) => {
+                    err = Some(e);
+                    break;
+                }
             };
             n += data.len() as u64;
             if n > MAX_CHUNK || offset + n > total {
@@ -631,8 +641,10 @@ fn verify(v1: &V1, path: &std::path::Path, sha: &str) {
     let (got, head) = match res {
         Ok(x) => x,
         Err(e) => {
+            // The card or its reader failed. Kept, the upload would count as complete: the
+            // client could never send the package again.
             log(&format!("update: {e}"));
-            set_state(v1, "failed", None, Some("no_space"), true);
+            fail(v1, path, "io");
             return;
         }
     };

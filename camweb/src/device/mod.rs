@@ -20,6 +20,7 @@ pub trait Device: Send + Sync {
     /// Sets the clock to UTC `unix` seconds (docs/CONTRACTS.md "Camera clock"), and the RTC.
     /// `display` is the same time as "2006-01-02 15:04:05" (UTC).
     fn set_clock(&self, unix: i64, display: &str) -> DevResult<()>;
+    /// Restarts the camera. `Ok` once the restart is under way.
     fn reboot(&self) -> DevResult<()>;
     fn sd_root(&self) -> &Path;
     fn sd_mounted(&self) -> bool;

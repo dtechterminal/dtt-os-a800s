@@ -22,7 +22,7 @@ use std::io::{self, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use dtt_core::speedcams::{
     self as sc, ListError, MAX_GZIP_BYTES, SETTING_ALERTS, SETTING_SPEAK_WHEN_OFF, SETTING_TYPES,
@@ -388,7 +388,11 @@ pub fn apply(v1: &V1, changes: &[(&str, String)]) -> io::Result<()> {
 
 /// Reads a body of at most `max` bytes (drained up to 4× before giving up), then checks its
 /// signed hash. `None` when it was over `max`.
-async fn read_body(req: Request<Incoming>, max: usize) -> Result<Option<Vec<u8>>, ApiError> {
+async fn read_body(
+    req: Request<Incoming>,
+    max: usize,
+    wait: Duration,
+) -> Result<Option<Vec<u8>>, ApiError> {
     let ctx = ctx_of(&req);
     let hint = super::http::hdr(req.headers(), "content-length")
         .and_then(|v| v.trim().parse::<usize>().ok())
@@ -396,16 +400,7 @@ async fn read_body(req: Request<Incoming>, max: usize) -> Result<Option<Vec<u8>>
     let mut buf = Vec::with_capacity(hint.min(max));
     let mut total = 0usize;
     let mut body = req.into_body();
-    loop {
-        use hyper::body::Body as _;
-        let frame = std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)).await;
-        let Some(frame) = frame else { break };
-        let Ok(frame) = frame else {
-            return Err(bad_request("upload interrupted"));
-        };
-        let Ok(data) = frame.into_data() else {
-            continue;
-        };
+    while let Some(data) = super::auth::next_data(&mut body, wait).await? {
         total += data.len();
         if total > max {
             buf = Vec::new();
@@ -451,7 +446,7 @@ pub fn install(s: Arc<AppState>, req: Request<Incoming>, _: Params) -> BoxFut {
         if ct != "application/gzip" && ct != "application/x-gzip" {
             return Err(bad_request("Content-Type must be application/gzip"));
         }
-        let Some(buf) = read_body(req, MAX_GZIP_BYTES).await? else {
+        let Some(buf) = read_body(req, MAX_GZIP_BYTES, s.v1.body_wait()).await? else {
             return Err(ApiError::new(
                 413,
                 "too_large",
@@ -477,7 +472,7 @@ pub fn voice_status(s: &AppState, _: &Req) -> HResult {
 pub fn voice_install(s: Arc<AppState>, req: Request<Incoming>, _: Params) -> BoxFut {
     Box::pin(async move {
         s.v1.need("speedcams")?;
-        let Some(buf) = read_body(req, MAX_PACK_BYTES).await? else {
+        let Some(buf) = read_body(req, MAX_PACK_BYTES, s.v1.body_wait()).await? else {
             return Err(pack_error(PackError::TooLarge));
         };
         let st = s.clone();

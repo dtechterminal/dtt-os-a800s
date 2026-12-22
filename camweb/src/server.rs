@@ -4,7 +4,7 @@
 
 use std::convert::Infallible;
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use hyper::body::Incoming;
@@ -227,8 +227,67 @@ pub async fn handle(app: Arc<App>, req: Request<Incoming>, conn: Option<ConnInfo
     resp
 }
 
+/// Connections one peer address may hold open, and all of them together. The app needs under
+/// ten, a browser six; the hotspot takes eight stations. The first keeps a single device from
+/// locking the owner out, the second bounds camweb's memory and descriptors.
+pub const MAX_CONNS_PER_PEER: usize = 24;
+pub const MAX_CONNS: usize = 64;
+
+/// The peer address of every open connection.
+#[derive(Default)]
+struct Conns(Mutex<Vec<IpAddr>>);
+
+/// One counted connection; dropping it frees its place.
+struct Conn(Arc<Conns>, IpAddr);
+
+impl Conns {
+    fn lock(&self) -> MutexGuard<'_, Vec<IpAddr>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn admit(self: &Arc<Self>, ip: IpAddr) -> Option<Conn> {
+        let mut g = self.lock();
+        if g.len() >= MAX_CONNS || g.iter().filter(|x| **x == ip).count() >= MAX_CONNS_PER_PEER {
+            return None;
+        }
+        g.push(ip);
+        Some(Conn(self.clone(), ip))
+    }
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        let mut g = self.0.lock();
+        if let Some(i) = g.iter().position(|x| *x == self.1) {
+            g.swap_remove(i);
+        }
+    }
+}
+
+/// The kernel gives a connection up after 60 s of data the peer does not acknowledge. By
+/// default it keeps trying for about 15 minutes, and the streams of a phone that lost the
+/// hotspot a few times would use up its [`MAX_CONNS_PER_PEER`]. camweb's own write limits (30 s
+/// for downloads) end a client that merely does not read first.
+#[cfg(target_os = "linux")]
+fn give_up_on_dead_peers(s: &tokio::net::TcpStream) {
+    use std::os::fd::AsRawFd as _;
+    let ms: libc::c_uint = 60_000;
+    // SAFETY: the descriptor is open for the call, and the option is one c_uint.
+    let _ = unsafe {
+        libc::setsockopt(
+            s.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            libc::TCP_USER_TIMEOUT,
+            std::ptr::from_ref(&ms).cast(),
+            size_of::<libc::c_uint>() as libc::socklen_t,
+        )
+    };
+}
+
 /// Serves HTTP/1.1 on `listener` until the task is dropped.
 pub async fn serve(listener: TcpListener, app: Arc<App>) {
+    let conns = Arc::new(Conns::default());
+    let mut full = false;
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(x) => x,
@@ -239,6 +298,16 @@ pub async fn serve(listener: TcpListener, app: Arc<App>) {
                 continue;
             }
         };
+        let ip = canonical_ip(peer.ip());
+        let Some(place) = conns.admit(ip) else {
+            if !std::mem::replace(&mut full, true) {
+                log(&format!("http: too many connections, refusing {ip}"));
+            }
+            continue;
+        };
+        full = false;
+        #[cfg(target_os = "linux")]
+        give_up_on_dead_peers(&stream);
         let _ = stream.set_nodelay(true);
         let conn = stream
             .local_addr()
@@ -246,6 +315,9 @@ pub async fn serve(listener: TcpListener, app: Arc<App>) {
             .map(|local| ConnInfo { local, peer });
         let app = app.clone();
         tokio::spawn(async move {
+            // Until the connection ends (an events WebSocket: until its upgrade; those are
+            // authenticated and limited by the hub).
+            let _place = place;
             let svc = service_fn(move |req| {
                 let app = app.clone();
                 async move { Ok::<_, Infallible>(handle(app, req, conn).await) }
@@ -258,5 +330,34 @@ pub async fn serve(listener: TcpListener, app: Arc<App>) {
                 .with_upgrades()
                 .await;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_peer_cannot_take_every_connection() {
+        let c = Arc::new(Conns::default());
+        let ip = |n: u8| IpAddr::from([192, 168, 1, n]);
+        let mut held: Vec<Conn> = (0..MAX_CONNS_PER_PEER)
+            .map(|_| c.admit(ip(20)).expect("below the limit"))
+            .collect();
+        assert!(c.admit(ip(20)).is_none(), "one more of the same peer");
+        assert!(c.admit(ip(21)).is_some(), "the owner's phone still gets in");
+        // A closed connection frees its place.
+        held.pop();
+        held.push(c.admit(ip(20)).expect("freed"));
+        // All together.
+        for n in 30.. {
+            match c.admit(ip(n)) {
+                Some(x) => held.push(x),
+                None => break,
+            }
+        }
+        assert_eq!(held.len(), MAX_CONNS);
+        drop(held);
+        assert!(c.lock().is_empty());
     }
 }

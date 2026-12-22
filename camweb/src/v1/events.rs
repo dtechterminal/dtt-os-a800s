@@ -505,6 +505,8 @@ pub struct Sampler {
     slow: Status,
     last_slow: Option<Instant>,
     protected_bytes: Option<u64>,
+    /// When recorderd was last asked about the clock.
+    clock_asked: Option<Instant>,
 }
 
 fn nv(v1: &V1, key: &str) -> Option<String> {
@@ -727,15 +729,31 @@ pub fn sample(v1: &V1, sm: &mut Sampler) -> (Status, Vec<EventKind>) {
             progress_pct: g.update.progress_pct,
         });
     }
-    // GPS (recorderd) may have set the clock: at start and after a clock jump.
-    if v1.rec.is_some() && std::mem::take(&mut v1.lock().clock_check) {
-        v1.learn_gps_clock();
+    // GPS (recorderd) may have set the clock, or found it right: at start, after a clock jump,
+    // and every 30 s while nothing has set it.
+    if v1.rec.is_some() {
+        let ask = {
+            let mut g = v1.lock();
+            std::mem::take(&mut g.clock_check)
+                || (!v1.time_valid(&g)
+                    && sm
+                        .clock_asked
+                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(30)))
+        };
+        if ask {
+            sm.clock_asked = Some(Instant::now());
+            v1.learn_gps_clock();
+        }
     }
     // recorderd's own sections (recording, cameras, sd, gps) replace what camweb sampled.
     if let Some(r) = &v1.rec
-        && let Some(rs) = super::recorder::status(r)
+        && let Some((rs, heat_step)) = super::recorder::status(r)
     {
         st.apply(super::recorder::owned_sections(rs));
+        v1.lock().heat_step = heat_step;
+        if super::recorder::HEAT_STEP_TO_CLIENTS {
+            super::recorder::set_heat(st.thermal.get_or_insert_default(), heat_step);
+        }
     }
     // Mock overrides (POST /api/v1/debug/state) win.
     st.apply(v1.lock().mock.overrides.clone());

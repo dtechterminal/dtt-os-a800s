@@ -1,4 +1,5 @@
-//! The real A800S (camweb runs on the camera as root).
+//! The real A800S (camweb runs as its own user; as root when started from the card on stock
+//! firmware).
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -11,21 +12,25 @@ use super::nvconf::{nv_store_paths, parse_nv_get, read_nv_store, valid_nv_token}
 use super::{DevResult, Device};
 use crate::httputil::path_clean;
 use crate::sys::{go_errno, path_err, set_clock, sync};
+use crate::v1::updater::ask_supervisor;
 
 pub struct RealDevice {
     sd: PathBuf,
     rtsp_host: String,
     fifo_path: PathBuf,
+    /// dtt-supervisor's control socket: it reboots the camera for camweb.
+    supervisor: PathBuf,
     /// Serialises nvconf writes and FIFO commands.
     mu: Mutex<()>,
 }
 
 impl RealDevice {
-    pub fn new(sd: &str, rtsp_host: &str) -> RealDevice {
+    pub fn new(sd: &str, rtsp_host: &str, supervisor: PathBuf) -> RealDevice {
         RealDevice {
             sd: PathBuf::from(sd),
             rtsp_host: rtsp_host.to_string(),
             fifo_path: PathBuf::from("/tmp/cardv_fifo"),
+            supervisor,
             mu: Mutex::new(()),
         }
     }
@@ -144,15 +149,22 @@ impl Device for RealDevice {
         Ok(())
     }
 
+    /// Through the supervisor (`reboot`, granted to camweb in services.toml), which stops the
+    /// recorder cleanly first; init syncs after that (inittab). No sync here before asking: a
+    /// hung card would keep the request from ever being sent. camweb's user may not signal
+    /// init, so busybox `reboot` works only where camweb runs as root without a supervisor
+    /// (started from the card on stock firmware); its exit status says so.
     fn reboot(&self) -> DevResult<()> {
+        if self.supervisor.exists() {
+            return ask_supervisor(&self.supervisor, "{\"op\":\"reboot\"}\n")
+                .map_err(|e| e.to_string());
+        }
         sync();
-        Command::new("reboot")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| format!("exec: \"reboot\": {}", go_errno(&e)))
+        match Command::new("reboot").stdin(Stdio::null()).status() {
+            Ok(st) if st.success() => Ok(()),
+            Ok(st) => Err(format!("reboot: {}", exit_text(st))),
+            Err(e) => Err(format!("exec: \"reboot\": {}", go_errno(&e))),
+        }
     }
 
     fn sd_root(&self) -> &Path {

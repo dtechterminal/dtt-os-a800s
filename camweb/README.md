@@ -122,6 +122,18 @@ mode the codes and the QR payload are also logged, and `POST /api/v1/debug/pairi
 `rate_limited` with `Retry-After` on every signed request (API.md §4.7, `SourceLimiter` in
 `src/v1/auth.rs`).
 
+**Bodies that never end.** A phone that walks out of Wi-Fi range sends neither FIN nor RST, and the
+camera has nothing to send while it reads a body, so TCP never notices. Every body goes through
+`auth::next_data`: 30 s without data is an interrupted upload (400), and a JSON body has 30 s as a
+whole (API.md §2.1). An update chunk that ends this way is cut back and the next one is accepted.
+
+**What a stranger can hold.** Someone who knows the hotspot's passphrase but has no key gets the 401
+before the body of a request is read (`auth::may_pass`), and at most 24 connections of one address
+and 64 in all are kept (`server.rs`). The limit per address is the one that matters: with only the
+total, one device could lock the owner out. So that a phone that lost the hotspot a few times does
+not run into its own limit, the kernel drops a connection after 60 s without an acknowledgement
+(`TCP_USER_TIMEOUT`; the default is about 15 minutes).
+
 ### Data directory
 
 `-data` (default `/data`; mock mode: `$TMPDIR/camweb-mock-data`) holds, mode 0700, files 0600, each
@@ -130,7 +142,7 @@ written atomically (temp file, fsync, rename, fsync of the directory):
 | File | Contents |
 |---|---|
 | `device.json` | `camera_id` and the device Ed25519 key (signs incident manifests) |
-| `clients.json` | paired phones (`kid`, name, API key) and browser sessions (token SHA-256, expiry) |
+| `clients.json` | paired phones (`kid`, name, API key) and browser sessions (token SHA-256, expiry). A write that failed is tried again every 5 minutes; a revocation that is not on flash yet says `"saved": false` |
 | `camweb.json` | camweb's own state: time source, UTC offset, `web_on_home_wifi`, hotspot passphrase (mock), installed version (mock) |
 | `history.jsonl` | the last 500 stored events (§5.4) |
 
@@ -175,10 +187,14 @@ below was taken from firmware 2.2.31ww and the official app's DR2800 configurati
   and `/tmp/cgi_config.bin`, `/tmp/net_config.bin` writable), then `MenuSet <prop>=<value>` written to
   `/tmp/cardv_fifo`, which is exactly what `Config.cgi` does. Property names and allowed values are in
   [`src/settings.rs`](src/settings.rs); the v1 setting ids are these property names (API.md §10.1).
+* **Restart camera:** `{"op":"reboot"}` to dtt-supervisor (`-supervisor-socket`; services.toml
+  grants it), which closes the clips first. camweb's own user may not signal init. Without a
+  supervisor (started from the card on stock firmware, as root) it runs busybox `reboot`.
 * **Recorder:** `rec 0/1`, `capture`, `app 14` (format), `FactoryReset 0`, `rtsp 1/0` on the FIFO.
 * **Live:** live555 RTSP at `rtsp://127.0.0.1/liveRTSP/av0` (front) / `av1` (rear), TCP-interleaved.
   camweb turns the streamer on while someone is watching and off 20 s after the last viewer leaves.
-  v1 stop rules: heat step 2, 5 s without reading, 10-minute sessions, revocation.
+  v1 stop rules: heat step 2 (mock mode only for now, see *recorderd as the recorder*), 5 s without reading, 10-minute sessions, revocation, the rear camera
+  gone from the cable (`cameras.rear.state` `absent`).
 * **Files:** `/mnt/mmc/{Normal,Event,Parking,Lapse,Photo}/{Front,Back}`, with low-res previews in
   `.s_Front`. Only these folders and `GPSData*.txt` are reachable (`dtt_core::media`). Files
   modified in the last 90 s are `growing` while recording and cannot be deleted. Downloads: 128 KiB
@@ -189,8 +205,9 @@ below was taken from firmware 2.2.31ww and the official app's DR2800 configurati
   sections on the events stream.
 * **Time:** `PUT /api/v1/time` takes UTC plus offset, sets the system clock and the RTC to UTC
   and writes the zone file `utc_offset_s` in the data directory (CONTRACTS "Camera clock"). In
-  recorderd boots camweb asks recorderd (`clock`) at start and after each clock jump whether GPS
-  set the clock, and then reports `time_source: gps`. The epoch rotates on every set, and when the wall-minus-monotonic
+  recorderd boots camweb asks recorderd (`clock`) at start, after each clock jump and every 30 s
+  while the clock has no source, whether GPS set the clock or found it right, and then reports
+  `time_source: gps`. The epoch rotates on every set, and when the wall-minus-monotonic
   clock moves by more than 2 s (`clock_jump`).
 
 ## Development
@@ -224,7 +241,7 @@ before v1, the difference is mostly dtt-core's cryptography) and `dist/autorun_c
 Flags: `-listen`, `-sd`, `-rtsp`, `-rtsp-control`, `-max-viewers`, `-log`, `-mock`, `-mock-dir`,
 and new with v1: `-data` (data directory), `-hotspot-ip` (default `192.168.1.1`; the pairing
 bundle's address and an allowed `Host`), `-hotspot-ssid`, `-hotspot-bssid`, `-hotspot-security`,
-`-hotspot-passphrase-file`, `-netd-socket` (see *Hotspot details*), `-perfd-socket` (Performance; `none` turns it off), `-perfd-on-demand` and `-supervisor-socket` (perfd started on demand), `-updater-socket`, `-updater-on-demand` and `-update-data-dir` (updates through dtt-updater, started on demand; the `/data` staging, default `/data/update`), `-recorderd-live` (live view relays recorderd's API.md §7 frames from its socket instead of remuxing cardv's RTSP stream; for images where recorderd records, docs/RECORDERD-VALIDATION.md G1), `-recorderd` (recorderd is the recorder: see *recorderd as the recorder*), `-ctl-socket`, `-display-file`, `-ctl <command>`
+`-hotspot-passphrase-file`, `-netd-socket` (see *Hotspot details*), `-perfd-socket` (Performance; `none` turns it off), `-perfd-on-demand` and `-supervisor-socket` (perfd started on demand; the same socket restarts the camera), `-updater-socket`, `-updater-on-demand` and `-update-data-dir` (updates through dtt-updater, started on demand; the `/data` staging, default `/data/update`, used when the RAM disk `/run/dtt-update` is missing or too small; the card is the last choice, since only root can write it), `-recorderd-live` (live view relays recorderd's API.md §7 frames from its socket instead of remuxing cardv's RTSP stream; for images where recorderd records, docs/RECORDERD-VALIDATION.md G1), `-recorderd` (recorderd is the recorder: see *recorderd as the recorder*), `-ctl-socket`, `-display-file`, `-ctl <command>`
 (send one control command and exit), `-mock-phase1`, `-voice-builtin`, `-shell-socket` (the camera screen's settings, above) and `-speedcams-dir` (default `/data/speedcams` on the camera, `<data>/speedcams` in mock mode). `-password` is gone.
 
 `-features LIST` (real camera only) replaces `hello.features` with a comma-separated subset of
@@ -251,7 +268,7 @@ writes the stock settings store in flash (`nvconf set`, `FactoryReset`) or forma
 | `src/serve_content.rs`, `src/static_files.rs` | file responses with Range/If-Range and the conditional headers; embedded UI |
 | `src/httputil.rs`, `src/sys.rs` | JSON output, query parsing, time and syscalls |
 | `web/` | the UI: sign-in screen, events WebSocket with resume and backoff, live, album, settings, device (time, storage, GPS, Wi-Fi, update, phones and browsers) |
-| `tests/` | `api.rs`, `api_files.rs`, `client_v1.rs`, `pairing_qr.rs` (end to end with dtt-core's client), `media.rs`, `unit.rs`, `live_manager.rs` |
+| `tests/` | `api.rs`, `api_files.rs`, `client_v1.rs`, `pairing_qr.rs` (end to end with dtt-core's client), `media.rs`, `unit.rs`, `live_manager.rs`, `held_connections.rs` (bodies and connections that never end), `restart.rs` (Restart camera through the supervisor) |
 
 ### HTTP stack and memory
 
@@ -396,7 +413,7 @@ With `-recorderd /tmp/recorderd.sock` (the recorder switch's services file, os/R
 | `POST /api/v1/files/delete` | `delete` (recorderd owns the card and knows its open files) |
 | `GET /api/v1/still/{camera}` | `still` (ETag, `If-None-Match`, `Dtt-Refresh-S` from recorderd) |
 | `PUT /api/v1/time` | `time` after camweb set the clock (the zone for clip names) |
-| events sampler | `status`: the `recording`, `cameras`, `sd` and `gps` sections |
+| events sampler | `status`: the `recording`, `cameras`, `sd` and `gps` sections, and `heat_step` (powerd's, which camweb's user cannot ask): updates are refused from step 2. `thermal.step` and ending live view at step 2 stay off behind `recorder::HEAT_STEP_TO_CLIENTS` until the owner decides |
 | live view | `live` (as `-recorderd-live`) |
 | screen settings (ctl `settings`, `setting <id> <value>`) | `settings_get`/`settings_patch`, the text typed by the schema |
 
