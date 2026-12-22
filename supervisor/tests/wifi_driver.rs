@@ -93,3 +93,33 @@ fn a_reload_always_starts_netd_again() {
         .unwrap();
     assert!(trap < unload && unload < fi && fi < load);
 }
+
+/// `ssv_patch` writes its six bytes at their place and nothing else, and the script loads the
+/// changed copy only when both checksums are right.
+#[test]
+fn only_the_driver_we_know_is_changed() {
+    let s = script();
+    let a = s.find("# BEGIN ssv_patch\n").unwrap();
+    let b = s.find("# END ssv_patch\n").unwrap();
+    let f = std::env::temp_dir().join(format!("dtt-ssv-patch-{}", std::process::id()));
+    std::fs::write(&f, vec![0xaa; 20_000]).unwrap();
+    let st = Command::new("sh")
+        .arg("-c")
+        .arg(format!("{}\nssv_patch \"$1\"", &s[a..b]))
+        .arg("sh")
+        .arg(&f)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let mut want = vec![0xaa; 20_000];
+    want[13_538..13_544].copy_from_slice(&[0x4f, 0xf0, 0x00, 0x09, 0x66, 0xe0]);
+    assert!(std::fs::read(&f).unwrap() == want);
+    std::fs::remove_file(&f).unwrap();
+    assert!(s.contains("md5_is \"$VENDOR_KO\" \"$VENDOR_KO_MD5\" && cp "));
+    assert!(s.contains("md5_is \"$KO\" \"$OUR_KO_MD5\" && mount -o bind \"$KO\" \"$VENDOR_KO\""));
+    let load = s
+        .find("\n/bin/sh /customer/.vendor/wifi-driver.sh\n")
+        .unwrap();
+    assert!(s.find("\nif bind_ko; then\n").unwrap() < load);
+    assert!(load < s.find("\ndrop_ko\n").unwrap());
+}

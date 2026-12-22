@@ -1607,15 +1607,13 @@ fn the_shipped_rule_knows_a_dead_driver_from_a_healthy_one() {
     .unwrap();
     let w = c.services.iter().find(|s| s.name == "wifi-driver").unwrap();
     let k = w.restart_on_kernel.as_ref().unwrap();
-    for dead in [
+    // The driver has given the chip up, and says so once or twice.
+    assert!(k.matches("MAX SDIO Error"));
+    assert_eq!(k.count, 1);
+    // Single errors, which it gets over, and what every healthy boot has.
+    for well in [
         DIED,
         "SSV6XXX_SDIO mmc1:0001:1: sdio write failed (-1)",
-        "SSV6XXX_SDIO mmc1:0001:1: sdio read reg write address failed (-110)",
-    ] {
-        assert!(k.matches(dead), "{dead}");
-    }
-    // Every healthy boot has these.
-    for well in [
         "SSV6XXX_SDIO mmc1:0001:1: vendor = 0x3030 device = 0x3030",
         "SSV6XXX_SDIO mmc1:0001:1: dataIOPort 0x10000 regIOPort 0x10020",
         ">> [sdmmc_1] Err: #Cmd_52 (0x80000C08)=>(E: 0x0010)(S: 0xFFFFFFFF)__(L:920)",
