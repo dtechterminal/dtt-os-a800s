@@ -59,12 +59,16 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.runtime.snapshotFlow
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
 import dtt.a800s.ui.common.BoardIcons
 import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.haptics.HapticEvent
+import dtt.a800s.ui.haptics.LineDetent
+import dtt.a800s.ui.haptics.onClick
 import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.LocalFixedColors
@@ -98,6 +102,12 @@ internal fun TimelineView(
         }
     }
     val current = remember(moment) { derivedStateOf { moment.value?.piece?.clip?.id } }
+    // A tick for each clip a finger brings to the line.
+    val dragged = list.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(current, haptics) {
+        val detent = LineDetent<String>()
+        snapshotFlow { current.value to dragged.value }.collect { (id, drag) -> if (detent.onItem(id, drag)) haptics.perform(HapticEvent.Tick) }
+    }
     // Another filter is another list: from its newest clip.
     val which = "$filter $near"
     var shown by rememberSaveable { mutableStateOf(which) }
@@ -109,7 +119,6 @@ internal fun TimelineView(
     }
     Column(modifier.fillMaxSize()) {
         Preview(moment, rows, thumbs, onOpen = { m ->
-            haptics.perform(HapticEvent.Press)
             onOpen(m.piece.clip.id, if (m.piece.seconds > 0) minOf(m.atS, m.piece.seconds - 1).coerceAtLeast(0.0) else null)
         }, onDay = { item -> scope.launch { list.scrollToItem(item) } })
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
@@ -180,9 +189,10 @@ private fun DayPill(day: LocalDate, rows: List<Timeline.Row>, onDay: (Int) -> Un
     val fixed = LocalFixedColors.current
     val days = remember(rows) { Timeline.days(rows) }
     var open by remember { mutableStateOf(false) }
+    val haptics = rememberHaptics()
     Box(modifier) {
         Row(
-            Modifier.clip(RoundedCornerShape(10.dp)).background(fixed.scrim).clickable(onClickLabel = "Choose a day", role = Role.Button) { open = true }
+            Modifier.clip(RoundedCornerShape(10.dp)).background(fixed.scrim).clickable(onClickLabel = "Choose a day", role = Role.Button) { haptics.perform(HapticEvent.Press); open = true }
                 .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -190,7 +200,7 @@ private fun DayPill(day: LocalDate, rows: List<Timeline.Row>, onDay: (Int) -> Un
             Icon(BoardIcons.ChevronDown, contentDescription = null, tint = fixed.onScrim, modifier = Modifier.size(16.dp))
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            days.forEach { (d, item) -> DropdownMenuItem(text = { Text(Format.day(d)) }, onClick = { open = false; onDay(item) }) }
+            days.forEach { (d, item) -> DropdownMenuItem(text = { Text(Format.day(d)) }, onClick = haptics.onClick { open = false; onDay(item) }) }
         }
     }
 }

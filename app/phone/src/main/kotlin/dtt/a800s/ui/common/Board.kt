@@ -43,6 +43,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dtt.a800s.ui.haptics.HapticEvent
+import dtt.a800s.ui.haptics.onClick
+import dtt.a800s.ui.haptics.rememberHaptics
+import dtt.a800s.ui.haptics.toggle
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.Txt
 import dtt.a800s.ui.theme.LocalFixedColors
@@ -169,9 +173,10 @@ fun BoardRow(
     onToggle: ((Boolean) -> Unit)? = null,
     enabled: Boolean = true,
 ) {
+    val haptics = rememberHaptics()
     val click = when {
-        toggled != null && onToggle != null -> Modifier.toggleable(toggled, enabled = enabled, role = Role.Switch, onValueChange = onToggle)
-        onClick != null -> Modifier.clickable(enabled = enabled, onClickLabel = onClickLabel, role = Role.Button, onClick = onClick)
+        toggled != null && onToggle != null -> Modifier.toggleable(toggled, enabled = enabled, role = Role.Switch) { haptics.toggle(it); onToggle(it) }
+        onClick != null -> Modifier.clickable(enabled = enabled, onClickLabel = onClickLabel, role = Role.Button, onClick = haptics.onClick(action = onClick))
         else -> Modifier
     }
     Column(
@@ -228,6 +233,7 @@ fun <T> Segmented(
     style: androidx.compose.ui.text.TextStyle = Dt.style(13.5f, 600),
     enabled: Boolean = true,
 ) {
+    val haptics = rememberHaptics()
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         options.forEachIndexed { i, o ->
             val on = o == selected
@@ -243,7 +249,7 @@ fun <T> Segmented(
                 Modifier.weight(1f).height(height)
                     .clip(RoundedCornerShape(topStart = ts, bottomStart = ts, topEnd = te, bottomEnd = te))
                     .background(bg)
-                    .selectable(selected = on, enabled = enabled, role = Role.RadioButton) { onSelect(o) },
+                    .selectable(selected = on, enabled = enabled, role = Role.RadioButton) { if (!on) haptics.perform(HapticEvent.Tick); onSelect(o) },
                 contentAlignment = Alignment.Center,
             ) { Txt(label(o), style = style, color = fg, maxLines = 1) }
         }
@@ -269,7 +275,10 @@ fun RowScope.GroupButton(
     iconSize: Dp = 22.dp,
     checked: Boolean? = null,
     contentDescription: String? = null,
+    /** What a touch feels like; a [checked] button feels like a switch. */
+    haptic: HapticEvent = HapticEvent.Press,
 ) {
+    val haptics = rememberHaptics()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val spec = spring<Dp>(dampingRatio = 0.5f, stiffness = 600f)
@@ -281,9 +290,9 @@ fun RowScope.GroupButton(
     val bg = if (primary) s.primary else s.secondaryContainer
     val fg = if (primary) s.onPrimary else s.onSecondaryContainer
     val clickMod = if (checked != null) {
-        Modifier.toggleable(checked, interaction, null, enabled, Role.Switch) { onClick() }
+        Modifier.toggleable(checked, interaction, null, enabled, Role.Switch) { haptics.toggle(it); onClick() }
     } else {
-        Modifier.clickable(interaction, null, enabled, role = Role.Button, onClick = onClick)
+        Modifier.clickable(interaction, null, enabled, role = Role.Button, onClick = haptics.onClick(haptic, onClick))
     }
     Row(
         modifier.weight(weight).height(height)
@@ -307,7 +316,7 @@ fun PictureIconButton(icon: ImageVector, contentDescription: String, onClick: ()
     val f = LocalFixedColors.current
     Box(
         modifier.size(48.dp).clip(CircleShape).background(f.pictureButton)
-            .clickable(onClickLabel = null, role = Role.Button, onClick = onClick)
+            .clickable(onClickLabel = null, role = Role.Button, onClick = rememberHaptics().onClick(action = onClick))
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) { Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(iconSize)) }
@@ -322,7 +331,7 @@ fun BigButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, 
     Row(
         modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(28.dp))
             .background(if (enabled) bg else s.onSurface.copy(alpha = 0.12f))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = rememberHaptics().onClick(action = onClick)),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {

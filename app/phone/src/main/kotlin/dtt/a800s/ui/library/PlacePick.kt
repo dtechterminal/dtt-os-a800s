@@ -180,7 +180,7 @@ fun PlacePickScreen(vm: PlacePickViewModel, onBack: () -> Unit) {
             TrackMap(
                 map, "Map of ${ui.known?.trips?.size ?: 0} drives. Tap a place to find the clips recorded near it", modifier, fitPadding = fit, attributionPadding = attribution,
                 area = ui.place?.let { MapArea(it.lat, it.lon, it.radiusM.toDouble()) },
-                onTap = { lat, lon, mPerDp -> haptics.perform(HapticEvent.Tick); vm.tap(lat, lon, mPerDp) },
+                onTap = { lat, lon, mPerDp -> if (ui.hasFixes) haptics.perform(HapticEvent.Tick); vm.tap(lat, lon, mPerDp) },
             )
         },
     ) {
@@ -196,7 +196,7 @@ fun PlacePickScreen(vm: PlacePickViewModel, onBack: () -> Unit) {
                 else -> {
                     Txt(placeText(ui), style = BoardText.body, color = s.onSurfaceVariant)
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PlacePickViewModel.RADII.forEach { r -> FilterPill(Format.radius(r), ui.radiusM == r) { haptics.perform(HapticEvent.Tick); vm.setRadius(r) } }
+                        PlacePickViewModel.RADII.forEach { r -> FilterPill(Format.radius(r), ui.radiusM == r) { vm.setRadius(r) } }
                     }
                     val n = ui.clips ?: 0
                     BigButton(if (n == 1) "Show 1 clip" else if (n > 1) "Show $n clips" else "Show clips", { vm.show(); onBack() }, enabled = n > 0)

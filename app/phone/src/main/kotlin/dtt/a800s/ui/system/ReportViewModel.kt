@@ -7,12 +7,16 @@ import dtt.a800s.camera.logic.ProblemReport
 import dtt.a800s.camera.logic.ReportKind
 import dtt.a800s.diag.AppLog
 import dtt.a800s.diag.ReportSource
+import dtt.a800s.ui.haptics.HapticEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -53,6 +57,9 @@ class ReportViewModel(
 
     private val _state = MutableStateFlow(State(cameraReady = source.cameraReady()))
     val state: StateFlow<State> = _state.asStateFlow()
+    private val _outcomes = MutableSharedFlow<HapticEvent>(extraBufferCapacity = 4)
+    /** The report is there or saved, or that failed, to be felt. */
+    val outcomes: SharedFlow<HapticEvent> = _outcomes.asSharedFlow()
     private var job: Job? = null
 
     fun kind(k: ReportKind) = _state.update { it.copy(kind = k) }
@@ -80,6 +87,7 @@ class ReportViewModel(
                 Phase.Failed("Could not put the report together: ${e.javaClass.simpleName}")
             }
             _state.update { it.copy(phase = phase) }
+            _outcomes.tryEmit(if (phase is Phase.Preview) HapticEvent.Success else HapticEvent.Error)
         }
     }
 
@@ -92,6 +100,7 @@ class ReportViewModel(
     fun save() = preview { r, name ->
         val where = source.saveToDownloads(r, name)
         _state.update { it.copy(note = "Saved to $where. Attach it to the issue.") }
+        _outcomes.tryEmit(HapticEvent.Success)
     }
 
     /** The share sheet intent, for the screen to start. */
@@ -109,6 +118,7 @@ class ReportViewModel(
             } catch (e: Exception) {
                 AppLog.w(TAG, "report action failed", e)
                 _state.update { it.copy(note = "That did not work: ${e.message ?: e.javaClass.simpleName}") }
+                _outcomes.tryEmit(HapticEvent.Error)
             }
         }
     }

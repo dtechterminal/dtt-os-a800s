@@ -31,6 +31,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
+import dtt.a800s.ui.haptics.onClick
+import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.theme.Txt
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -93,7 +96,7 @@ fun SubScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) { Icon(DttIcons.Back, contentDescription = "Back", modifier = Modifier.size(22.dp)) }
+                IconButton(onClick = rememberHaptics().onClick(action = onBack), modifier = Modifier.size(48.dp)) { Icon(DttIcons.Back, contentDescription = "Back", modifier = Modifier.size(22.dp)) }
                 Txt(
                     title,
                     style = BoardText.header,
@@ -169,6 +172,12 @@ fun CardGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.()
         shape = RoundedCornerShape(22.dp),
         modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp),
     ) { Column(Modifier.padding(vertical = 4.dp), content = content) }
+}
+
+/** A [TextButton] that can be felt: the answers of a dialog, and OK beside a message. */
+@Composable
+fun PressTextButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) {
+    TextButton(onClick = rememberHaptics().onClick(action = onClick), modifier = modifier, enabled = enabled, content = content)
 }
 
 /** A solid pill drawn over camera pictures (board: 30 dp high, 10 dp corners, 13 sp 600, #121318). */

@@ -34,6 +34,8 @@ import dtt.a800s.ui.common.GoodBadge
 import dtt.a800s.ui.common.Segmented
 import dtt.a800s.ui.common.SubScreen
 import dtt.a800s.ui.common.groupShape
+import dtt.a800s.ui.haptics.HapticEvent
+import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.theme.Txt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -133,6 +135,7 @@ fun GarageScreen(vm: GarageViewModel, onBack: () -> Unit) {
 @Composable
 private fun List(ui: GarageUi, vm: GarageViewModel) {
     val s = MaterialTheme.colorScheme
+    val haptics = rememberHaptics()
     if (ui.vehicles.isEmpty()) {
         Txt("No cars yet. Add one to see power estimates on your results.", BoardText.body, color = s.onSurfaceVariant)
     }
@@ -146,7 +149,7 @@ private fun List(ui: GarageUi, vm: GarageViewModel) {
                     if (v.id == ui.selected) GoodBadge("In use")
                     Txt(
                         "Edit", BoardText.rowSub, color = s.primary,
-                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button) { vm.edit(v) }.padding(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button) { haptics.perform(HapticEvent.Press); vm.edit(v) }.padding(horizontal = 8.dp, vertical = 6.dp),
                     )
                 },
             )

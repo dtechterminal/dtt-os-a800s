@@ -14,6 +14,7 @@ import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Offline
 import dtt.a800s.connection.OfflineNote
 import dtt.a800s.diag.AppLog
+import dtt.a800s.ui.haptics.HapticEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -88,6 +89,9 @@ class PerfResultViewModel(
     val share: SharedFlow<ShareFile> = _share.asSharedFlow()
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
+    private val _outcomes = MutableSharedFlow<HapticEvent>(extraBufferCapacity = 4)
+    /** An export, a delete or the reference lap is done or failed, to be felt. */
+    val outcomes: SharedFlow<HapticEvent> = _outcomes.asSharedFlow()
 
     val ui: StateFlow<ResultUi> = combine(state, store.settings, store.vehicles) { s, set, _ -> s.copy(settings = set, vehicle = store.vehicle) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, state.value)
@@ -141,9 +145,11 @@ class PerfResultViewModel(
             state.update { it.copy(busy = true) }
             try {
                 block()
+                _outcomes.tryEmit(HapticEvent.Success)
             } catch (e: CameraApiException) {
                 AppLog.w("DttPerf", "result action: ${e.message}")
                 _messages.tryEmit(PerfMath.errorText(e.code))
+                _outcomes.tryEmit(HapticEvent.Error)
             } finally {
                 state.update { it.copy(busy = false) }
             }

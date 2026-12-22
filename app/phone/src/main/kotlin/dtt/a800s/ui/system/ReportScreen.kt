@@ -45,6 +45,10 @@ import dtt.a800s.ui.common.BoardSwitch
 import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.common.SubScreen
 import dtt.a800s.ui.common.groupShape
+import dtt.a800s.ui.haptics.HapticEvent
+import dtt.a800s.ui.haptics.HapticOutcomes
+import dtt.a800s.ui.haptics.onClick
+import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.theme.Txt
 
 /**
@@ -55,6 +59,7 @@ import dtt.a800s.ui.theme.Txt
 @Composable
 fun ReportScreen(vm: ReportViewModel, onBack: () -> Unit) {
     val s by vm.state.collectAsStateWithLifecycle()
+    HapticOutcomes(vm.outcomes)
     LifecycleResumeEffect(Unit) {
         vm.refreshCamera()
         onPauseOrDispose {}
@@ -72,7 +77,7 @@ fun ReportScreen(vm: ReportViewModel, onBack: () -> Unit) {
                 }
                 is ReportViewModel.Phase.Failed -> {
                     Txt(p.message, style = BoardText.body, color = MaterialTheme.colorScheme.error)
-                    OutlinedButton(onClick = vm::edit) { Text("Back") }
+                    OutlinedButton(onClick = rememberHaptics().onClick(action = vm::edit)) { Text("Back") }
                 }
                 is ReportViewModel.Phase.Preview -> PreviewPart(vm, p.report, s.note)
             }
@@ -98,9 +103,10 @@ private fun PublicNotice() {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EditPart(vm: ReportViewModel, s: ReportViewModel.State) {
+    val haptics = rememberHaptics()
     BoardSection("What is it about?")
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        ReportKind.entries.forEach { k -> FilterChip(selected = s.kind == k, onClick = { vm.kind(k) }, label = { Text(k.title) }) }
+        ReportKind.entries.forEach { k -> FilterChip(selected = s.kind == k, onClick = { if (s.kind != k) haptics.perform(HapticEvent.Tick); vm.kind(k) }, label = { Text(k.title) }) }
     }
     OutlinedTextField(s.title, vm::title, Modifier.fillMaxWidth(), label = { Text("Short title") }, singleLine = true)
     OutlinedTextField(
@@ -117,18 +123,19 @@ private fun EditPart(vm: ReportViewModel, s: ReportViewModel.State) {
             trailing = { BoardSwitch(s.withCamera && s.cameraReady, null, enabled = s.cameraReady) },
         )
     }
-    Button(onClick = vm::collect, enabled = s.canCollect, modifier = Modifier.fillMaxWidth()) { Text("Collect and preview") }
+    Button(onClick = haptics.onClick(action = vm::collect), enabled = s.canCollect, modifier = Modifier.fillMaxWidth()) { Text("Collect and preview") }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PreviewPart(vm: ReportViewModel, r: ProblemReport.Report, note: String?) {
     val context = LocalContext.current
+    val haptics = rememberHaptics()
     note?.let { Txt(it, style = BoardText.body, color = MaterialTheme.colorScheme.primary) }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = vm::openGitHub) { Text("Open GitHub issue") }
-        FilledTonalButton(onClick = vm::save) { Text("Save zip to Downloads") }
-        OutlinedButton(onClick = { vm.share { context.startActivity(it) } }) { Text("Share zip") }
+        Button(onClick = haptics.onClick(action = vm::openGitHub)) { Text("Open GitHub issue") }
+        FilledTonalButton(onClick = haptics.onClick(action = vm::save)) { Text("Save zip to Downloads") }
+        OutlinedButton(onClick = haptics.onClick { vm.share { context.startActivity(it) } }) { Text("Share zip") }
     }
     Txt(
         "Open GitHub issue fills in the form with the text below (the newest log lines that fit). Then attach the zip " +

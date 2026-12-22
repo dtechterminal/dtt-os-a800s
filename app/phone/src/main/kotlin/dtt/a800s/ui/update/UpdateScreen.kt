@@ -51,6 +51,10 @@ import dtt.a800s.ui.common.BoardIcons
 import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.common.SubScreen
+import dtt.a800s.ui.haptics.HapticChanges
+import dtt.a800s.ui.haptics.HapticEvent
+import dtt.a800s.ui.haptics.onClick
+import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.home.meterStroke
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.Txt
@@ -101,6 +105,35 @@ class UpdateViewModel(
     fun setMobileData(on: Boolean) = updates.setAllowMobileData(on)
 }
 
+/** 1 on the phone, 2 to the camera, 3 install, 4 restart and confirm; the step under way (0: none). */
+private fun stepOf(stage: CameraJob.Stage?): Int = when (stage) {
+    CameraJob.Stage.DOWNLOADING -> 1
+    CameraJob.Stage.DOWNLOADED, CameraJob.Stage.UPLOADING -> 2
+    CameraJob.Stage.READY, CameraJob.Stage.INSTALLING -> 3
+    CameraJob.Stage.RESTARTING -> 4
+    CameraJob.Stage.DONE -> 5
+    null, CameraJob.Stage.ROLLED_BACK, CameraJob.Stage.FAILED -> 0
+}
+
+/**
+ * What the update does while the user looks at it: its end, something new that went wrong, and a tick
+ * for each step the camera's update comes further and for a check that is done.
+ */
+internal fun updateHaptic(before: UpdateUi, now: UpdateUi): HapticEvent? {
+    val was = before.record.camera?.stage
+    val stage = now.record.camera?.stage
+    val failedApps = { ui: UpdateUi -> ui.record.apps.filter { it.stage == AppJob.Stage.FAILED }.map { it.release.packageName } }
+    return when {
+        stage != was && stage == CameraJob.Stage.DONE -> HapticEvent.Success
+        stage != was && (stage == CameraJob.Stage.FAILED || stage == CameraJob.Stage.ROLLED_BACK) -> HapticEvent.Error
+        (failedApps(now) - failedApps(before).toSet()).isNotEmpty() -> HapticEvent.Error
+        now.progress.message != null && now.progress.message != before.progress.message -> HapticEvent.Error
+        was != null && stepOf(stage) > stepOf(was) && stepOf(was) > 0 -> HapticEvent.Tick
+        before.progress.checking && !now.progress.checking -> HapticEvent.Tick
+        else -> null
+    }
+}
+
 /**
  * Update board: the camera's update first (a loading blob while something runs, the step's
  * headline, the transfer as a big MB figure over a wavy progress bar, the four steps), then this
@@ -121,15 +154,8 @@ fun UpdateScreen(vm: UpdateViewModel, onBack: () -> Unit) {
     val busy = job?.stage in setOf(CameraJob.Stage.UPLOADING, CameraJob.Stage.INSTALLING, CameraJob.Stage.RESTARTING) ||
         (job?.stage == CameraJob.Stage.DOWNLOADING && p.cameraDownload != null)
     val failed = job?.stage == CameraJob.Stage.FAILED || job?.stage == CameraJob.Stage.ROLLED_BACK
-    // 1 on the phone, 2 to the camera, 3 install, 4 restart and confirm; the step under way (0: none).
-    val step = when (job?.stage) {
-        CameraJob.Stage.DOWNLOADING -> 1
-        CameraJob.Stage.DOWNLOADED, CameraJob.Stage.UPLOADING -> 2
-        CameraJob.Stage.READY, CameraJob.Stage.INSTALLING -> 3
-        CameraJob.Stage.RESTARTING -> 4
-        CameraJob.Stage.DONE -> 5
-        else -> 0
-    }
+    val step = stepOf(job?.stage)
+    HapticChanges(vm.ui, eventFor = ::updateHaptic)
     SubScreen("Software update", onBack) {
         Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
             Column(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -204,8 +230,8 @@ private fun AppSection(ui: UpdateUi, vm: UpdateViewModel, onAllow: () -> Unit) {
                 "${t.label} ${t.versionName}", shape, subtitle = sub,
                 trailing = {
                     when (job?.stage) {
-                        AppJob.Stage.NEEDS_PERMISSION -> androidx.compose.material3.FilledTonalButton(onClick = onAllow) { Txt("Allow", style = BoardText.button) }
-                        AppJob.Stage.READY, AppJob.Stage.NEEDS_USER -> androidx.compose.material3.FilledTonalButton(onClick = vm::installApps) { Txt("Install", style = BoardText.button) }
+                        AppJob.Stage.NEEDS_PERMISSION -> androidx.compose.material3.FilledTonalButton(onClick = rememberHaptics().onClick(action = onAllow)) { Txt("Allow", style = BoardText.button) }
+                        AppJob.Stage.READY, AppJob.Stage.NEEDS_USER -> androidx.compose.material3.FilledTonalButton(onClick = rememberHaptics().onClick(action = vm::installApps)) { Txt("Install", style = BoardText.button) }
                         else -> Unit
                     }
                 },

@@ -14,6 +14,7 @@ import dtt.a800s.camera.FileQuery
 import dtt.a800s.camera.logic.KnownSettings
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.library.ThumbnailCache
 import dtt.a800s.ui.trips.TripsRepository
 import dtt.a800s.update.HomeUpdateCard
@@ -62,6 +63,9 @@ class HomeViewModel(
     private val extras = MutableStateFlow(HomeUi())
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
+    private val _outcomes = MutableSharedFlow<HapticEvent>(extraBufferCapacity = 4)
+    /** The camera took or refused what the user asked for, to be felt. */
+    val outcomes: SharedFlow<HapticEvent> = _outcomes.asSharedFlow()
 
     private val updateCard: kotlinx.coroutines.flow.Flow<HomeUpdateCard?> = updates?.let { u -> combine(u.record, u.progress) { r, p -> UpdateCards.home(r, p) } }
         ?: kotlinx.coroutines.flow.flowOf(null)
@@ -129,13 +133,16 @@ class HomeViewModel(
         _messages.tryEmit("Locking this moment…")
     }
 
-    fun setMic(on: Boolean) = act("Mic") { KnownSettings.setAudio(repo, on) }
+    fun setMic(on: Boolean) = act("Mic", done = null) { KnownSettings.setAudio(repo, on) }
 
-    private fun act(what: String, block: suspend () -> Unit) {
+    /** [done]: null where the touch itself said it all (a switch). */
+    private fun act(what: String, done: HapticEvent? = HapticEvent.Success, block: suspend () -> Unit) {
         viewModelScope.launch {
             try {
                 block()
+                done?.let(_outcomes::tryEmit)
             } catch (e: CameraApiException) {
+                _outcomes.tryEmit(HapticEvent.Error)
                 _messages.tryEmit("$what failed: ${e.code}")
             }
         }
