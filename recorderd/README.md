@@ -1061,13 +1061,13 @@ On the camera (22 Dec, lab images 1d4755f, 600f405 and 481acdd, ACCEPT with the 
 | paced, queue 40 MiB | 89 + 551 | 4.95 s | 8.2 s | 43.7 MiB | 11.1 MiB/s |
 | paced, `writer_mb=64` | 0 + 0 | 4.9 s | 4.6 s | 37.1 MiB | 11.1 MiB/s |
 | paced, 64 MiB as the default (481acdd) | 0 + 0 | 3.0 s | 2.9 s | 35.6 MiB | 7.3 MiB/s |
+| the same with cached reads, 36.0 Mbit/s (cda5b6f, 95 % full) | 0 + 0 | 3.3 s | 2.4 s | 44.7 MiB | 10.8 MiB/s |
 
-The figures hold for the 30 minutes that ACCEPT judges, and only for them. After those
-minutes the test cleans up and says Not an event for about 31 clips, and in every one of
-these runs the recorder then lost about 500 to 2,600 frames, because the engine moved the
-clips itself and took no frames meanwhile. That work is the card writer's now ("The card
-writer's queue: card work only", Requests). This is meant to end that loss; it has not been
-measured on the camera yet.
+After the 30 minutes that ACCEPT judges, the test cleans up and says Not an event for about 31
+clips. Before cda5b6f the recorder then lost about 500 to 2,600 frames in every run, because
+the engine moved the clips itself and took no frames meanwhile. That work is the card writer's
+now ("The card writer's queue: card work only", Requests): on cda5b6f the clean-up moved 31
+clips and lost none.
 
 All four rode the 1, 2 and 2.5 s stalls without a loss. The pacing takes the 25 s
 `write` away (the dirty limit, not a search for clusters, by the first of the reasons
