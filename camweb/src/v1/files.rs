@@ -1,18 +1,20 @@
 //! Files (API.md §8; the listing itself is [`super::listing`]): the summary, delete with
-//! companions and protection, media download at low I/O priority, thumbnails, incident
-//! manifests (§9.3) and GPS logs. Names and paths are parsed by `dtt_core::media`.
+//! companions and protection, media download at low I/O priority, the fragment index,
+//! thumbnails, incident manifests (§9.3) and GPS logs. Names and paths are parsed by
+//! `dtt_core::media`.
 
 use std::fs::File;
-use std::io::{self, Read as _, Seek as _, SeekFrom};
+use std::io;
+use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dtt_core::incident::ManifestEnvelope;
 use dtt_core::media::{
-    CLIP_EXTENSIONS, Camera, Category, ClipName, FolderKind, MediaPath, camera_folder, downsample,
-    is_gps_log_name, parse_gps_log,
+    CLIP_EXTENSIONS, Camera, Category, ClipIndex, ClipName, FolderKind, MediaPath, camera_folder,
+    downsample, is_gps_log_name, parse_gps_log,
 };
 use dtt_core::time::format_rfc3339;
 use hyper::body::{Bytes, Incoming};
@@ -34,6 +36,9 @@ use crate::state::AppState;
 pub const IN_USE_WINDOW: Duration = Duration::from_secs(90);
 /// Most downloads at once (§8.4).
 pub const MAX_DOWNLOADS: usize = 2;
+/// How long a download waits for one of them to end. A player that seeks closes one connection
+/// and opens the next at once, and a lost packet can put the two in the other order here.
+const SLOT_WAIT: Duration = Duration::from_secs(1);
 /// Read size for downloads (≤ 256 KiB, §8.4).
 pub const CHUNK: usize = 128 << 10;
 /// A download paused for SD latency is closed after this long.
@@ -277,6 +282,7 @@ struct DownloadSlot(Arc<AppState>);
 impl Drop for DownloadSlot {
     fn drop(&mut self) {
         self.0.v1.downloads.fetch_sub(1, Ordering::AcqRel);
+        self.0.v1.slot_freed.notify_one();
         let s = self.0.clone();
         if let Ok(h) = tokio::runtime::Handle::try_current() {
             h.spawn(async move { super::events::update_activity(&s.v1) });
@@ -293,8 +299,25 @@ fn take_slot(s: &Arc<AppState>) -> Result<DownloadSlot, ApiError> {
     Ok(DownloadSlot(s.clone()))
 }
 
+/// [`take_slot`], waiting up to [`SLOT_WAIT`] for one.
+async fn wait_for_slot(s: &Arc<AppState>) -> Result<DownloadSlot, ApiError> {
+    let until = tokio::time::Instant::now() + SLOT_WAIT;
+    loop {
+        let e = match take_slot(s) {
+            Ok(slot) => return Ok(slot),
+            Err(e) => e,
+        };
+        let freed = tokio::time::timeout_at(until, s.v1.slot_freed.notified());
+        if freed.await.is_err() {
+            return Err(e);
+        }
+    }
+}
+
+/// The recorder's writes are slow: by the status's `sd.state` (recorderd's own word, sampled
+/// every 2 s; with cardv nothing says it), or the mock's latency.
 pub(crate) fn sd_slow(v1: &V1) -> bool {
-    v1.sd_latency_ms.load(Ordering::Relaxed) > super::SD_LATENCY_LIMIT_MS
+    v1.sd_latency_ms.load(Ordering::Relaxed) > super::SD_LATENCY_LIMIT_MS || v1.lengths.slow()
 }
 
 /// Idle I/O class for the calling thread while reading (Linux; no-op elsewhere).
@@ -321,69 +344,241 @@ impl Drop for IdleIo {
     }
 }
 
-fn read_chunk(f: &mut File, buf_len: usize) -> io::Result<Vec<u8>> {
-    let _io = IdleIo::enter();
-    let mut buf = vec![0u8; buf_len];
-    let mut n = 0;
-    while n < buf_len {
-        match f.read(&mut buf[n..])? {
-            0 => break,
-            k => n += k,
-        }
-    }
-    buf.truncate(n);
-    Ok(buf)
+/// Buffers of one download, [`CHUNK`] bytes each and used again and again: what has been read
+/// and not yet been given to the kernel is never more than this.
+const BUFFERS: usize = 6;
+
+/// How often a reader that waits looks whether it is still wanted.
+const LOOK: Duration = Duration::from_millis(250);
+
+/// A buffer on its way to the client. Dropped (sent, or the client is gone) it goes back to the
+/// reader.
+struct Chunk {
+    buf: Vec<u8>,
+    len: usize,
+    back: std_mpsc::Sender<Vec<u8>>,
 }
 
-/// Streams `part` of `f` in ≤ 128 KiB chunks read at idle I/O priority, pausing while the SD
-/// card is slow (up to 30 s), and stopping on revocation or a 30 s client stall.
-async fn stream(
+impl AsRef<[u8]> for Chunk {
+    fn as_ref(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+}
+
+impl Drop for Chunk {
+    fn drop(&mut self) {
+        let _ = self.back.send(std::mem::take(&mut self.buf));
+    }
+}
+
+/// The download's slot, held by its reader and by its response body: whichever ends first
+/// frees it. The body goes as soon as the client closes the connection, also while the reader
+/// waits for the card.
+#[derive(Clone)]
+struct SharedSlot(Arc<Mutex<Option<DownloadSlot>>>);
+
+impl SharedSlot {
+    fn new(slot: DownloadSlot) -> SharedSlot {
+        SharedSlot(Arc::new(Mutex::new(Some(slot))))
+    }
+}
+
+impl Drop for SharedSlot {
+    fn drop(&mut self) {
+        let slot = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+        drop(slot);
+    }
+}
+
+/// Reads one download on a thread of its own, up to [`BUFFERS`] chunks ahead of the network, at
+/// idle I/O priority. Ends when the client is gone, its key is revoked, the card has been slow
+/// or the client has taken nothing for [`MAX_PAUSE`].
+struct Reader {
     s: Arc<AppState>,
-    mut f: File,
+    f: File,
     part: HttpRange,
+    patches: Vec<u64>,
     tx: mpsc::Sender<Bytes>,
-    mut cancel: tokio::sync::watch::Receiver<bool>,
+    cancel: tokio::sync::watch::Receiver<bool>,
+}
+
+impl Reader {
+    fn unwanted(&self) -> bool {
+        *self.cancel.borrow() || self.tx.is_closed()
+    }
+
+    /// Waits while the card is slow; false when the download has to end.
+    fn card_is_free(&self) -> bool {
+        let v1 = &self.s.v1;
+        if !sd_slow(v1) {
+            return true;
+        }
+        let throttled = |on| {
+            v1.throttled.store(on, Ordering::Relaxed);
+            super::events::update_activity(v1);
+        };
+        throttled(true);
+        let since = Instant::now();
+        while sd_slow(v1) && since.elapsed() < MAX_PAUSE && !self.unwanted() {
+            std::thread::sleep(LOOK);
+        }
+        throttled(false);
+        !sd_slow(v1)
+    }
+
+    /// The next buffer the client is done with; `None` when the download has to end.
+    fn sent(&self, back: &std_mpsc::Receiver<Vec<u8>>) -> Option<Vec<u8>> {
+        let since = Instant::now();
+        while since.elapsed() < MAX_PAUSE {
+            if let Ok(b) = back.recv_timeout(LOOK) {
+                return Some(b);
+            }
+            if self.unwanted() {
+                return None;
+            }
+        }
+        None
+    }
+
+    fn run(self) {
+        let _io = IdleIo::enter();
+        let (to_reader, back) = std_mpsc::channel();
+        let mut made = 0;
+        let mut pos = self.part.start;
+        let end = pos + self.part.length;
+        while pos < end {
+            if self.unwanted() || !self.card_is_free() {
+                return;
+            }
+            let n = CHUNK.min(usize::try_from(end - pos).unwrap_or(CHUNK));
+            let mut buf = match back.try_recv() {
+                Ok(b) => b,
+                Err(_) if made < BUFFERS => {
+                    made += 1;
+                    vec![0; n]
+                }
+                Err(_) => match self.sent(&back) {
+                    Some(b) => b,
+                    None => return,
+                },
+            };
+            let len = match read_up_to(&self.f, &mut buf[..n], pos) {
+                Ok(0) | Err(_) => return, // truncated: the client sees a short body
+                Ok(len) => len,
+            };
+            crate::rearfix::apply(&mut buf[..len], pos, &self.patches);
+            pos += len as u64;
+            let chunk = Chunk {
+                buf,
+                len,
+                back: to_reader.clone(),
+            };
+            // Never full: it has room for every buffer there is.
+            if self.tx.try_send(Bytes::from_owner(chunk)).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// Fills `buf` from `pos`, or up to the end of the file.
+fn read_up_to(f: &File, buf: &mut [u8], pos: u64) -> io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match f.read_at(&mut buf[n..], pos + n as u64) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
+}
+
+/// Starts the reader of `part` of `f`; the body it feeds.
+fn stream(
+    s: Arc<AppState>,
+    f: File,
+    part: HttpRange,
+    cancel: tokio::sync::watch::Receiver<bool>,
     slot: DownloadSlot,
     patches: Vec<u64>,
-) {
-    let _slot = slot;
-    let res =
-        tokio::task::spawn_blocking(move || f.seek(SeekFrom::Start(part.start)).map(|_| f)).await;
-    let Ok(Ok(mut f)) = res else { return };
-    let mut left = part.length;
-    while left > 0 {
-        if *cancel.borrow() {
-            return;
-        }
-        if sd_slow(&s.v1) {
-            s.v1.throttled.store(true, Ordering::Relaxed);
-            super::events::update_activity(&s.v1);
-            let since = Instant::now();
-            while sd_slow(&s.v1) {
-                if since.elapsed() >= MAX_PAUSE || *cancel.borrow() {
-                    s.v1.throttled.store(false, Ordering::Relaxed);
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(250)).await;
-            }
-            s.v1.throttled.store(false, Ordering::Relaxed);
-            super::events::update_activity(&s.v1);
-        }
-        let n = CHUNK.min(left as usize);
-        let res = tokio::task::spawn_blocking(move || read_chunk(&mut f, n).map(|b| (f, b))).await;
-        let Ok(Ok((f2, mut buf))) = res else { return };
-        f = f2;
-        crate::rearfix::apply(&mut buf, part.start + (part.length - left), &patches);
-        if buf.is_empty() {
-            return; // truncated: the client sees a short body
-        }
-        left -= buf.len() as u64;
-        tokio::select! {
-            r = tokio::time::timeout(MAX_PAUSE, tx.send(Bytes::from(buf))) => {
-                if !matches!(r, Ok(Ok(()))) { return; }
-            }
-            _ = cancel.changed() => return,
-        }
+) -> Body {
+    let (tx, rx) = mpsc::channel::<Bytes>(BUFFERS);
+    let slot = SharedSlot::new(slot);
+    let held = slot.clone();
+    let reader = Reader {
+        s,
+        f,
+        part,
+        patches,
+        tx,
+        cancel,
+    };
+    let rt = tokio::runtime::Handle::current();
+    // Without a thread the body ends at once, and the client sees a short one.
+    let _ = std::thread::Builder::new()
+        .name("media-read".into())
+        .stack_size(128 << 10)
+        .spawn(move || {
+            // Freeing the slot tells the status about it on the runtime.
+            let _rt = rt.enter();
+            let _slot = slot;
+            reader.run();
+        });
+    Body::Held(rx, Box::new(held))
+}
+
+/// `ETag` of a recording as its download has it: none while it is being written.
+fn media_etag(v1: &V1, md: &std::fs::Metadata) -> Option<String> {
+    let (recording, _) = v1.dev.recording();
+    (!growing(md, recording)).then(|| etag(md))
+}
+
+/// `GET /api/v1/index/{path}` (feature `clip_index`): where the fragments of a recording are.
+/// One small read a fragment, never the media, and none while the recorder needs the card.
+pub fn index(s: &AppState, req: &Req) -> HResult {
+    let v1 = &s.v1;
+    v1.need("clip_index")?;
+    let mp = match MediaPath::parse(req.params.get("path")) {
+        Some(
+            mp @ MediaPath::Recording {
+                kind: FolderKind::Recording | FolderKind::LowRes,
+                ..
+            },
+        ) => mp,
+        _ => return Err(not_found("not a recording path")),
+    };
+    sd_ok(v1)?;
+    let busy = || ApiError::new(503, "sd_busy", "the recorder needs the SD card").retry_after(5);
+    // Told of as every clip opened here, so that a format finds it closed; dropped after the file.
+    let _open = v1.lengths.open().ok_or_else(busy)?;
+    let f = File::open(v1.dev.sd_root().join(mp.to_string()))
+        .map_err(|_| not_found("no such recording"))?;
+    let md = f
+        .metadata()
+        .ok()
+        .filter(std::fs::Metadata::is_file)
+        .ok_or_else(|| not_found("no such recording"))?;
+    crate::lengths::random_access(&f);
+    let _io = IdleIo::enter();
+    let mut stopped = false;
+    let go = || {
+        stopped = sd_slow(v1) || !v1.lengths.reading();
+        !stopped
+    };
+    match crate::files::clip_index(&f, md.len(), go) {
+        Ok(ix) => ok(&ClipIndex {
+            etag: media_etag(v1, &md),
+            ..ix
+        }),
+        Err(_) if stopped => Err(busy()),
+        Err(e) if crate::files::is_bad_file(&e) => Err(ApiError::new(
+            422,
+            "not_fragmented",
+            format!("no fragments to index: {e}"),
+        )),
+        Err(e) => Err(super::http::internal(format!("SD card: {e}"))),
     }
 }
 
@@ -415,6 +610,7 @@ pub fn media(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFut
             } => Some((*category, name.clone())),
             _ => None,
         };
+        let is_log = matches!(mp, MediaPath::GpsLog(_));
         let opened = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
             sd_ok(&st.v1)?;
             // Quick Look on macOS needs the stock rear file's extra track hidden; camweb
@@ -427,14 +623,14 @@ pub fn media(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFut
             if !md.is_file() {
                 return Err(not_found("no such media file"));
             }
-            let (rec, _) = st.v1.dev.recording();
-            let grow = growing(&md, rec);
-            Ok((f, md, rec, grow, patches))
+            // A log is one file for the whole drive.
+            let etag = media_etag(&st.v1, &md).filter(|_| !(is_log && st.v1.dev.recording().0));
+            Ok((f, md, etag, patches))
         })
         .await
         .map_err(|_| super::http::internal("internal error"))??;
-        let (f, md, recording, grow, patches) = opened;
-        let slot = take_slot(&s)?;
+        let (f, md, etag, patches) = opened;
+        let slot = wait_for_slot(&s).await?;
         if sd_slow(v1) {
             return Err(
                 ApiError::new(503, "sd_busy", "the recorder needs the SD card").retry_after(5),
@@ -453,21 +649,18 @@ pub fn media(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFut
                 &attachment_disposition(&name),
             );
         }
-        let grow = grow || matches!(mp, MediaPath::GpsLog(_)) && recording;
-        if grow {
-            set_static(&mut h, "cache-control", "no-store");
-        } else {
+        if let Some(etag) = etag {
             set_static(&mut h, "cache-control", "private, max-age=86400");
-            set(&mut h, header::ETAG, &etag(&md));
+            set(&mut h, header::ETAG, &etag);
+        } else {
+            set_static(&mut h, "cache-control", "no-store");
         }
         let cancel = v1.cancel_rx(ctx.kid());
         let modtime = Some(mtime_s(&md));
         let size = md.len();
         let st = s.clone();
         let src = Source::Lazy(Box::new(move |part: HttpRange| {
-            let (tx, rx) = mpsc::channel::<Bytes>(2);
-            tokio::spawn(stream(st, f, part, tx, cancel, slot, patches));
-            Body::Chan(rx)
+            stream(st, f, part, cancel, slot, patches)
         }));
         let r = serve_content(req.method(), req.headers(), h, &name, modtime, size, src).await;
         Ok(no_body_416(r))

@@ -35,6 +35,7 @@ Contents: 1 Overview · 2 Conventions · 3 Pairing · 4 Request authentication �
 | `live` | §7 | yes (RTSP remux, as today) | yes |
 | `files`, `gps` | §8 | yes | yes |
 | `thumbs` | §8.3 | no (clients fall back to the low-res companion) | yes |
+| `clip_index` | §8.8 | no (the stock recorder's clips have no fragments) | yes |
 | `moments`, `not_event`, `incident` | §9 | no | yes |
 | `settings`, `actions`, `time`, `network`, `clients` | §10 | yes | yes |
 | `update` | §11 | yes | yes |
@@ -80,6 +81,7 @@ Any status ≥ 400 that has a body uses:
 | 409 | `busy`, `pairing_closed`, `session_replaced`, `approval_pending`, `approval_timeout`, `upload_offset_mismatch`, `file_in_use`, `protected`, `confirm_required`, `no_fix`, `no_heading`, `no_line`, `no_session` |
 | 413 | `too_large` |
 | 416 | (no body) range not satisfiable |
+| 422 | `not_fragmented` |
 | 429 | `too_many_attempts`, `rate_limited` |
 | 501 | `not_supported` |
 | 503 | `pairing_mode`, `sd_missing`, `sd_busy`, `too_many_viewers`, `camera_unavailable`, `heat`, `unavailable` |
@@ -554,8 +556,9 @@ Parsing rules (core and camweb share them; vectors in `clip_names.json`):
 - `?download=1` adds `Content-Disposition: attachment; filename=…`.
 - **Low I/O priority** (normative semantics; PLAN §7, "recording always wins"):
   - The server reads in chunks of at most 256 KiB, at idle I/O class.
-  - It serves at most 2 downloads at once (503 `busy`, `Retry-After`).
-  - If the recorder's SD write latency is above its threshold before any bytes are sent: 503 `sd_busy` with `Retry-After`.
+  - It reads a few chunks ahead of the network (camweb: 6 of 128 KiB, its memory for a download).
+  - It serves at most 2 downloads at once (503 `busy`, `Retry-After`). A download has ended when its client closes the connection, whatever the server is waiting for then. A third request waits up to 1 s for one to end before it is refused, so a player can close one connection and open the next at once.
+  - If the recorder's SD write latency is above its threshold (`sd.state` is `slow`, §5.2, sampled every 2 s) before any bytes are sent: 503 `sd_busy` with `Retry-After`.
   - If that happens during a transfer, the server **pauses** sending and keeps the connection open for up to 30 s. If the pause would last longer, it closes the connection.
   - The client MUST tolerate stalls, and MUST resume with `Range` and `If-Range` rather than starting over.
   - `activity.downloads_throttled` shows the paused state.
@@ -615,6 +618,21 @@ Feature `telemetry`. A clip can have a telemetry sidecar: GPS fixes at the GPS r
 Readers skip unknown objects and malformed lines (a power cut can cut the last one). A sidecar starts with up to 1 s of fixes from before the clip appeared.
 
 **SRT.** At most two cues a second from the clip's first frame. Text: camera local date and time, position, speed in the asked unit, heading and satellites. CRLF line ends.
+
+### 8.8 Fragment index
+
+Feature `clip_index`. `recorderd`'s clips are fragmented MP4 (`ftyp`, `moov`, then one `moof` and `mdat` after the other) without an index of their own, so a player can neither seek in one nor know its length before it has all of it. `GET /api/v1/index/{path}` says where the fragments are. `path` is that of a recording or its low-resolution companion, as in §8.4.
+
+```json
+{"size": 262144000, "etag": "\"262144000-1797584400000000000\"", "init_size": 1204, "track_id": 1, "timescale": 90000,
+ "fragments": [[1204, 2184533, 0, 45000, 1], [2185737, 2179120, 45000, 45000, 0], …]}
+```
+
+- `size` is the file's size and `etag` the strong `ETag` its download has (§8.4). Use it as `If-Range` for every part. It is `null` while the file may still grow; `size` and `fragments` are then those of this moment.
+- `init_size`: bytes before the first fragment. `track_id` and `timescale` (ticks a second) are the video track's.
+- A fragment is `[offset, size, start_ticks, duration_ticks, key]`. It goes from its `moof` to the next one. `key` is 1 when it starts with a key frame of the video track, 0 otherwise. A fragment that is cut off at the end of the file is left out.
+- The camera reads the head of each fragment and never the media (one read of 1 KB a fragment), at idle I/O class, and gives up when the card is slow. It keeps nothing, so ask once for a clip.
+- Errors: 404 `not_found` (also for paths that are no recording), 422 `not_fragmented` (a clip of the stock recorder, a damaged file, or a clip without a whole fragment yet: download all of it), 503 `sd_missing`, 503 `sd_busy` with `Retry-After` (the card is slow or being formatted).
 
 ---
 
@@ -832,6 +850,7 @@ The Go camweb's `PUT /api/firmware` (staging a vendor `FW_DR2800.bin` for the bo
 | `POST /api/v1/files/delete` | auth | 8.5 |
 | `GET /api/v1/gps`, `/gps/{name}/points` | auth | 8.6 |
 | `GET /api/v1/telemetry/{clip_id}` (`?format=jsonl|srt`) | auth | 8.7 |
+| `GET /api/v1/index/{path}` | auth | 8.8 |
 | `POST /api/v1/moments`, `GET /api/v1/moments` | auth | 9.1 |
 | `POST /api/v1/files/not-event` | auth | 9.2 |
 | `GET /api/v1/manifest/{path}` | auth | 9.3 |
@@ -911,7 +930,7 @@ The old routes are unauthenticated, so they are removed in the same release that
 | Event ring buffer | 256 messages of up to 1 KB each |
 | WebSocket connections | ≤ 16 |
 | Live viewers | ≤ 2 |
-| Downloads | ≤ 2 at once |
+| Downloads | ≤ 2 at once, 768 KiB of buffers each |
 | Upload chunks | ≤ 4 MiB each, streamed to storage |
 | HMAC verification | One SHA-256 pass over the body |
 | Pairing | Rare; two scalar multiplications |

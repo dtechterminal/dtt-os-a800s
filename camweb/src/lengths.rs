@@ -12,14 +12,13 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{File, Metadata};
-use std::io;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::files::clip_length;
+use crate::files::{clip_length, is_bad_file};
 
 /// Clips that wait to be read at most: two of the longest pages. Past it the oldest are
 /// dropped; the next listing they are in asks again.
@@ -122,7 +121,7 @@ pub struct Lengths {
 }
 
 /// A clip is open; dropped after its file.
-struct Open<'a>(&'a Lengths);
+pub(crate) struct Open<'a>(&'a Lengths);
 
 impl Drop for Open<'_> {
     fn drop(&mut self) {
@@ -162,8 +161,13 @@ impl Lengths {
         g.card == Card::Free && !g.closed()
     }
 
+    /// The recorder's writes are slow.
+    pub fn slow(&self) -> bool {
+        self.lock().card == Card::Slow
+    }
+
     /// Announces a clip about to be opened; `None` when none may be.
-    fn open(&self) -> Option<Open<'_>> {
+    pub(crate) fn open(&self) -> Option<Open<'_>> {
         let mut g = self.lock();
         if g.closed() {
             return None;
@@ -216,14 +220,7 @@ impl Lengths {
         };
         let d = match clip_length(&f, go) {
             Ok(d) => Some(d),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
-                ) =>
-            {
-                None
-            }
+            Err(e) if is_bad_file(&e) => None,
             // The card's fault, or stopped for a format: the next listing asks again.
             Err(_) => return None,
         };
@@ -317,7 +314,7 @@ impl Lengths {
 }
 
 /// Tells the kernel not to read ahead: a clip is read in small pieces far apart.
-fn random_access(f: &File) {
+pub(crate) fn random_access(f: &File) {
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd as _;

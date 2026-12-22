@@ -97,6 +97,7 @@ pub const FEATURES_ALL: &[&str] = &[
     "files",
     "gps",
     "thumbs",
+    "clip_index",
     "moments",
     "not_event",
     "incident",
@@ -348,9 +349,12 @@ pub struct V1 {
     cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
     /// Downloads being sent (API.md §8.4: at most 2).
     pub downloads: AtomicUsize,
+    /// One of them ended.
+    pub slot_freed: tokio::sync::Notify,
     /// A download is paused because the SD card is slow.
     pub throttled: AtomicBool,
-    /// Simulated recorder SD write latency (mock); Phase 1 has no source for it.
+    /// Simulated recorder SD write latency (mock). recorderd's own word for a slow card is in
+    /// `lengths` ([`crate::lengths::Lengths::slow`]).
     pub sd_latency_ms: AtomicU64,
     /// The clip lengths known so far, for the listing (§8.2).
     pub lengths: Arc<crate::lengths::Lengths>,
@@ -468,6 +472,7 @@ impl V1 {
             store,
             cancels: Mutex::new(HashMap::new()),
             downloads: AtomicUsize::new(0),
+            slot_freed: tokio::sync::Notify::new(),
             throttled: AtomicBool::new(false),
             sd_latency_ms: AtomicU64::new(0),
             lengths: Arc::default(),
@@ -1064,6 +1069,7 @@ pub fn routes(state: &AppState, r: &mut Router) {
     r.route(p.clone(), "/api/v1/files/delete", Blocking(files::delete));
     r.route(g.clone(), "/api/v1/thumb/{path...}", Async(files::thumb));
     r.route(g.clone(), "/api/v1/media/{path...}", Async(files::media));
+    r.route(g.clone(), "/api/v1/index/{path...}", Blocking(files::index));
     r.route(g.clone(), "/api/v1/gps", Blocking(files::gps_list));
     r.route(
         g.clone(),
