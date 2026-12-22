@@ -101,7 +101,8 @@ local-only mechanisms that `shell` will use:
   per line, one JSON line back: `pair-open` (`{"ok", "qr", "code", "ssid", "passphrase",
   "expires_in_s"}`), `pair-approve` and `pair-deny` (the camera's button), `pair-close`,
   `login-open`, `login-close`, `status` (the display file's content), `clients`, `revoke <kid>`,
-  `forget-all`, `settings` (`{"ok", "values"}`, the values of `GET /api/v1/settings`) and
+  `forget-all` (`{"ok", "revoked", "rotated"}`; `rotated`: netd changed the Wi-Fi passphrase, false
+  when it refused or did not answer), `settings` (`{"ok", "values"}`, the values of `GET /api/v1/settings`) and
   `setting <id> <value>` (one setting, validated and applied as `PATCH /api/v1/settings`; the
   camera's Camera menus), `wifi-details` (`{"ok", "ssid", "passphrase"}` for shell's *Wi-Fi details*, which
   shows the passphrase for joining; from netd's `hotspot` answer, else the flags or the stock
@@ -143,13 +144,24 @@ written atomically (temp file, fsync, rename, fsync of the directory):
 |---|---|
 | `device.json` | `camera_id` and the device Ed25519 key (signs incident manifests) |
 | `clients.json` | paired phones (`kid`, name, API key) and browser sessions (token SHA-256, expiry). A write that failed is tried again every 5 minutes; a revocation that is not on flash yet says `"saved": false` |
-| `camweb.json` | camweb's own state: time source, UTC offset, `web_on_home_wifi`, hotspot passphrase (mock), installed version (mock) |
+| `camweb.json` | camweb's own state: time source, UTC offset, `web_on_home_wifi`, hotspot passphrase (mock only: on the camera netd owns it), installed version (mock) |
 | `history.jsonl` | the last 500 stored events (§5.4) |
 
 The stock 350d firmware may have no writable `/data`, so `autorun_camweb.sh` uses `/data/camweb`
 when `/data` is writable and `/mnt/mmc/camweb/data` otherwise. On the SD card the keys go with the
 card and formatting it unpairs everything. The card is FAT, which has no file permissions: anyone who takes the card out can read the per-phone API keys and the device signing key, and then sign requests as a paired phone. That is acceptable only as a Phase 1 stopgap. From Phase 1's own userland the keys live in `/data` on the UBI `dtt` volume (PLAN §4). *Factory reset* erases the directory (new `camera_id`,
-new device key, every client unpaired).
+new device key, every client unpaired), `clients.json` first, so that a power cut on the way leaves
+no phone paired.
+
+*Factory reset* and *Forget all* also change the hotspot passphrase, and a reset clears the home
+network. netd owns both: camweb revokes the keys first, then sends netd `rotate` (reason
+`forget_all`) and, for a reset, `home_clear`, with a delay (`apply_in_s`: 2 s for *Forget all*, 5 s
+for a reset) so that the answer gets out before hostapd restarts. netd saves the new passphrase
+before it answers, so after a power cut the camera starts with one that its screen shows. camweb
+waits 6 s for netd (netd itself gives up after 4 s with nothing changed); if the answer was lost it
+asks once more which passphrase holds. `rotated` and `home_cleared` say what came of it. The same
+holds in boots with the stock recorder; there camweb also resets cardv's settings (`FactoryReset`
+on its FIFO) first.
 
 ## Requirements
 
@@ -268,7 +280,7 @@ writes the stock settings store in flash (`nvconf set`, `FactoryReset`) or forma
 | `src/serve_content.rs`, `src/static_files.rs` | file responses with Range/If-Range and the conditional headers; embedded UI |
 | `src/httputil.rs`, `src/sys.rs` | JSON output, query parsing, time and syscalls |
 | `web/` | the UI: sign-in screen, events WebSocket with resume and backoff, live, album, settings, device (time, storage, GPS, Wi-Fi, update, phones and browsers) |
-| `tests/` | `api.rs`, `api_files.rs`, `client_v1.rs`, `pairing_qr.rs` (end to end with dtt-core's client), `media.rs`, `unit.rs`, `live_manager.rs`, `held_connections.rs` (bodies and connections that never end), `restart.rs` (Restart camera through the supervisor) |
+| `tests/` | `api.rs`, `api_files.rs`, `client_v1.rs`, `pairing_qr.rs` (end to end with dtt-core's client), `media.rs`, `unit.rs`, `live_manager.rs`, `held_connections.rs` (bodies and connections that never end), `restart.rs` (Restart camera through the supervisor), `reset_wifi.rs` (*Forget all* and factory reset with the real netd on its fake system, and with one that is silent, gone or whose answer is lost) |
 
 ### HTTP stack and memory
 
@@ -293,8 +305,8 @@ includes mock mode's in-process fake RTSP server and its test video. The Go-pari
 Where API.md left room, camweb does this:
 
 * `network` is in API.md's Phase 1 example `features`, but Phase 1 has no `netd`, so the real
-  camera reports it absent (501). Without `network`, *Forget all* cannot rotate the passphrase
-  (logged). `update` is offered when camweb runs with `-updater-socket` (the camera's
+  camera reports it absent (501). *Forget all* on the camera's screen and a factory reset change
+  the passphrase without it: they ask netd directly. `update` is offered when camweb runs with `-updater-socket` (the camera's
   services.toml does).
 * `hello.pairing.state` can also be `closing` (the 3 s after a confirm, 5 s after a denial or
   timeout); the pairing gate (503 `pairing_mode`, `Retry-After` the seconds left) applies while it
