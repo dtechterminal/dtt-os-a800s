@@ -10,6 +10,7 @@ import dtt.a800s.camera.GpsLog
 import dtt.a800s.camera.MomentAck
 import dtt.a800s.camera.logic.GpsLines
 import dtt.a800s.connection.CameraSession
+import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Want
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.library.ViewerViewModel
@@ -73,13 +74,21 @@ class ViewerPlaceTest {
         }
     }
 
+    /**
+     * The session with its connection as it is now. The trips are worked out on another thread,
+     * and the test's time runs on meanwhile: a reconnect in it would drop what is known.
+     */
+    private class Steady(inner: CameraSession) : CameraSession by inner {
+        override val connection: StateFlow<ConnectionState> = MutableStateFlow(inner.connection.value)
+    }
+
     @Test
     fun aClipLaterThanTheKnownTripsIsNotShownParkedAtTheirEnd() = runTest {
         val rig = connected()
         val now0 = T0.epochSecond
         var now = T0
         val log = GrowingLog(rig, now0 - 1_200, now0)
-        val trips = TripsRepository(log, rig.manager, backgroundScope, clock = { now })
+        val trips = TripsRepository(log, Steady(rig.manager), backgroundScope, clock = { now })
         assertEquals(1, trips.trips().size)
 
         // Half an hour later, driving on: an impact clip of the last minute. The logs can't be read again.
@@ -113,7 +122,7 @@ class ViewerPlaceTest {
         val end = T0.epochSecond - 3_600
         var now = T0
         val log = GrowingLog(rig, end - 1_200, end)
-        val trips = TripsRepository(log, rig.manager, backgroundScope, clock = { now })
+        val trips = TripsRepository(log, Steady(rig.manager), backgroundScope, clock = { now })
         // Parking mode after the drive, the GPS off: where the drive ended.
         assertEquals(true, trips.placeOf(T0.epochSecond - 600, T0.epochSecond - 570, parked = true)?.parked)
         assertNull(trips.placeOf(T0.epochSecond - 600, T0.epochSecond - 570, parked = false), "no fix since: nobody knows")
