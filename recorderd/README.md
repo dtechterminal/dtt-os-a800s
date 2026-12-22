@@ -22,7 +22,8 @@ cargo test -p recorderd --all-features       # adds the S7 encryption test
 cargo clippy -p recorderd --all-targets --all-features -- -D warnings
 cargo test -p recorderd --features sigmastar # adds the backend's pure parts (burn-in, tuning maths,
                                              # the VENC reader and the cached ring read against
-                                             # stand-in MI functions and a model of the memory)
+                                             # stand-in MI functions and a model of the memory,
+                                             # the exposure runs against a model of libcus3a.so)
 recorderd/build.sh                           # the camera binary (sigmastar, glibc 2.30, zigbuild)
 recorderd/build.sh --musl                    # static ARMv7 musl binary without cameras (build check)
 cargo run --release -p recorderd -- sim --sd /tmp/sd --data /tmp/data --seconds 300 \
@@ -85,6 +86,7 @@ The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the
 | `tests/feed_read_mode.rs` | `pipeline.feeds.<stream>.read` from the feed's start ("Cached ring read"). Four sources that deliver nothing (as the rear source does while the rear camera has no channel): right after `start_media_feeds` each stream shows the read its source was asked for (`verify`, `cached`, and `direct` for a source without a ring), whether the cached mapping is there, and the ring's size, with `fed` 0. Before, all four read `direct`, `false` and a ring of 0 bytes until a first access unit or error. |
 | `tests/stamp_speed.rs` | The stamp's speed follows every GPS fix: a fix whose speed reads differently on the stamp goes to the backend between the once-a-second frames, a fix that reads the same does not, nor any while not recording or with the speed off. |
 | `tests/encryption.rs` | S7 prototype: round trip, cut files open to a playable prefix, tampering, reordering and record transplant are detected. |
+| `hal/sigmastar/pace3a.rs` (unit tests, feature `sigmastar`) | The exposure runs against a model of `libcus3a.so` in virtual time: its lock (a callback that takes it fails), two slots, statuses, init and release, settings lost while not initialised. `off` looks nothing up; an install changes no result; one that fails at any call, gets no frames or is stopped leaves the vendor's; `filter`'s ten and 30th; in steady light exactly every third AE and every sixth AWB; a change brings every frame back at once, a drift under 2 % a step too; two more runs after new values; a setting in every phase reaches the algorithm; the guard, a refused switch, a front without frames, a library started anew; 24 front restarts release what was started exactly once; the pacer thread ends. |
 
 ## Architecture
 
@@ -104,6 +106,7 @@ feeder of each camera's live stream publishes it ("Live view from the feed threa
 |---|---|
 | source feeders: `venc-front-main`, `venc-front-low`, `venc-rear-main` (`venc-rear-low`), `audio-in`, `gps-in`, `motion-in`, `pmu-in` | block on the HAL, push inputs; video and audio are dropped (counted per stream) if the queue is full or holds 16 MB of media (8 MB for low-resolution streams), whole GOPs at a time (`pipeline.rs`), never blocked. The video and audio feeders count what they take (`ledger.rs`). The feeder of each camera's live stream (`venc-front-low`; `venc-rear-main`, or `venc-rear-low` where the backend has one) converts each access unit for live view and publishes it before it offers it to the queue (`live.rs`). An error of the source never ends a feeder: it is counted, the engine reports it, and the source is called again 50 ms later ("Feed errors and channel restarts"); a feeder ends only with its source or with the queue |
 | `tick` (`runner.rs`) | one tick a second into the queue; every 10 s the per-thread CPU table (`sampler.rs`) |
+| `pace3a` (`hal/sigmastar/pace3a.rs`) | only with `ae` switched on: switches the vendor's exposure and white balance runs off and on in steady light, about 20 wakes a second; asleep otherwise ("Exposure runs") |
 | `preflight` (`preflight.rs`) | once at the start: reads what the system is set to, logs the preflight line, and after the bring-up the kernel-thread line; then it ends |
 | engine (`engine.rs`) | muxing, clip sets, rotation, loop decisions, events, protection, status; queues every card operation and, behind a protected fragment's write, its hasher job with the same buffers (no SHA-256 on this thread); at a fragment cut it builds the `moof` and the `mdat` header and copies no sample ("Fragments: one `writev`, no copy at the cut"); drops whole GOPs from the files when the writer holds `writer_bytes` (64 MiB with paced write-back, 32 MiB with the kernel's; low-resolution streams three quarters of it) |
 | `card-writer` (`writer.rs`) | every write, fsync, rename and delete on the card, in order; a fragment goes to the kernel with `writev` from the buffers its samples were collected in, 64 a call; a clip set's files are synced in one burst behind the leading stream's fragment (front, rear, low-resolution, then the journal lines); a loop pass reads the card's free space and, only when space is short, lists names; hasher jobs are passed on after the writes queued before them, with the fragment's buffers while the hasher holds under 8 MiB; Incident journal lines, appended once the bytes they name are synced; I/O priority realtime 4 (best effort 0 if refused). Simulations run it in the engine thread unless `SimSpec::writer_thread` |
@@ -1196,14 +1199,14 @@ it works as it did before the switch existed, and any switch can be set back to 
 
 | Key | Values | Default | What it is for |
 |---|---|---|---|
-| `ae` | `off`, `count`, `filter`, `pace` | `off` | the vendor's exposure and white balance runs: left alone, counted, a result equal to the last one not applied again, and fewer runs in steady light |
+| `ae` | `off`, `count`, `filter`, `pace` | `off` | the vendor's exposure and white balance runs: left alone, counted, a result equal to the last one not applied again, or fewer runs in steady light ("Exposure runs") |
 | `display_fps` | 5–30 | 30 | pictures a second fed to the panel's preview while a camera picture shows |
 | `display_off_fps` | 5–30 | 30 | the same while opaque views cover it (layout `off`); a sleeping panel keeps its own 5 |
 | `engine_batch_ms` | 0–100 | 0 | how long the engine lets inputs collect before it takes them; 0: it wakes for each |
 | `mic_idle` | 0, 1 | 0 | 1: the microphone is not read while sound recording is off |
 
-**Nothing reads them yet**: they are parsed, checked, shown and settable, and the changes that
-use them follow one by one.
+**Only `ae` is read so far**: the others are parsed, checked, shown and settable, and the
+changes that use them follow one by one.
 
 - `recorderd run --tune ae=pace,display_fps=15`, or `tune=ae=pace,display_fps=15` in
   `/data/recorder`, which `dtt-recorderd` passes on, in every image. A list with an unknown key
@@ -1213,9 +1216,54 @@ use them follow one by one.
 - `{"op":"lab_tune","set":"ae=filter"}` on the socket (framed mode; `recorderd call`) sets
   switches while recording and leaves the others; the list is taken whole or not at all.
   Without `set` it only shows. The reply has `values`, every switch, and `counters`, what the
-  changes count (empty so far). Bench runs only, by the rule of `lab_card_stall`: it answers
+  changes count (`ae`: "Exposure runs"). Bench runs only, by the rule of `lab_card_stall`: it answers
   `unavailable` unless recorderd runs with `--lab-card-stall` ("Card stall on request").
 - The status with detail has the same `values` and `counters` as `pipeline.tune`.
+
+### Exposure runs
+
+`ae` (`hal/sigmastar/pace3a.rs`; feature `sigmastar`). The vendor's `libcus3a.so` runs exposure
+(AE) and white balance (AWB) for every front frame on its thread `3A_Proc`, also when nothing
+changes. **Not run on the camera yet.**
+
+| Value | What it does |
+|---|---|
+| `off` | at the start: nothing. No function of the library is looked up, nothing is installed. Set later in a boot that has the slots in: every frame has the vendor's run and its result, as with `count` |
+| `count` | the vendor's runs go through ours, which counts; nothing is left out or changed |
+| `filter` | an AE result equal to the last one sent on is marked unchanged. The first ten after a start or a setting, and every 30th, are sent on |
+| `pace` | once the exposure (shutter × gains) has stayed within 2 % for 15 runs: AE in every third frame, AWB every 200 ms. A run that sees it leave the 2 % brings every frame's runs back from the next frame on |
+
+- **How.** The library has two slots per algorithm. At each start of the front (`iq-load`, before
+  the IQ file) slot 0 gets the vendor's functions behind ours and slot 1 the same without a run.
+  With slot 1 in use the library skips the algorithm, reads no statistics and writes nothing to
+  the sensor. The thread `pace3a` switches between the two, half a frame after a run; it sleeps
+  in the other modes. The install restarts the vendor's algorithms once, before the settings.
+- **After new values two more runs always follow** before one is left out: the kernel applies
+  shutter and gain when each is due, and sends both to the sensor only when a result comes.
+- **Settings.** While a run is left out, or in the frame after a switch, a setting would go to the
+  kernel instead of the algorithm. The IQ load, `picture_ready` and the picture part of
+  `VencControl::tune` therefore run in `Pace3a::hold`: both algorithms in use and initialised,
+  nothing left out until it returns. It costs at most a few frames' wait. (`mi-probe` is another
+  process and only reads.)
+- **What ends it by itself**, each with one log line, `recorderd: 3a: …`: another build of the
+  library (the build id where it is loaded, and the place of each function; no file is read), a
+  function that is missing, no run within 2 s of either step of the install, or a refused call:
+  the vendor's own functions stay or go back, `state` `vendor` with `why`. No AE run for 500 ms
+  after a switch although frames come: every frame has its runs until the next start of the front.
+  A library started anew under a running front: the vendor's functions run again by themselves.
+- **A/B in one boot.** `lab_tune` cannot install: put `tune=ae=count` (and `lab_card_stall=on`)
+  in `/data/recorder`, then set `ae=off`, `count`, `filter` and `pace` while recording. From then
+  on every front restart of that boot installs again, whatever `ae` is. With `ae=off` at the
+  start a later value waits for the next start of the front, and the log says so.
+- **Counters**, `counters.ae`, since the process started: `state` (`vendor`, `installing`,
+  `installed`), `why`, `pacing` (runs are being left out now), `ae_runs`, `ae_changed` (the vendor
+  marked a change), `ae_same` (marked, with the same values), `ae_filtered`, `ae_skipped` (frames
+  without an AE run), `awb_runs`, `awb_computed` (the vendor's AWB computes in every third call;
+  while pacing it is called until it has), `parks`, `holds`, `guard`.
+- **What to expect of `filter`: little.** Read in the disassembly of the kernel's `mhal.ko`: after
+  the first change of a boot it writes shutter and gain to the sensor at every result, marked
+  changed or not. `filter` saves the gain compensation and the ISP's brightness values, which
+  then stand still, so `pace` does not filter. What `pace` saves is whole runs.
 
 ### Forced restarts (bench runs only)
 
