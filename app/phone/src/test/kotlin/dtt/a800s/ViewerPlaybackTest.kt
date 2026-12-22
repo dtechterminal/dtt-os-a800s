@@ -295,7 +295,7 @@ class ViewerPlaybackTest {
         val env = connected()
         val src = assertNotNull(ClipPlayback.source(closedClip(env), CameraSide.FRONT, fullQuality = true))
         suspend fun play(startMs: Long, forMs: Long): List<String> {
-            val job = launch { PlayCache(env.repo, { env.dir }, io = StandardTestDispatcher(testScheduler)).prepare(src, growing = false, startMs).collect {} }
+            val job = launch { PlayCache(env.repo, { env.dir }, io = StandardTestDispatcher(testScheduler)).prepare(src, growing = false, { startMs }).collect {} }
             advanceTimeBy(forMs)
             // As the system ends the app: what is in the folder now is what stays.
             val left = env.dir.list()!!.toList()

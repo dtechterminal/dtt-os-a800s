@@ -153,20 +153,23 @@ class ClipStream(
      *
      * The download normally catches up with it. It goes along when the user moves it, and when it
      * has fallen behind (a busy camera, a slow link) it goes on some seconds ahead, where the
-     * preview is about to come.
+     * preview is about to come; a preview that stands still ([STILL_MS]) is met where it is.
      */
-    suspend fun ready(positionMs: Flow<Long>, aheadMs: Long): Long {
-        var before = startMs
+    suspend fun ready(positionMs: Flow<Long>, aheadMs: Long, nowMs: () -> Long = { System.nanoTime() / 1_000_000 }): Long {
+        var before: Long? = null
+        var movedAt = nowMs()
         // Where the download was sent last, in ms.
         var sent = startMs
         return combine(positionMs, changes) { ms, _ -> ms }.first { ms ->
             lock.withLock {
-                val moved = ms < before || ms > before + MOVED_MS
+                val moved = before?.let { ms < it || ms > it + MOVED_MS } == true
+                if (ms != before) movedAt = nowMs()
                 before = ms
                 if (isReady(ms, aheadMs)) return@withLock true
                 val behind = layout.seekOffset(ms - BEHIND_MS) > here.endFrom(layout.seekOffset(sent))
-                if (moved || behind && ms > sent) {
-                    sent = if (moved) ms else ms + CATCH_UP_MS
+                val still = sent > ms && nowMs() - movedAt > STILL_MS
+                if (moved || still || behind && ms > sent) {
+                    sent = if (moved || still) ms else ms + CATCH_UP_MS
                     wanted = layout.seekOffset(sent)
                     steer.trySend(Unit)
                 }
@@ -300,6 +303,9 @@ class ClipStream(
 
         /** The download is this far behind the preview: with a camera and a link in order it is half a second at most. */
         private const val BEHIND_MS = 2_000L
+
+        /** A preview that plays says where it is more often than this. */
+        private const val STILL_MS = 700L
 
         /** Then it goes on this far ahead of the preview. */
         private const val CATCH_UP_MS = 5_000L

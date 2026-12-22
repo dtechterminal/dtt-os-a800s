@@ -68,22 +68,22 @@ class PlayCache(
 
     /**
      * Fetches [src] (unless a whole copy is cached) and emits [Step]s; [startMs] is where the
-     * player will start. [growing] is the camera's listing, which may be minutes old: when the
+     * player will start, asked when the download begins. [growing] is the camera's listing, which may be minutes old: when the
      * camera has closed the file since, its index has an ETag. Throws the camera's
      * [CameraApiException], or [NotPlayable].
      */
-    fun prepare(src: ClipPlayback.Source, growing: Boolean, startMs: Long = 0): Flow<Step> = flow {
+    fun prepare(src: ClipPlayback.Source, growing: Boolean, startMs: () -> Long = { 0 }): Flow<Step> = flow {
         val d = dir()?.apply { mkdirs() } ?: throw NotPlayable("no room on the phone")
         val whole = File(d, src.cacheName)
         if (!growing) cached(whole)?.let { emit(it); return@flow }
-        val index = if (src.lowRes) null else indexOf(src.path)
+        val index = if (src.lowRes) null else index(src.path)
         val open = if (index != null) index.etag == null else growing
         if (!open) {
             if (growing) cached(whole)?.let { emit(it); return@flow }
             val layout = index?.let(ClipLayout::of)
             val etag = index?.etag
             if (layout != null && etag != null) {
-                streaming.withLock { stream(d, src, layout, etag, startMs) }
+                streaming.withLock { stream(d, src, layout, etag, startMs()) }
                 return@flow
             }
         }
@@ -191,6 +191,8 @@ class PlayCache(
                 notes.cancel()
             }
         } finally {
+            // Perhaps another file by now: the next Play asks for the index again.
+            if (stream.state.value.failure != null) known = null
             withContext(NonCancellable + io) {
                 StreamNotes.write(part, etag, stream)
                 if (stream.complete) try {
@@ -222,6 +224,28 @@ class PlayCache(
             // Newest first: the rest is older.
         } while (cursor != null && page.items.lastOrNull()?.localTime?.isBefore(was.localTime) != true)
         return null
+    }
+
+    /** The last clip asked for ([warm]), so that Play full quality need not wait the second or two the camera takes to read it. */
+    private var known: Pair<String, ClipIndex>? = null
+    private val indexing = Mutex()
+
+    /** Asks for the index of [src], which the user may play next. Best effort. */
+    suspend fun warm(src: ClipPlayback.Source) {
+        val copy = dir()?.let { File(it, src.cacheName) }
+        if (copy == null || withContext(io) { copy.isFile }) return
+        try {
+            index(src.path)
+        } catch (e: CameraApiException) {
+            AppLog.w("DttLibrary", "index of ${src.path}: ${e.message}")
+        }
+    }
+
+    /** One at a time: a Play right after [warm] waits for its answer. */
+    private suspend fun index(path: String): ClipIndex? = indexing.withLock {
+        known?.takeIf { it.first == path }?.second
+            // Without an ETag the camera still writes the file.
+            ?: indexOf(path)?.also { if (it.etag != null) known = path to it }
     }
 
     /** The camera's index of the clip; its card can be busy for a moment (503). */

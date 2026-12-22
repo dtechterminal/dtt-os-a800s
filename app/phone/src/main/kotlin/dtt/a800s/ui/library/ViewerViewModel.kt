@@ -133,6 +133,15 @@ private const val AHEAD_MS = 1_500L
  */
 private const val AHEAD_OF_PREVIEW_MS = 700L
 
+/**
+ * The download begins this far ahead of a preview that plays: about what it takes until
+ * [AHEAD_OF_PREVIEW_MS] is here. Begun where the preview is, it would have to catch up with it.
+ */
+private const val LEAD_MS = 1_000L
+
+/** A preview that plays says where it is more often than this. */
+private const val PLAYS_MS = 500L
+
 /** Closer to the end than this the preview counts as played to its end. */
 private const val AT_END_MS = 500L
 
@@ -164,6 +173,8 @@ class ViewerViewModel(
     private var playJob: Job? = null
     /** Where the player is, ms into the clip. */
     private val played = MutableStateFlow(0L)
+    /** When that was last reported, ms on the phone's own clock: often while the player runs. */
+    private var playedAt = 0L
     /** The camera has told about [clipId]; until then the clip shown is the one kept on the phone. */
     private var confirmed = false
     /** [confirmed], and the pictures are there as far as the camera has them. */
@@ -290,7 +301,9 @@ class ViewerViewModel(
         if (preview != null) played.value = startMs
         playJob = viewModelScope.launch {
             try {
-                cache.prepare(src, growing, startMs).collect { step ->
+                val from = { if (preview == null) startMs else played.value + if (uptimeMs() - playedAt < PLAYS_MS) LEAD_MS else 0 }
+                if (src.lowRes) ClipPlayback.source(c, side, fullQuality = true)?.let { full -> launch { cache.warm(full) } }
+                cache.prepare(src, growing, from).collect { step ->
                     when (step) {
                         is PlayCache.Step.Fetching -> playback { copy(fraction = step.fraction) }
                         is PlayCache.Step.Ready -> playback { PlaybackUi(side, src.lowRes, fraction = 1f, file = step.file, startMs = if (preview != null) startAfter(played.value, step.durationS) else startIn(step.durationS)) }
@@ -315,6 +328,8 @@ class ViewerViewModel(
         }
     }
 
+    private fun uptimeMs() = System.nanoTime() / 1_000_000
+
     private fun PlaybackUi.with(s: ClipStream.State) = copy(fraction = s.share, downloaded = s.parts, note = PlayCache.note(s))
 
     private fun playback(change: PlaybackUi.() -> PlaybackUi) = _ui.update { it.copy(playback = (it.playback ?: return@update it).change()) }
@@ -332,6 +347,7 @@ class ViewerViewModel(
     /** Where the player is, ms into the clip. */
     fun playerAt(ms: Long) {
         played.value = ms
+        playedAt = uptimeMs()
     }
 
     /** The player waits for bytes ([waiting]), or has them again. */
