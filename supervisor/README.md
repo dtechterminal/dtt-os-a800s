@@ -80,6 +80,8 @@ nice = 0
 oom_score_adj = 300               # -1000..1000, written at spawn; absent: 0 ("OOM priorities")
 reboot_on_exit = false            # true: starts once per boot; an exit it did not ask for reboots
 kill_group_on_exit = false        # true: its own exit also kills what is left of its process group
+# oneshot only: run it again with `arg` when the kernel says so ("Driver restart")
+restart_on_kernel = { all = ["MAX SDIO Error"], count = 1, within_s = 60, arg = "reload" }
 ```
 
 ## Behaviour
@@ -92,6 +94,7 @@ kill_group_on_exit = false        # true: its own exit also kills what is left o
 - **Child setup** (in the forked child, before `exec`). This order is required on Linux 4.9: `setsid`; drop every capability not listed from the bounding set; `PR_SET_KEEPCAPS`; `setgroups`, `setresgid`, `setresuid`; `capset` (permitted = inheritable = effective = listed); raise the listed caps to the ambient set; `PR_SET_NO_NEW_PRIVS`; `PR_SET_PDEATHSIG` = SIGTERM. Ambient capabilities exist since 4.3. stdin is `/dev/null`; stdout and stderr are the supervisor's (the console).
 - **Slot.** `dtt.slot=` from `/proc/cmdline` picks `/pkg/<slot>/bin` overrides. A slot update therefore never runs binaries left over from the other slot.
 
+- **Driver restart** (`restart_on_kernel`, wifi-driver). The log store's reader sees every kernel message of level warning or worse; `count` of them within `within_s` that have all the words of `all` mean the driver this oneshot loaded has died, and it runs again with `arg` appended (also when that run fails and is retried). At once the first time, then at most after 1, 2, 4 … 60 minutes; an hour without trouble starts over. The trouble is remembered over the wait, because the Wi-Fi driver says only once or twice that it has given the chip up (docs/CAMERA-ISSUES.md A61). Messages while the oneshot runs and for 2 s after are the old driver's and do not count. `dtt-wifi-driver reload` stops netd, unloads the driver, cuts the chip's power for 3 s, loads it and starts netd, whatever came of it. It never reboots the camera: Wi-Fi is not worth a gap in the recording. Needs `[supervisor.log] kmsg`.
 - **Once per boot** (`reboot_on_exit`, recorderd). The service starts once; `start` and `restart` requests are refused ("starts once per boot"), and any exit the supervisor did not ask for, exit 0 included, makes it reboot the camera cleanly (as `ctl reboot`). A stop the supervisor asked for (`ctl stop`, shutdown) does not. Needs `restart = "never"`, and no `oneshot` or `on_demand`. Why: a second MI start in one boot is not known to be safe (docs/CAMERA-ISSUES.md R5, R8), and the camera must record.
 
 ## OOM priorities
@@ -246,7 +249,7 @@ Recording paused" card (shell/README.md "Test running and switch boots").
 | `powerd` (`shell powerd`) | **root** | all | — | Writes the IP6303 `SWWDOG` attribute and powers the camera off on heat (powerd/README.md "Phase 1 on the camera"). Critical |
 | `stockbridge` (`shell stockbridge`) | **root** | all | — | Reads cardv's root-owned files and nvconf store for the screen UI |
 | `ui` (`dtt-ui`, the DTT OS shell) | **root** | all | — | Draws on `/dev/fb0` and sends `disp start` to cardv's FIFO. The stock UI (zkgui) is not in the vendor image any more |
-| `wifi-driver` (oneshot, delayed tier) | **root** | all | — | `insmod` of the vendor Wi-Fi module, once cardv records |
+| `wifi-driver` (oneshot, delayed tier) | **root** | all | — | `insmod` of the vendor Wi-Fi module, once cardv records; again when the driver died ("Driver restart") |
 | `netd` | netd (1002) | `CAP_NET_ADMIN`, `CAP_NET_RAW`, `CAP_NET_BIND_SERVICE` | none | Interfaces, addresses, routes, nl80211; DHCP raw sockets and port 67. hostapd and wpa_supplicant run as its children and inherit only these. They parse radio frames from anyone in range, so never dtt-ctl: that group may stop recording and format the card through recorderd's socket |
 | `camweb` | camweb (1001) | `CAP_SYS_TIME` | dtt-ctl, media, dtt-update, cardv-ctl, netd-ctl | `PUT /api/v1/time` sets the clock (UTC) and, when it was far off, the RTC (`/dev/rtc0`, group camweb by mdev.conf). Port 8080 needs nothing. recorderd (root) sets the clock from GPS (CONTRACTS "Camera clock") |
 | `perfd` (on demand) | **root** | all | — | Reads the MC3413 on `/dev/i2c-2` (read only, root-only node), connects to the GPS mux `/tmp/gps.sock` (`root:gps` 0660), writes results to `/mnt/mmc/DTT/Performance` (cardv's vfat mount, root-only writes). Not critical: a failure never resets the board. Not running unless camweb started it |

@@ -263,6 +263,11 @@ fn cmd_run(a: &Args) -> Result<ExitCode, String> {
     log(&format!("listening on {}", socket.display()));
     while !STOP.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_secs(1));
+        // The supervisor stops the whole group: hostapd is gone too, and a tick now would
+        // start another one.
+        if STOP.load(Ordering::SeqCst) {
+            break;
+        }
         netd.tick();
         for l in netd.take_log() {
             log(&l);
