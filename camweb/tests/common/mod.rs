@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use camweb::device::mock::{MockDevice, ffmpeg, have_ffmpeg};
 use camweb::hotspot::HotspotSource;
@@ -20,7 +21,7 @@ use camweb::server::{App, serve};
 use camweb::state::AppState;
 use camweb::v1::{FEATURES_PHASE1, V1Config};
 use dtt_core::auth::{AuthHeaders, ClientSigner};
-use dtt_core::client::{ApiClient, ClientConfig, Confirmation};
+use dtt_core::client::{ApiClient, ClientConfig, Confirmation, FilesPage, FilesQuery};
 use dtt_core::time::unix_now;
 
 /// A temp directory removed on drop.
@@ -354,6 +355,20 @@ impl TestServer {
             all.push(("X-Camweb", "1"));
         }
         request(self.addr, method, path, &all, body)
+    }
+}
+
+/// A listing asked for until `n` of its clips have a length: the camera reads those it does not
+/// know after the answer (API.md §8.2).
+pub fn files_with_lengths(c: &ApiClient, q: &FilesQuery, n: usize) -> FilesPage {
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        let page = c.files(q).expect("files");
+        if page.items.iter().filter(|i| i.duration_s.is_some()).count() >= n {
+            return page;
+        }
+        assert!(Instant::now() < until, "lengths missing: {page:#?}");
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

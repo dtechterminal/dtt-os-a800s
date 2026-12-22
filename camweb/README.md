@@ -215,6 +215,17 @@ below was taken from firmware 2.2.31ww and the official app's DR2800 configurati
   activity, temperatures: SoC from `/sys/class/mstar/msys/TEMP_R`, battery from the ip6303 `NTC`;
   recording from `/tmp/rec_status`, `"1\0"` when recording) and every 10 s (cameras, mode, audio, Wi-Fi), pushed as changed
   sections on the events stream.
+* **Clip listing:** `GET /api/v1/files` opens no recording. A page reads each recording folder
+  and each sidecar folder of its clips once, asks for the size and date of its own files, and
+  reads the first kilobyte of each saved clip's manifest (`reason`). Clip lengths it does not
+  know are left out and read afterwards on a thread that exists only for that: one clip at a
+  time, newest first, 100 ms apart, nice 19 and idle I/O class, at most 400 waiting. It goes by
+  the status's `sd.state` (sampled every 2 s; recorderd's own, while with cardv nothing says
+  `slow`): while that is `slow` no further clip is opened (after 30 s of it the waiting ones are
+  dropped), and in any state but `ok`, `full` and `slow` the clip being read is closed at its next
+  read and the rest are dropped. `format_sd` does the same first, waits up to 2 s for the file to
+  be closed, and no clip is opened for 30 s, so that the card can be unmounted. Lengths are kept
+  in memory only, by size and date of the file.
 * **Time:** `PUT /api/v1/time` takes UTC plus offset, sets the system clock and the RTC to UTC
   and writes the zone file `utc_offset_s` in the data directory (CONTRACTS "Camera clock"). In
   recorderd boots camweb asks recorderd (`clock`) at start, after each clock jump and every 30 s
@@ -270,13 +281,14 @@ writes the stock settings store in flash (`nvconf set`, `FactoryReset`) or forma
 |---|---|
 | `src/main.rs`, `src/cli.rs`, `src/lib.rs` | flags (Go `flag` syntax and usage text), logging, runtime, start-up |
 | `src/server.rs`, `src/router.rs` | HTTP server, security headers/CSP, Host allowlist, Origin and `X-Camweb` checks, routing |
-| `src/v1/` | the v1 API: `mod.rs` (state, routes, dispatch with `Dtt-Time`/`Dtt-Epoch`, clock watch), `auth.rs` (HMAC via `dtt_core::auth::Verifier`, cookie sessions), `pairing.rs`, `events.rs` (hub, WebSocket connections, status sampler), `files.rs`, `control.rs` (status, history, live, settings, actions, time, network, clients), `update.rs`, `mockrec.rs` (mock-only recorderd features and debug routes), `screen.rs` (the camera screen's settings, forwarded to the shell), `store.rs` (data directory), `ws.rs` (RFC 6455 framing), `http.rs` (error objects) |
+| `src/v1/` | the v1 API: `mod.rs` (state, routes, dispatch with `Dtt-Time`/`Dtt-Epoch`, clock watch), `auth.rs` (HMAC via `dtt_core::auth::Verifier`, cookie sessions), `pairing.rs`, `events.rs` (hub, WebSocket connections, status sampler), `listing.rs` (the clip listing), `files.rs` (downloads, delete, thumbnails, GPS logs), `control.rs` (status, history, live, settings, actions, time, network, clients), `update.rs`, `mockrec.rs` (mock-only recorderd features and debug routes), `screen.rs` (the camera screen's settings, forwarded to the shell), `store.rs` (data directory), `ws.rs` (RFC 6455 framing), `http.rs` (error objects) |
 | `src/ctl.rs` | the local control socket, and the QR code as terminal text |
 | `src/hotspot.rs` | `HotspotSource` (hotspot SSID, BSSID, passphrase, security): `NetdHotspot` (netd's socket) and `StaticHotspot` (flags, stock configuration) |
 | `src/state.rs` | shared state passed to handlers (no globals) |
 | `src/device/` | camera access: `real.rs` (nvconf, cardv FIFO, `/proc/mounts`, …), `mock.rs` (simulated camera), `nvconf.rs` (output parsing) |
 | `src/live/` | RTSP client (TCP-interleaved), RTP depacketizer, SPS parsing, fMP4 muxer, live manager (viewer limit, `rtsp 1/0` with 20 s off-delay, v1 stop rules), fake RTSP server for mock mode and tests |
 | `src/files.rs`, `src/settings.rs` | folder summary and MP4 duration, settings schema |
+| `src/lengths.rs` | clip lengths for the listing: kept in memory, the missing ones read in the background |
 | `src/serve_content.rs`, `src/static_files.rs` | file responses with Range/If-Range and the conditional headers; embedded UI |
 | `src/httputil.rs`, `src/sys.rs` | JSON output, query parsing, time and syscalls |
 | `web/` | the UI: sign-in screen, events WebSocket with resume and backoff, live, album, settings, device (time, storage, GPS, Wi-Fi, update, phones and browsers) |

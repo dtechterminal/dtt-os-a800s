@@ -8,7 +8,8 @@ use std::io::Read as _;
 use std::time::{Duration, Instant};
 
 use common::{
-    Opts, get, need_ffmpeg, open, request, signed_headers, test_server, test_server_opts,
+    Opts, files_with_lengths, get, need_ffmpeg, open, request, signed_headers, test_server,
+    test_server_opts,
 };
 use dtt_core::client::{ClientError, FilesQuery, SETTING_WATERMARK};
 use dtt_core::encoding::sha256_hex;
@@ -88,12 +89,14 @@ fn files_listing_delete_and_gps() {
             "Parking/PA20261216-223010-000301",
         ]
     );
-    let ev = c
-        .files(&FilesQuery {
+    let ev = files_with_lengths(
+        c,
+        &FilesQuery {
             category: Some("Event".into()),
             ..Default::default()
-        })
-        .expect("events");
+        },
+        1,
+    );
     assert_eq!(ev.items.len(), 1);
     let e = &ev.items[0];
     assert_eq!(
@@ -991,6 +994,10 @@ fn settings_actions_network_update_and_factory_reset() {
     )
     .expect("format");
     assert!(fifo().iter().any(|l| l.ends_with("fifo: app 14")));
+    assert!(
+        !ts.state.v1.lengths.reading(),
+        "no clip is opened while cardv formats"
+    );
     let e = c
         .call_json("POST", &["actions", "dance"], &[], None)
         .expect_err("unknown");
