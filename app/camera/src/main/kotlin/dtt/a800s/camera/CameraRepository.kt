@@ -321,6 +321,8 @@ object ErrorCodes {
     const val NOT_FOUND = "not_found"
     const val NO_THUMBNAIL = "no_thumbnail"
     const val NOT_HASHED = "not_hashed"
+    /** The clip has no fragments to index (API §8.8): it can only be fetched whole. */
+    const val NOT_FRAGMENTED = "not_fragmented"
     const val AUTH_REQUIRED = "auth_required"
     const val UNKNOWN_KEY = "unknown_key"
     /** This phone's key was revoked: its events socket closed with 4002 (§5.1), or a live stream stopped. */

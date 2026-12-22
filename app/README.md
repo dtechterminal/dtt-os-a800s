@@ -111,8 +111,8 @@ for is therefore covered by `PairingViewModelTest` (logic and states) instead of
 | phone, media/ | 13 | Android Auto media app: ids, tabs, voice search, words, events grouped Today/Earlier, status items, artwork cadence and tuning, the picture setting and the three artwork layouts, and that the media code never touches audio focus or audio output |
 | core-bridge | 11 | dtt-core records → app model (live messages, summaries, delete and Not-an-event results, GPS, history, verification, actions, updates), settings JSON, error mapping (4002 → `revoked`, closed objects → `not_connected`), ETag sidecars, IP-literal rule. Never loads the native library |
 | core-bridge, opt-in | 6 | `CoreHostSmokeTest`, group `host`: see below |
-| core-bridge, opt-in | 12 | `CoreCamwebTest`, group `camweb`: against a real camweb, see below |
-| core-bridge, opt-in | 4 | `CoreRecorderdTest`, group `camweb` + `-Pdtt.recorderd.bin`: Library, playback and Performance on a card recorderd wrote, and its settings on its own socket, see below |
+| core-bridge, opt-in | 16 | `CoreCamwebTest`, group `camweb`: against a real camweb, see below |
+| core-bridge, opt-in | 5 | `CoreRecorderdTest`, group `camweb` + `-Pdtt.recorderd.bin`: Library, playback, a clip in parts by the camera's index, and Performance on a card recorderd wrote, and its settings on its own socket, see below |
 
 `./gradlew testDebugUnitTest` runs all of them except the opt-in group. Unit tests stay on the
 fake and do not need `libdtt_core`.
@@ -155,7 +155,8 @@ recording on in real time with `--start-utc now`), serves it with `camweb -mock 
 `.camweb-mock` marker keeps the mock's own clips out) and drives `CoreCameraRepository` like
 the app: the listing (Normal and Event clips, `.s_Front` low-res copies, thumbnails, lengths of
 fragmented clips), the Viewer's play path (front low-res, rear and full front files fetched,
-indexed by `Fmp4Index`, every frame decoded by ffprobe, a seek with ffmpeg), and Performance
+indexed by `Fmp4Index`, every frame decoded by ffprobe, a seek with ffmpeg), the camera's index of a
+clip against `Fmp4Index` and the clip put together from ranges fetched out of order, and Performance
 with the live stream open: the armed state on the stream within 2 s, at least 5 samples a
 second while armed, the result event, the result's clip in the listing and playable, and the
 same clips from a fresh connection. The PATCH bodies the app builds for clip length, speaker
@@ -1485,10 +1486,9 @@ Justified lint suppressions:
 
 - **Clip playback.** Play fetches the front low-res copy recorderd writes (`.s_Front`, 1-2 MB a
   minute) whole and plays it with Media3's ExoPlayer; full quality and the rear play while they
-  download ("Playing while it downloads" under Library), else also only when they are whole. The
-  real build does not ask for the index yet: `CoreCameraRepository.clipIndex` returns null until the
-  dtt-core bindings have `clip_index` and `download_range_to_file`. No trimming. Playing while it
-  downloads has run on the JVM only (the reader, the downloader and the cache, not ExoPlayer), not
+  download ("Playing while it downloads" under Library), else also only when they are whole. No
+  trimming. Playing while it downloads has run on the JVM only (the reader, the downloader and the
+  cache on the simulated camera, the index and the parts against camweb), not with ExoPlayer and not
   on a phone.
 - **Newer Android features are unverified on a phone** (PiP, heat, cover, jank, budgets,
   profiling, Handoff). Compositor frame drops are not available for the phone's own Live and Home

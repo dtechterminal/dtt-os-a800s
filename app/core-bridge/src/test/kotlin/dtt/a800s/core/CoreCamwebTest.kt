@@ -278,6 +278,16 @@ class CoreCamwebTest {
     }
 
     @Test(priority = 7)
+    fun aClipWithoutFragmentsHasNoIndex(): Unit = runBlocking {
+        assertTrue(Feature.CLIP_INDEX in repo.hello().features)
+        // The mock's own clips are plain MP4s, as the stock recorder's: 422, so they are fetched whole.
+        val f = repo.files(FileQuery(limit = 200)).items.flatMap { it.files }.first { it.kind == FileKind.VIDEO && !it.growing }
+        assertNull(repo.clipIndex(f.path))
+        val e = assertFailsWith<CameraApiException> { repo.clipIndex("Normal/Front/NO20200101-000000-000001F.mp4") }
+        assertEquals(ErrorCodes.NOT_FOUND to 404, e.code to e.httpStatus)
+    }
+
+    @Test(priority = 7)
     fun gpsLogsBecomeTracks(): Unit = runBlocking {
         val logs = repo.gpsLogs()
         assertTrue(logs.isNotEmpty())

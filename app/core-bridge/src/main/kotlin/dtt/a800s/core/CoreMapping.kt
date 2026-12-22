@@ -15,6 +15,7 @@ import dtt.a800s.camera.ClientInfo
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
 import dtt.a800s.camera.ClipFile
+import dtt.a800s.camera.ClipIndex
 import dtt.a800s.camera.ClipVerification
 import dtt.a800s.camera.Confirmation
 import dtt.a800s.camera.DeleteResult
@@ -61,6 +62,7 @@ import dtt.a800s.camera.VoicePackInfo
 import dtt.a800s.camera.VoiceStatus
 import dtt.a800s.camera.WifiMode
 import dtt.a800s.camera.WifiStatus
+import dtt.a800s.camera.logic.Fmp4Index
 import dtt.a800s.camera.logic.GpsLines
 import java.time.Instant
 import java.time.LocalDateTime
@@ -81,6 +83,7 @@ import uniffi.dtt_core.Camera as CoreCamera
 import uniffi.dtt_core.CameraAction as CoreAction
 import uniffi.dtt_core.ClientInfo as CoreClientInfo
 import uniffi.dtt_core.ClipEntry as CoreClip
+import uniffi.dtt_core.ClipIndex as CoreClipIndex
 import uniffi.dtt_core.Confirmation as CoreConfirmation
 import uniffi.dtt_core.DeleteResult as CoreDeleteResult
 import uniffi.dtt_core.CursorStep
@@ -121,6 +124,7 @@ object CoreMapping {
         Feature.EVENTS, Feature.STILL, Feature.LIVE, Feature.FILES, Feature.GPS, Feature.THUMBS, Feature.MOMENTS,
         Feature.NOT_EVENT, Feature.INCIDENT, Feature.SETTINGS, Feature.ACTIONS, Feature.TIME, Feature.UPDATE,
         Feature.CLIENTS, Feature.NETWORK, Feature.PERFORMANCE, Feature.SPEEDCAMS, Feature.DIAGNOSTICS,
+        Feature.CLIP_INDEX,
     )
 
     /** Events-socket close codes (API §5.1). */
@@ -374,6 +378,11 @@ object CoreMapping {
     fun side(c: CameraSide): CoreCamera = if (c == CameraSide.FRONT) CoreCamera.FRONT else CoreCamera.REAR
 
     fun page(p: CoreFilesPage): FilePage = FilePage(p.items.mapNotNull(::clip), p.nextCursor)
+
+    fun clipIndex(ix: CoreClipIndex): ClipIndex = ClipIndex(
+        ix.size.toLong(), ix.etag, ix.initSize.toLong(), ix.trackId.toLong(), ix.timescale.toLong(),
+        ix.fragments.map { Fmp4Index.Fragment(it.offset.toLong(), it.size.toLong(), it.start.toLong(), it.duration.toLong(), it.key) },
+    )
 
     /**
      * Whether a file name from the camera can name a file on the phone too (saving, the play cache,
