@@ -1121,6 +1121,13 @@ impl Worker {
         }
     }
 
+    /// Stops the hashing of `file` ([`Link::cancel_file`]) by jobs before `before_job`.
+    pub fn cancel_hash(&self, file: &Path, before_job: u64) {
+        if let Some(h) = &self.hasher {
+            h.cancel_file(file, before_job);
+        }
+    }
+
     /// Forgets every Incident journal (the card is about to be formatted).
     pub fn forget_journals(&mut self) {
         self.journals.clear();

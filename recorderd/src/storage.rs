@@ -155,6 +155,11 @@ impl ClipSet {
         format!("{}/{}", self.category.folder(), self.base)
     }
 
+    /// Whether `id` is its [`ClipSet::id`].
+    pub fn is(&self, id: &str) -> bool {
+        id.split_once('/') == Some((self.category.folder(), &self.base))
+    }
+
     /// Whether the loop may delete it, if it is recorderd's own.
     pub fn loopable(&self) -> bool {
         matches!(
@@ -211,14 +216,17 @@ pub fn moved_to_event(root: &Path, sets: &[ClipSet], s: &ClipSet) -> bool {
 /// as one protected file: both names go, with nothing written in between, or neither.
 pub fn second_names(sets: &[ClipSet], files: &[String]) -> Vec<String> {
     // "Event", then "Front" and the name after its type code.
-    let parts = |f: &str| {
+    fn parts(f: &str) -> Option<(bool, &str, &str)> {
         let (cat, rest) = f.split_once('/')?;
         let (dir, name) = rest.split_once('/')?;
-        Some((cat == "Event", dir.to_owned(), name.get(2..)?.to_owned()))
-    };
+        Some((cat == "Event", dir, name.get(2..)?))
+    }
     let of: Vec<_> = files.iter().filter_map(|f| parts(f)).collect();
+    // The index and time of all of them: up to 500 sets are asked about in one go.
+    let time = of.first().map_or("", |f| f.2);
     sets.iter()
         .filter(|s| s.loopable() || s.category == Category::Event)
+        .filter(|s| s.base.get(2..).is_some_and(|b| time.starts_with(b)))
         .flat_map(|s| &s.files)
         .filter(|f| {
             parts(f).is_some_and(|(event, dir, name)| {
@@ -273,7 +281,7 @@ pub fn heads_read_here() -> u64 {
 /// Lists every clip set on the card, oldest index first, with sizes: one `stat` per file.
 /// For the commands that need sizes (delete, format's summary, tests); never for the loop.
 pub fn scan(root: &Path) -> Vec<ClipSet> {
-    scan_inner(root, true)
+    scan_inner(root, &Category::ALL, true)
 }
 
 /// [`scan`] without sizes (`bytes` 0): directory listings only, no `stat` per file. On the
@@ -281,7 +289,12 @@ pub fn scan(root: &Path) -> Vec<ClipSet> {
 /// clips costs on the order of a second cold; this is what the start-up path uses (the next
 /// clip index, the recovery snapshot).
 pub fn scan_names(root: &Path) -> Vec<ClipSet> {
-    scan_inner(root, false)
+    scan_inner(root, &Category::ALL, false)
+}
+
+/// [`scan_names`] of one category folder.
+pub fn scan_names_in(root: &Path, category: Category) -> Vec<ClipSet> {
+    scan_inner(root, &[category], false)
 }
 
 /// Bytes held by protected clips, as [`protected_bytes`] of a [`scan`], but sizing only the
@@ -295,9 +308,9 @@ pub fn protected_bytes_on(root: &Path) -> u64 {
         .sum()
 }
 
-fn scan_inner(root: &Path, sizes: bool) -> Vec<ClipSet> {
+fn scan_inner(root: &Path, categories: &[Category], sizes: bool) -> Vec<ClipSet> {
     let mut sets: BTreeMap<(String, String), ClipSet> = BTreeMap::new();
-    for cat in Category::ALL {
+    for &cat in categories {
         for dir in camera_dirs() {
             let Ok(rd) = std::fs::read_dir(root.join(cat.folder()).join(&dir)) else {
                 continue;

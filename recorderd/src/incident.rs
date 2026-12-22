@@ -35,7 +35,8 @@
 //!   rename or a removal ([`write_signed_gated`]: the signing, the temp files and every sync are
 //!   outside it), and the card writer only takes it when it is free: a journal that is due
 //!   while it is taken is made, and its lines appended, with the next flush
-//!   ([`Journals::open`], [`Journals::flush`]).
+//!   ([`Journals::open`], [`Journals::flush`]). The one exception is a cancel (Not an event,
+//!   a delete), which the card writer does in a task of its own: it waits out that rename.
 //! - **A line never makes a journal.** Only [`create_journal`] creates the file; lines are
 //!   appended to a file that exists. A journal that was removed (its manifest is signed, Not
 //!   an event, a delete, a format) stays removed whatever line arrives late.
@@ -342,7 +343,7 @@ pub enum Job {
         /// Close time.
         closed_at: String,
     },
-    /// Forget a job (Not an event); its files are removed by the engine.
+    /// Forget a job (Not an event); the card writer removes its files.
     Cancel(u64),
     /// Replies once every earlier job is done and nothing is left to read back.
     Barrier(mpsc::Sender<()>),
@@ -505,6 +506,23 @@ impl Link {
         }
         let _ = self.jobs.send(job);
     }
+
+    /// Stops all hashing of `file` by jobs with an id below `before_job` (later jobs, for a
+    /// clip protected again, are unaffected). On return, no such job is writing a journal
+    /// line or a manifest and none will: the caller can remove the journal and any manifest
+    /// already written.
+    ///
+    /// It waits for the one who has the lock. For the card writer, whose own journal work is
+    /// done then, that is a rename or a removal by the hasher; it calls this in a task that
+    /// renames files itself. Any other thread can wait for as long as the card takes for the
+    /// syncs of the journals: not one for the engine while it records.
+    pub fn cancel_file(&self, file: &Path, before_job: u64) {
+        let mut c = self.shared.cancelled.lock().expect("cancelled");
+        c.files.push_back((file.to_owned(), before_job));
+        if c.files.len() > CANCELLED_MAX {
+            c.files.pop_front();
+        }
+    }
 }
 
 /// Journal work for the card writer ([`crate::writer::Op::Journal`]).
@@ -609,7 +627,7 @@ impl Journals {
     /// `synced`: how much of the media file is on the card for certain now.
     ///
     /// The file is made here if the cancel lock is free. If it is taken at this moment (the
-    /// hasher puts a manifest in place, the engine cancels), the journal is owed and the
+    /// hasher puts a manifest in place, a file is cancelled), the journal is owed and the
     /// next flush makes it, before its first line: the card writer comes here between two
     /// writes of media and does not wait for that lock. The lines that come meanwhile are
     /// kept as for any journal. A job cancelled by then makes no journal.
@@ -722,7 +740,7 @@ impl Journals {
     /// Makes the journals that are owed and appends the lines that are due, one append and
     /// one `fdatasync` per journal, and says what it did. A journal that is gone is
     /// forgotten without a word. The cancel lock is taken without waiting: while the hasher
-    /// puts a manifest in place or the engine cancels, everything stays for the next call
+    /// puts a manifest in place or a format cancels, everything stays for the next call
     /// ([`Journals::owed`]), so the card writer never waits for either.
     pub fn flush(&mut self, storage: Option<&dyn Storage>) -> Flushed {
         let mut done = Flushed::default();
@@ -940,8 +958,8 @@ enum Placing {
 ///
 /// Everything slow is outside the gate: the manifest's bytes, the Ed25519 signature, both
 /// temp files with their `fsync`, and the syncs of the directory. The hasher's gate is the
-/// cancel lock, which the card writer and the engine's cancel also take: they wait for a
-/// rename at most.
+/// cancel lock, which the card writer also takes, for the journals and for a cancel: the
+/// cancel waits for a rename at most.
 fn write_signed_gated(
     manifest: &ManifestOut,
     key: &DeviceKey,
@@ -1055,16 +1073,9 @@ impl Hasher {
         Self { link }
     }
 
-    /// Stops all hashing of `file` by jobs with an id below `before_job` (later jobs, for a
-    /// clip protected again, are unaffected). On return, no such job is writing a journal
-    /// line or a manifest and none will: the caller can remove the journal and any manifest
-    /// already written.
+    /// [`Link::cancel_file`].
     pub fn cancel_file(&self, file: &Path, before_job: u64) {
-        let mut c = self.link.shared.cancelled.lock().expect("cancelled");
-        c.files.push_back((file.to_owned(), before_job));
-        if c.files.len() > CANCELLED_MAX {
-            c.files.pop_front();
-        }
+        self.link.cancel_file(file, before_job);
     }
 
     /// Queues a job at once, past the card writer (a cancel).
@@ -1443,7 +1454,7 @@ impl HasherThread {
         // signature and the manifest renamed into place, the journal removed) and held for
         // that step only: after `cancel_file` returns nothing of a covered job is put in
         // place. The signing, the temp files and the syncs happen without it, so the card
-        // writer's journals and the engine's cancel never wait for them.
+        // writer's journals and its cancels never wait for them.
         let (cancelled, file) = (&self.shared.cancelled, &st.file);
         let gate = |what: Placing, step: &mut dyn FnMut() -> io::Result<()>| {
             let mut guard = cancelled.lock().expect("cancelled");
@@ -1674,7 +1685,7 @@ mod tests {
     const NAME: &str = "EV20261218-090000-000001F.mp4";
 
     /// The card writer makes a journal between two writes of media. While the hasher puts a
-    /// manifest in place, or the engine cancels, the cancel lock is taken: the writer does
+    /// manifest in place, or a file is cancelled, the cancel lock is taken: the writer does
     /// not wait for it. The journal is owed, its lines are kept, and the first flush that
     /// finds the lock free makes the file and appends them.
     #[test]

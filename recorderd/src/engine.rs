@@ -18,8 +18,10 @@
 //! thumbnails, the GPS log and loop deletions go to the card writer in order
 //! ([`crate::writer`]), so a slow card never holds up live view, commands or the queue
 //! (CAMERA-ISSUES R20). What the card cannot take is dropped from the files GOP by GOP
-//! ([`crate::pipeline`]). The rare commands that read the card themselves (delete, Not an
-//! event, format) and the stops wait for the writer first ([`crate::writer::Io::barrier`]).
+//! ([`crate::pipeline`]). Delete, Not an event and a mark of an older time are requests to the
+//! card writer, one clip set at a time, and are answered when it has done them
+//! ([`Engine::run_requests`]). Only the stops and the format wait for the writer
+//! ([`crate::writer::Io::barrier`]): nothing is recorded then.
 //!
 //! The writer's queue carries card work only. A thumbnail's JPEG is encoded by a helper
 //! thread ([`crate::thumb`]); the engine takes the bytes and queues their write under the
@@ -483,6 +485,74 @@ enum CardFound {
         /// Start of the last fragment, seconds into the clip.
         last_s: i64,
     },
+    /// The clips that `request` names, and the names there is no such clip of.
+    Clips {
+        request: u64,
+        clips: VecDeque<CardClip>,
+        failed: serde_json::Map<String, Value>,
+    },
+    /// One clip of `request` is deleted, or in `Normal` again.
+    Clip {
+        request: u64,
+        clip: CardClip,
+        /// The bytes deleted, or why it is not done (the error object of the reply).
+        done: Result<u64, Value>,
+        /// Files of a set in memory that still have the first name and not the second.
+        stayed: Vec<(String, String)>,
+        /// Windows to have back: there was no such clip.
+        windows: Vec<Window>,
+    },
+    /// A photo's files are on the card, or none is.
+    Photo {
+        saved: bool,
+        clip_id: String,
+        reply: mpsc::Sender<Value>,
+    },
+}
+
+/// What a [`CardRequest`] asks for.
+enum Ask {
+    /// The clips of a marked moment, `from` to `to` (Unix seconds), that are not in memory.
+    Mark {
+        moment: u64,
+        from: i64,
+        to: i64,
+    },
+    NotEvent,
+    Delete,
+}
+
+/// A command that changes clips on the card. The card writer does it in steps, one with it at a
+/// time, so that the recording's writes go between, and one request after the other
+/// ([`Engine::run_requests`]).
+struct CardRequest {
+    id: u64,
+    ask: Ask,
+    /// Who asked (activity log).
+    by: String,
+    /// Where the answer goes; a mark's goes by its window ([`Lookup`]).
+    reply: Option<mpsc::Sender<Value>>,
+    /// The first step: finds the clips on the card.
+    look: Option<crate::writer::Task>,
+    /// The clips to do; until they are looked up, only what they were asked for by.
+    clips: VecDeque<CardClip>,
+    /// Not an event: old id to new id.
+    moved: serde_json::Map<String, Value>,
+    /// Deleted: as asked for.
+    deleted: Vec<String>,
+    failed: serde_json::Map<String, Value>,
+}
+
+/// A clip set, or one camera's files of it, that a [`CardRequest`] is to change.
+#[derive(Debug, Default)]
+struct CardClip {
+    /// The id or path it was asked for by.
+    key: String,
+    /// Files, relative to the card's root.
+    files: Vec<String>,
+    /// Their other names after a power cut ([`crate::storage::second_names`]).
+    twins: Vec<String>,
+    protected: bool,
 }
 
 /// The list of them, which is only ever held to add or take one.
@@ -793,8 +863,13 @@ pub struct Engine {
     io_events: mpsc::Receiver<IoEvent>,
     /// What lookups on the card found: the card writer adds, the engine takes.
     card_found: Arc<Mutex<Vec<CardFound>>>,
-    /// Taking a lookup's result queued more for the card ([`Engine::writer_barrier`]).
+    /// Taking a lookup's result queued more for the card ([`Engine::wait_writer`]).
     card_more: bool,
+    /// Tasks whose [`CardFound`] has not been taken.
+    card_tasks: u32,
+    /// The commands that change clips on the card, in the order they came.
+    requests: VecDeque<CardRequest>,
+    next_request: u64,
     /// Where the reply of the command being handled goes, until something takes it to
     /// answer later.
     reply: Option<mpsc::Sender<Value>>,
@@ -873,8 +948,17 @@ pub fn err(code: &str, message: &str) -> Value {
     json!({"error": {"code": code, "message": message}})
 }
 
+/// The error object of [`err`], as it is in a `failed` list.
+fn failure(code: &str, message: &str) -> Value {
+    err(code, message)["error"].take()
+}
+
 /// The message of a `mark` for a time of which there is no clip.
 const NO_CLIP: &str = "No clip of that time.";
+/// The message of a photo of which no picture was made or saved.
+const NO_PICTURE: &str = "No picture.";
+/// The message for the clips of a request that were not done when the card went.
+const CARD_OUT: &str = "The card was taken out.";
 
 /// The reply to a `mark`.
 fn marked(moment: u64) -> Value {
@@ -994,13 +1078,142 @@ fn lock_on_card(
 /// Syncs the folders of files renamed on the card (from, to; paths relative to its root), each
 /// once: those with the new names before those the old names went from.
 fn sync_folders(root: &Path, moved: &[(String, String)]) {
+    sync_parents(
+        root,
+        moved.iter().map(|m| &m.1).chain(moved.iter().map(|m| &m.0)),
+    );
+}
+
+/// Syncs the folders of `files` (paths relative to the card's root), each once, in that order.
+fn sync_parents<'a>(root: &Path, files: impl Iterator<Item = &'a String>) {
     let mut done = Vec::new();
-    for p in moved.iter().map(|m| &m.1).chain(moved.iter().map(|m| &m.0)) {
+    for p in files {
         let dir = p.rsplit_once('/').map_or("", |x| x.0);
         if !done.contains(&dir) {
             done.push(dir);
             crate::sys::sync_dir(&root.join(dir));
         }
+    }
+}
+
+/// The name of a file of an Event set once it is Not an event.
+fn in_normal(rel: &str) -> String {
+    let (dir, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+    let dir = dir.split_once('/').map_or("", |x| x.1);
+    format!("Normal/{dir}/NO{}", name.get(2..).unwrap_or(""))
+}
+
+/// Not an event on the card writer: stops the hashing of `files` (all of one Event set),
+/// removes their journals and manifests, then moves the rest to `Normal`. The writer's open
+/// files follow their names. Returns those that stayed: from, to.
+fn unprotect_on_card(
+    w: &mut Worker,
+    root: &Path,
+    files: &[String],
+    before_job: u64,
+) -> Vec<(String, String)> {
+    drop_hashes(w, root, files, before_job);
+    files
+        .iter()
+        .filter(|f| !f.contains("/.h_"))
+        .map(|f| (f.clone(), in_normal(f)))
+        // A clip that is there already is never replaced.
+        .filter(|(f, to)| root.join(to).exists() || !crate::writer::rename_on(w, root, f, to))
+        .collect()
+}
+
+/// Stops the hashing of `files` by jobs before `before_job`, then removes their journals and
+/// manifests: also one the hasher wrote since the card was listed.
+fn drop_hashes(w: &Worker, root: &Path, files: &[String], before_job: u64) {
+    for f in files {
+        w.cancel_hash(&root.join(f), before_job);
+    }
+    let mut gone = Vec::new();
+    for f in files.iter().filter(|f| main_stream(f).is_some()) {
+        let Some((cat, dir, name)) = split_rel(f) else {
+            continue;
+        };
+        for ext in ["manifest.json", "manifest.sig", "manifest.partial"] {
+            gone.push(format!("{cat}/.h_{dir}/{name}.{ext}"));
+        }
+    }
+    gone.extend(files.iter().filter(|f| f.contains("/.h_")).cloned());
+    gone.retain(|f| std::fs::remove_file(root.join(f)).is_ok());
+    sync_parents(root, gone.iter());
+}
+
+/// Category folder, camera folder and name of a file on the card.
+fn split_rel(rel: &str) -> Option<(&str, &str, &str)> {
+    let (cat, rest) = rel.split_once('/')?;
+    let (dir, name) = rest.split_once('/')?;
+    Some((cat, dir, name))
+}
+
+/// Deletes `clip` on the card writer; its other names after a power cut go with it, those in
+/// Event last. Returns the bytes its files had. A clip that was protected since it was looked
+/// up is not deleted: it has another name by then.
+fn delete_on_card(
+    w: &Worker,
+    root: &Path,
+    clip: &mut CardClip,
+    before_job: u64,
+) -> Result<u64, Value> {
+    let files = &mut clip.files;
+    // A thumbnail may have been written since: alone it would list as a clip set.
+    for f in files.clone().iter().filter(|f| main_stream(f).is_some()) {
+        if let Some((cat, dir, name)) = split_rel(f) {
+            let thumb = format!("{cat}/.t_{dir}/{}.jpg", name.trim_end_matches(".mp4"));
+            if !files.contains(&thumb) && root.join(&thumb).exists() {
+                files.push(thumb);
+            }
+        }
+    }
+    let sizes: Vec<u64> = files
+        .iter()
+        .filter_map(|f| Some(std::fs::metadata(root.join(f)).ok()?.len()))
+        .collect();
+    // Not there: deleted with an entry before this one, or moved since it was looked up.
+    let moved = |f: &String| {
+        let to = match split_rel(f) {
+            Some(("Event", ..)) => in_normal(f),
+            Some((_, dir, name)) => format!("Event/{dir}/EV{}", name.get(2..).unwrap_or("")),
+            None => return false,
+        };
+        root.join(to).exists()
+    };
+    if sizes.is_empty() && files.iter().any(moved) {
+        return Err(if clip.protected {
+            failure("not_found", "No such clip.")
+        } else {
+            failure("protected", "Protected clip.")
+        });
+    }
+    if clip.protected {
+        drop_hashes(w, root, files, before_job);
+    }
+    files.append(&mut clip.twins);
+    files.sort_by_key(|f| f.starts_with("Event/"));
+    for f in files.iter() {
+        let _ = std::fs::remove_file(root.join(f));
+    }
+    sync_parents(root, files.iter());
+    Ok(sizes.iter().sum())
+}
+
+/// A clip as it was asked for, not looked up yet.
+fn asked_for(key: &str) -> CardClip {
+    CardClip {
+        key: key.to_owned(),
+        ..CardClip::default()
+    }
+}
+
+/// The outcome of Not an event for a set of which `stayed` could not be moved.
+fn all_moved(stayed: &[(String, String)]) -> Result<u64, Value> {
+    if stayed.is_empty() {
+        Ok(0)
+    } else {
+        Err(failure("unavailable", "Could not move every file."))
     }
 }
 
@@ -1245,6 +1458,9 @@ impl Engine {
             io_events,
             card_found: Arc::default(),
             card_more: false,
+            card_tasks: 0,
+            requests: VecDeque::new(),
+            next_request: 0,
             reply: None,
             write_gates: HashMap::new(),
             writer_drops: DropCounters::new(),
@@ -1378,18 +1594,32 @@ impl Engine {
         self.io.barrier();
     }
 
-    /// Waits until the card writer has done everything queued (tests; the stops do it),
-    /// and leaves it with nothing to do: the callers that read, move or delete files on
-    /// the card themselves (Not an event, delete, format) rely on that.
+    /// Waits until the card writer has done everything queued and every request is answered
+    /// (tests; the end of a stop, when all clips are closed).
+    pub fn writer_barrier(&mut self) {
+        loop {
+            self.wait_writer();
+            // A result that did not come: there is no writer any more.
+            if self.card_tasks > 0 {
+                return;
+            }
+            self.run_requests();
+            if self.card_tasks == 0 && self.requests.is_empty() {
+                return;
+            }
+        }
+    }
+
+    /// Waits until the card writer has done everything queued, and leaves it with nothing to
+    /// do: a stop relies on that for its mark, a format because it empties the card. The next
+    /// step of a request is not queued here: a stop closes its clips first.
     ///
     /// So the thumbnails the helper has encoded are queued before the wait, and after it
     /// only the writer's results are taken. Taken after it, as they were at first, a
     /// thumbnail's write went into the queue behind the barrier and ran beside the
-    /// caller's own work on the card: written under the `Event` name while Not an event
-    /// was moving that set away, it stayed behind as a protected clip set of one picture.
-    /// A thumbnail that is encoded during the wait or after it is taken with the next
-    /// input, under the name its clip set has then.
-    pub fn writer_barrier(&mut self) {
+    /// caller's own work on the card. A thumbnail that is encoded during the wait or after it
+    /// is taken with the next input, under the name its clip set has then.
+    fn wait_writer(&mut self) {
         self.poll_thumbs();
         loop {
             let t = Instant::now();
@@ -1414,10 +1644,11 @@ impl Engine {
     }
 
     /// Takes the card writer's results, then queues the thumbnails that have been encoded
-    /// (with every input).
+    /// and the next step of a request (with every input).
     fn poll_io(&mut self) {
         self.poll_writer();
         self.poll_thumbs();
+        self.run_requests();
     }
 
     /// Takes the card writer's results: fragments written, failures, loop passes, lookups.
@@ -1503,6 +1734,7 @@ impl Engine {
                 }
                 found.remove(0)
             };
+            self.card_tasks = self.card_tasks.saturating_sub(1);
             match next {
                 CardFound::Locked { moment, sets } => self.locked_on_card(moment, sets),
                 CardFound::Spans {
@@ -1512,12 +1744,45 @@ impl Engine {
                     started_s,
                     spans,
                     last_s,
-                } => {
+                } if !spans.is_empty() => {
                     let mut hash = self.live_hash(&set, stream, &rel);
                     hash.header.started_at = rfc3339_us(started_s * 1_000_000);
                     let closed_at = rfc3339_us((started_s + last_s + 1) * 1_000_000);
                     self.hash_closed(hash, &rel, &spans, closed_at);
                     self.card_more = true;
+                }
+                // Not a clip that can be hashed.
+                CardFound::Spans { .. } => {}
+                CardFound::Clips {
+                    request,
+                    clips,
+                    failed,
+                } => {
+                    // Refused meanwhile, it has none left to do.
+                    if let Some(r) = self.requests.iter_mut().find(|r| r.id == request)
+                        && !r.clips.is_empty()
+                    {
+                        r.clips = clips;
+                        r.failed.extend(failed);
+                    }
+                }
+                CardFound::Clip {
+                    request,
+                    clip,
+                    done,
+                    stayed,
+                    windows,
+                } => {
+                    self.windows.extend(windows);
+                    self.names_stayed(&stayed);
+                    self.clip_done(request, clip, done);
+                }
+                CardFound::Photo {
+                    saved,
+                    clip_id,
+                    reply,
+                } => {
+                    let _ = reply.send(self.photo_done(saved, clip_id));
                 }
             }
         }
@@ -1732,13 +1997,13 @@ impl Engine {
     /// recorderd's is open on it, the GPS log closed and the writer idle. Live view goes on;
     /// recording comes back with the card ([`Engine::poll_format`]). The caller has waited
     /// for the hasher: it has no file open, and what it sent the writer is done by the
-    /// barrier here. The writer keeps no journal open between two appends.
+    /// wait here. The writer keeps no journal open between two appends.
     fn start_format(&mut self, was_recording: bool) -> Value {
         self.io.run("gps log", |w| {
             w.gps = None;
             w.forget_journals();
         });
-        self.writer_barrier();
+        self.wait_writer();
         self.sd_present = false;
         let storage = self.storage.clone();
         let (tx, rx) = mpsc::channel();
@@ -3190,11 +3455,17 @@ impl Engine {
 
     /// Windows whose post part has been written: emit their event.
     fn complete_windows(&mut self) {
-        let done_at = self.leader_written_us as i64;
+        let (done_at, all) = (self.leader_written_us as i64, !self.recording);
+        self.complete_if(|w| w.to_us <= done_at || all);
+    }
+
+    /// Emits the events of the windows `done` is true of, but of none the card writer still
+    /// looks for clips of.
+    fn complete_if(&mut self, done: impl Fn(&Window) -> bool) {
         let (done, keep): (Vec<Window>, Vec<Window>) = self
             .windows
             .drain(..)
-            .partition(|w| w.on_card.is_none() && (w.to_us <= done_at || !self.recording));
+            .partition(|w| w.on_card.is_none() && done(w));
         self.windows = keep;
         for w in done {
             // Final ids: sets renamed after the window started carry their current id.
@@ -3380,12 +3651,11 @@ impl Engine {
         let local = (from.saturating_add(offset), to.saturating_add(offset));
         let clip_s = i64::from(self.settings.clip_length_s);
         let (root, found) = (self.cfg.sd_root.clone(), self.card_found.clone());
+        self.card_tasks += 1;
         self.io.run("find clips", move |w| {
             let sets = lock_on_card(w, &root, local, (clip_s, offset), &known);
             found_on_card(&found).push(CardFound::Locked { moment, sets });
         });
-        // Without the writer's thread the answer is there already.
-        self.poll_card();
     }
 
     /// The card writer has protected `sets` for `moment`: their hashing, their events, and
@@ -3413,19 +3683,17 @@ impl Engine {
                 let (root, found) = (self.cfg.sd_root.clone(), self.card_found.clone());
                 let (set, f, started_s) = (c.set.clone(), f.clone(), c.started_s);
                 self.card_more = true;
+                self.card_tasks += 1;
                 self.io.run("read clip", move |_| {
-                    if let Ok((spans, last_s)) = closed_spans(&root.join(&f.rel))
-                        && !spans.is_empty()
-                    {
-                        found_on_card(&found).push(CardFound::Spans {
-                            set,
-                            stream: f.stream,
-                            rel: f.rel,
-                            started_s,
-                            spans,
-                            last_s,
-                        });
-                    }
+                    let (spans, last_s) = closed_spans(&root.join(&f.rel)).unwrap_or_default();
+                    found_on_card(&found).push(CardFound::Spans {
+                        set,
+                        stream: f.stream,
+                        rel: f.rel,
+                        started_s,
+                        spans,
+                        last_s,
+                    });
                 });
             }
         }
@@ -3450,6 +3718,167 @@ impl Engine {
             let _ = r.send(reply);
         }
         self.complete_windows();
+    }
+
+    // ---- requests to the card writer ----------------------------------------------------
+
+    /// Takes a request and gives the first steps to the card writer. The command's reply goes
+    /// out when the request is done; a caller without one (tests) gets it from here, and
+    /// waits.
+    fn request(&mut self, mut r: CardRequest) -> Value {
+        let (reply, answer) = self.answer_later();
+        r.reply = Some(reply);
+        self.requests.push_back(r);
+        self.run_requests();
+        self.answer(answer)
+    }
+
+    /// Takes the reply of the command being handled, to answer it later. If it was not asked
+    /// for with one: another, and where that comes out.
+    fn answer_later(&mut self) -> (mpsc::Sender<Value>, Option<mpsc::Receiver<Value>>) {
+        match self.reply.take() {
+            Some(r) => (r, None),
+            None => {
+                let (tx, rx) = mpsc::channel();
+                (tx, Some(rx))
+            }
+        }
+    }
+
+    /// What a command returns whose reply was taken ([`Engine::answer_later`]).
+    fn answer(&mut self, answer: Option<mpsc::Receiver<Value>>) -> Value {
+        let Some(rx) = answer else {
+            // Nobody reads it.
+            return Value::Null;
+        };
+        self.writer_barrier();
+        rx.try_recv()
+            .unwrap_or_else(|_| err("unavailable", "The card writer stopped."))
+    }
+
+    /// Gives the card writer the next step of the oldest request, if it has none, and answers
+    /// a request that is done. With every input, so between two steps the writer takes what
+    /// the recording queued meanwhile: 500 clips in one task would hold it for minutes.
+    ///
+    /// One step at a time also keeps the order of the requests: a mark's lookup never sees a
+    /// clip that an older Not an event has yet to release.
+    fn run_requests(&mut self) {
+        loop {
+            // Without the writer's thread a step's result is there at once.
+            self.poll_card();
+            if self.card_tasks > 0 {
+                return;
+            }
+            let Some(r) = self.requests.front_mut() else {
+                return;
+            };
+            if let Some(look) = r.look.take() {
+                self.card_tasks += 1;
+                self.io.run("find clips", look);
+            } else if let Some(clip) = r.clips.pop_front() {
+                let (request, delete) = (r.id, matches!(r.ask, Ask::Delete));
+                self.change_clip(request, clip, delete);
+            } else if let Some(r) = self.requests.pop_front() {
+                self.request_done(r);
+            }
+        }
+    }
+
+    /// One step of a request: `clip` is deleted, or goes back to `Normal`.
+    fn change_clip(&mut self, request: u64, mut clip: CardClip, delete: bool) {
+        let (root, found) = (self.cfg.sd_root.clone(), self.card_found.clone());
+        let before_job = self.next_job;
+        self.card_tasks += 1;
+        let name = if delete { "delete" } else { "not an event" };
+        self.io.run(name, move |w| {
+            let done = if delete {
+                delete_on_card(w, &root, &mut clip, before_job)
+            } else {
+                all_moved(&unprotect_on_card(w, &root, &clip.files, before_job))
+            };
+            found_on_card(&found).push(CardFound::Clip {
+                request,
+                clip,
+                done,
+                stayed: Vec::new(),
+                windows: Vec::new(),
+            });
+        });
+    }
+
+    /// The card writer has done a clip of a request, or could not.
+    fn clip_done(&mut self, request: u64, clip: CardClip, done: Result<u64, Value>) {
+        self.protected_dirty = true;
+        let Some(r) = self.requests.iter_mut().find(|r| r.id == request) else {
+            return;
+        };
+        let bytes = match done {
+            Ok(b) => b,
+            Err(e) => {
+                r.failed.insert(clip.key, e);
+                return;
+            }
+        };
+        let (kind, data) = if matches!(r.ask, Ask::Delete) {
+            r.deleted.push(clip.key.clone());
+            let data = json!({"target": clip.key, "files": clip.files, "bytes": bytes,
+                              "protected": clip.protected});
+            ("delete", data)
+        } else {
+            let to = format!("Normal/NO{}", clip.key.get(8..).unwrap_or(""));
+            r.moved.insert(clip.key.clone(), json!(to));
+            ("not_event", json!({"from": clip.key, "to": to}))
+        };
+        let by = r.by.clone();
+        self.activity(kind, &by, data);
+    }
+
+    /// Every clip of a request is done: the event, the loop's look at the room, the answer.
+    fn request_done(&mut self, r: CardRequest) {
+        let v = match r.ask {
+            Ask::Mark { moment, from, to } => return self.look_on_card(moment, from, to),
+            Ask::NotEvent => {
+                if !r.moved.is_empty() {
+                    let moved = r
+                        .moved
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_owned()))
+                        .collect();
+                    self.bus.send(Push::Event(EventKind::NotEvent { moved }));
+                    self.room_was_made();
+                }
+                json!({"moved": r.moved, "failed": r.failed})
+            }
+            Ask::Delete => {
+                if !r.deleted.is_empty() {
+                    self.room_was_made();
+                }
+                json!({"deleted": r.deleted, "failed": r.failed})
+            }
+        };
+        if let Some(reply) = r.reply {
+            let _ = reply.send(ok(v));
+        }
+    }
+
+    /// No further step of any request: the card is gone or about to be emptied. What was done
+    /// stays in the answers, the rest has failed with `code`.
+    fn refuse_requests(&mut self, code: &str, message: &str) {
+        let mut marks = Vec::new();
+        for r in &mut self.requests {
+            r.look = None;
+            for c in r.clips.drain(..) {
+                r.failed.insert(c.key, failure(code, message));
+            }
+            if let Ask::Mark { moment, .. } = r.ask {
+                marks.push(moment);
+            }
+        }
+        self.requests.retain(|r| !matches!(r.ask, Ask::Mark { .. }));
+        for moment in marks {
+            self.locked_on_card(moment, Vec::new());
+        }
+        self.run_requests();
     }
 
     // ---- GPS and PMU ------------------------------------------------------------------
@@ -3611,6 +4040,7 @@ impl Engine {
                 self.space_known = None;
                 self.space_seed = false;
                 self.space_card = self.space_card.wrapping_add(1);
+                self.refuse_requests("sd_missing", CARD_OUT);
                 self.bus.send(Push::Event(EventKind::Storage {
                     level: "critical".into(),
                     reason: "card_removed".into(),
@@ -3655,6 +4085,8 @@ impl Engine {
         self.stop_recording_quiet();
         self.mark_clean();
         self.last_hashes_to_card();
+        // The clips are safe. Now what the owner asked for before the stop, and its answers.
+        self.writer_barrier();
         if was {
             let at = self.now_str();
             let valid = self.clock.valid();
@@ -3679,7 +4111,7 @@ impl Engine {
         let t = Instant::now();
         self.hasher.caught_up_within(self.cfg.hasher.stop_wait);
         self.step("hasher wait", t);
-        self.writer_barrier();
+        self.wait_writer();
     }
 
     /// Every clip is closed and synced: the next start need not scan any of them
@@ -3691,7 +4123,7 @@ impl Engine {
             return;
         }
         // Every close queued so far is synced before the mark says so.
-        self.writer_barrier();
+        self.wait_writer();
         self.poll_recovery();
         if let Some(p) = self.recovery.take() {
             let mut r = crate::recovery::Report::default();
@@ -3743,7 +4175,7 @@ impl Engine {
             }
         }
         // On the card before the reply (power-loss warning, powerd's shutdown).
-        self.writer_barrier();
+        self.wait_writer();
     }
 
     fn close_all(&mut self) {
@@ -3774,7 +4206,7 @@ impl Engine {
     fn stop_recording_quiet(&mut self) {
         self.close_all();
         if self.sd_present {
-            self.writer_barrier();
+            self.wait_writer();
         }
         self.recording = false;
         // The barrier may have brought a loop pass that found the card full and stopped the
@@ -3821,7 +4253,10 @@ impl Engine {
         self.thumb_barrier(THUMB_STOP_WAIT);
         if self.cfg.background_recovery {
             self.last_hashes_to_card();
+            // What the owner asked for before the stop, now that the clips are safe.
+            self.writer_barrier();
         } else {
+            self.writer_barrier();
             self.hasher_barrier();
         }
         self.report_ledger(true);
@@ -4551,7 +4986,16 @@ impl Engine {
                 });
                 if look {
                     let (pre, post) = (i64::from(pre_s), i64::from(post_s));
-                    self.look_on_card(id, at_s.saturating_sub(pre), at_s.saturating_add(post));
+                    let r = self.card_request(
+                        Ask::Mark {
+                            moment: id,
+                            from: at_s.saturating_sub(pre),
+                            to: at_s.saturating_add(post),
+                        },
+                        "",
+                    );
+                    self.requests.push_back(r);
+                    self.run_requests();
                     if !self.moments.iter().any(|m| m.moment_id == id) {
                         return err("not_found", NO_CLIP);
                     }
@@ -4720,140 +5164,173 @@ impl Engine {
         }
     }
 
+    /// A new, empty request.
+    fn card_request(&mut self, ask: Ask, by: &str) -> CardRequest {
+        self.next_request += 1;
+        CardRequest {
+            id: self.next_request,
+            ask,
+            by: by.to_owned(),
+            reply: None,
+            look: None,
+            clips: VecDeque::new(),
+            moved: Default::default(),
+            deleted: Vec::new(),
+            failed: Default::default(),
+        }
+    }
+
     fn not_event(&mut self, ids: Vec<String>, by: &str) -> Value {
         if ids.len() > 500 {
             return err("too_large", "At most 500 entries.");
         }
-        // Reads and moves files itself: everything queued for the card first.
-        self.writer_barrier();
-        self.protected_dirty = true;
-        let mut moved = serde_json::Map::new();
-        let mut failed = serde_json::Map::new();
-        let root = self.cfg.sd_root.clone();
-        let mut sets = crate::storage::scan_names(&root);
+        let mut r = self.card_request(Ask::NotEvent, by);
+        let mut look = Vec::new();
         for id in ids {
             let Some(base) = id.strip_prefix("Event/") else {
-                failed.insert(
-                    id,
-                    err("invalid_value", "Not an Event clip.")["error"].clone(),
-                );
+                let e = failure("invalid_value", "Not an Event clip.");
+                r.failed.insert(id, e);
                 continue;
             };
             if !(base.starts_with("EV") || base.starts_with("MK")) {
-                failed.insert(
-                    id,
-                    err("invalid_value", "Only EV and MK clips.")["error"].clone(),
-                );
+                let e = failure("invalid_value", "Only EV and MK clips.");
+                r.failed.insert(id, e);
                 continue;
             }
-            let Some(at) = sets.iter().position(|s| s.id() == id) else {
-                failed.insert(id, err("not_found", "No such clip.")["error"].clone());
-                continue;
-            };
-            // Moving one of two names over the other would free the clusters of both.
-            if !crate::storage::second_names(&sets, &sets[at].files).is_empty() {
-                let e = err("unavailable", "Also in Normal after a power cut.");
-                failed.insert(id, e["error"].clone());
-                continue;
+            // By its files: of a set that could not be moved some may be left in Event.
+            let held = self.sets.iter().position(|s| {
+                s.files.iter().any(|f| {
+                    split_rel(&f.rel).is_some_and(|(cat, _, name)| {
+                        cat == "Event"
+                            && name.len() == base.len() + "F.mp4".len()
+                            && name.starts_with(base)
+                    })
+                })
+            });
+            match held {
+                Some(at) => self.unprotect(at, id, r.id),
+                None => look.push(id),
             }
-            let set = sets.swap_remove(at);
-            let new_base = format!("NO{}", &base[2..]);
-            // Stop hashing and drop windows of a set still being written.
-            for w in self.writers.values_mut() {
-                if let Some(cw) = &mut w.cw
-                    && set.files.contains(&cw.rel)
-                {
-                    if let Some(h) = cw.hash.take() {
-                        self.hasher.send(Job::Cancel(h.job));
-                    }
-                    cw.protected = false;
-                }
-            }
-            // Hashing of closed files may still be queued or half done: cancel it
-            // synchronously (after this neither the hasher nor the card writer writes a
-            // manifest or a journal line for these files), then remove journals and manifests
-            // (listed afresh: one may have just been written).
-            for f in &set.files {
-                self.hasher.cancel_file(&root.join(f), self.next_job);
-            }
-            if let Ok(rd) = std::fs::read_dir(root.join("Event")) {
-                for d in rd.flatten() {
-                    if !d.file_name().to_string_lossy().starts_with(".h_") {
-                        continue;
-                    }
-                    for e in std::fs::read_dir(d.path()).into_iter().flatten().flatten() {
-                        if e.file_name().to_string_lossy().starts_with(base) {
-                            let _ = std::fs::remove_file(e.path());
+        }
+        if !look.is_empty() {
+            r.clips = look.iter().map(|id| asked_for(id)).collect();
+            let (request, root, found) = (r.id, self.cfg.sd_root.clone(), self.card_found.clone());
+            r.look = Some(Box::new(move |_| {
+                let sets = crate::storage::scan_names(&root);
+                let mut clips = VecDeque::<CardClip>::new();
+                let mut failed = serde_json::Map::new();
+                for id in look {
+                    let set = sets.iter().find(|s| s.is(&id));
+                    match set.filter(|_| clips.iter().all(|c| c.key != id)) {
+                        None => {
+                            failed.insert(id, failure("not_found", "No such clip."));
                         }
-                    }
-                    crate::sys::sync_dir(&d.path());
-                }
-            }
-            let mut ok_all = true;
-            let mut renamed = Vec::new();
-            for f in &set.files {
-                let (cat_dir, name) = f.rsplit_once('/').expect("path");
-                let dir = cat_dir.split_once('/').map_or("", |x| x.1);
-                if dir.starts_with(".h_") {
-                    continue;
-                }
-                let to = format!("Normal/{dir}/NO{}", &name[2..]);
-                let _ = std::fs::create_dir_all(root.join(&to).parent().expect("parent"));
-                if std::fs::rename(root.join(f), root.join(&to)).is_err() {
-                    ok_all = false;
-                    continue;
-                }
-                // The new name has the clip's length and place on the card only with the
-                // file's own sync: on FAT a folder's sync writes the entry as the rename made
-                // it, empty.
-                if let Ok(f) = std::fs::File::open(root.join(&to)) {
-                    let _ = f.sync_all();
-                }
-                for w in self.writers.values_mut() {
-                    if let Some(cw) = &mut w.cw
-                        && cw.rel == *f
-                    {
-                        cw.rel = to.clone();
-                        cw.abs = root.join(&to);
+                        // Moving one of two names over the other would free the clusters of
+                        // both.
+                        Some(s) if !crate::storage::second_names(&sets, &s.files).is_empty() => {
+                            let e = failure("unavailable", "Also in Normal after a power cut.");
+                            failed.insert(id, e);
+                        }
+                        Some(s) => clips.push_back(CardClip {
+                            files: s.files.clone(),
+                            protected: true,
+                            ..asked_for(&id)
+                        }),
                     }
                 }
-                renamed.push((f.clone(), to));
+                found_on_card(&found).push(CardFound::Clips {
+                    request,
+                    clips,
+                    failed,
+                });
+            }));
+        }
+        self.request(r)
+    }
+
+    /// Not an event for the set at `at` in memory, whose files may be open. The names change
+    /// here and now, as with [`Engine::protect`], and the moves are queued at once: what the
+    /// recording queues from here on, and a mark that protects the set again, comes behind
+    /// them. A file the card writer could not move gets its name back
+    /// ([`Engine::names_stayed`]).
+    fn unprotect(&mut self, at: usize, id: String, request: u64) {
+        let root = self.cfg.sd_root.clone();
+        let s = &self.sets[at];
+        let (from, to) = (s.start_us as i64, s.end_us.map_or(i64::MAX, |e| e as i64));
+        let of_set = move |w: &Window| w.from_us <= to && w.to_us >= from;
+        // A moment or impact that is over is announced first, with this set's name: the card
+        // may be behind with it.
+        let now = self.now as i64;
+        self.complete_if(|w| of_set(w) && w.to_us <= now);
+        let mut names = Vec::new();
+        let mut jobs = Vec::new();
+        let s = &mut self.sets[at];
+        for f in s.files.iter_mut() {
+            let to = in_normal(&f.rel);
+            if let Some(cw) = self
+                .writers
+                .get_mut(&f.stream)
+                .and_then(|w| w.cw.as_mut())
+                .filter(|cw| cw.rel == f.rel)
+            {
+                jobs.extend(cw.hash.take().map(|h| h.job));
+                cw.protected = false;
+                cw.rel = to.clone();
+                cw.abs = root.join(&to);
             }
-            sync_folders(&root, &renamed);
-            let new_id = format!("Normal/{new_base}");
-            // In-memory set: back to Normal, and its windows no longer protect new sets.
-            if let Some(s) = self.sets.iter_mut().find(|s| s.id() == id) {
-                s.category = Category::Normal;
-                s.type_code = "NO".into();
-                s.reason = None;
-                for f in s.files.iter_mut() {
-                    let (cat_dir, name) = f.rel.rsplit_once('/').expect("path");
-                    let dir = cat_dir.split_once('/').map_or("", |x| x.1);
-                    f.rel = format!("Normal/{dir}/NO{}", &name[2..]);
+            names.push((std::mem::replace(&mut f.rel, to.clone()), to));
+        }
+        s.category = Category::Normal;
+        s.type_code = "NO".into();
+        s.reason = None;
+        // Its windows no longer protect new sets. (A mark that waits for the card keeps its
+        // own: the answer goes by it.)
+        let (windows, keep) = self
+            .windows
+            .drain(..)
+            .partition(|w| w.on_card.is_none() && of_set(w));
+        self.windows = keep;
+        let (found, before_job) = (self.card_found.clone(), self.next_job);
+        self.card_tasks += 1;
+        self.io.run("not an event", move |w| {
+            let sets = crate::storage::scan_names_in(&root, Category::Event);
+            let (done, stayed, windows) = match sets.iter().find(|s| s.is(&id)) {
+                Some(s) => {
+                    let stayed = unprotect_on_card(w, &root, &s.files, before_job);
+                    (all_moved(&stayed), stayed, Vec::new())
                 }
-                let (from, to) = (s.start_us as i64, s.end_us.map_or(i64::MAX, |e| e as i64));
-                self.windows
-                    .retain(|w| !(w.from_us <= to && w.to_us >= from));
+                None => (Err(failure("not_found", "No such clip.")), names, windows),
+            };
+            found_on_card(&found).push(CardFound::Clip {
+                request,
+                clip: asked_for(&id),
+                done,
+                stayed,
+                windows,
+            });
+        });
+        // Behind the fragments that were queued for it.
+        for job in jobs {
+            self.io.to_hasher(Job::Cancel(job));
+        }
+    }
+
+    /// Files of a set in memory that Not an event could not move: they go by their first name
+    /// again, unless a protect has given it back already.
+    fn names_stayed(&mut self, stayed: &[(String, String)]) {
+        for (from, to) in stayed {
+            for f in self.sets.iter_mut().flat_map(|s| s.files.iter_mut()) {
+                if f.rel == *to {
+                    f.rel = from.clone();
+                }
             }
-            if ok_all {
-                moved.insert(id.clone(), json!(new_id));
-                self.activity("not_event", by, json!({"from": id, "to": new_id}));
-            } else {
-                failed.insert(
-                    id,
-                    err("unavailable", "Could not move every file.")["error"].clone(),
-                );
+            for cw in self.writers.values_mut().filter_map(|w| w.cw.as_mut()) {
+                if cw.rel == *to {
+                    cw.rel = from.clone();
+                    cw.abs = self.cfg.sd_root.join(from);
+                }
             }
         }
-        if !moved.is_empty() {
-            let m = moved
-                .iter()
-                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_owned()))
-                .collect();
-            self.bus.send(Push::Event(EventKind::NotEvent { moved: m }));
-            self.room_was_made();
-        }
-        ok(json!({"moved": moved, "failed": failed}))
     }
 
     fn delete(
@@ -4863,105 +5340,85 @@ impl Engine {
         include_protected: bool,
         by: &str,
     ) -> Value {
-        let mut deleted = Vec::new();
-        let mut failed = serde_json::Map::new();
         if paths.len() + ids.len() > 500 {
             return err("too_large", "At most 500 entries.");
         }
-        self.writer_barrier();
-        self.protected_dirty = true;
-        let root = self.cfg.sd_root.clone();
-        let open = self.open_paths();
-        let sets = crate::storage::scan(&root);
-        let mut targets: Vec<(String, Vec<String>, bool)> = Vec::new();
-        for p in paths {
-            let Some(name) = p.rsplit('/').next().and_then(|n| ClipName::parse(n).ok()) else {
-                failed.insert(p, err("not_found", "Not a recording.")["error"].clone());
-                continue;
-            };
-            let Some(set) = sets.iter().find(|s| s.files.contains(&p)) else {
-                failed.insert(p, err("not_found", "No such file.")["error"].clone());
-                continue;
-            };
-            // The file and its companions for the same camera.
-            let stem = format!("{}{}", name.base(), name.camera.letter());
-            let files: Vec<String> = set
-                .files
-                .iter()
-                .filter(|f| f.rsplit('/').next().is_some_and(|n| n.starts_with(&stem)))
-                .cloned()
-                .collect();
-            targets.push((p, files, !set.loopable()));
-        }
-        for id in ids {
-            match sets.iter().find(|s| s.id() == id) {
-                Some(set) => targets.push((id, set.files.clone(), !set.loopable())),
-                None => {
-                    failed.insert(id, err("not_found", "No such clip.")["error"].clone());
-                }
-            }
-        }
-        for (key, files, protected) in targets {
-            if files.iter().any(|f| open.contains(f)) {
-                let mut e =
-                    err("file_in_use", "The file is still being recorded.")["error"].clone();
-                e["retry_after_s"] = json!(self.settings.clip_length_s);
-                failed.insert(key, e);
-                continue;
-            }
-            // A clip with a second name in Event is the protected one, whichever of its names
-            // it was asked for by: deleting either frees the clusters of both.
-            let twins = crate::storage::second_names(&sets, &files);
-            let protected = protected || !twins.is_empty();
-            if protected && !include_protected {
-                failed.insert(key, err("protected", "Protected clip.")["error"].clone());
-                continue;
-            }
-            let bytes: u64 = files
-                .iter()
-                .filter_map(|f| std::fs::metadata(root.join(f)).ok())
-                .map(|m| m.len())
-                .sum();
-            // Both names go, the one in Event last.
-            let mut files = files;
-            files.extend(twins);
-            files.sort_by_key(|f| f.starts_with("Event/"));
-            if protected {
-                // Queued hashing of these files stops first; then a manifest written just
-                // now is removed with the rest.
-                for f in &files {
-                    self.hasher.cancel_file(&root.join(f), self.next_job);
-                }
-            }
-            for f in &files {
-                let _ = std::fs::remove_file(root.join(f));
-                if protected
-                    && f.ends_with(".mp4")
-                    && let Some((cat_dir, name)) = f.rsplit_once('/')
-                    && let Some((cat, dir)) = cat_dir.split_once('/')
-                {
-                    for ext in ["manifest.json", "manifest.sig", "manifest.partial"] {
-                        let _ =
-                            std::fs::remove_file(root.join(format!("{cat}/.h_{dir}/{name}.{ext}")));
+        let mut r = self.card_request(Ask::Delete, by);
+        r.clips = paths.iter().chain(&ids).map(|k| asked_for(k)).collect();
+        let (request, root, found) = (r.id, self.cfg.sd_root.clone(), self.card_found.clone());
+        let mut open = self.open_paths();
+        let mut in_use = failure("file_in_use", "The file is still being recorded.");
+        in_use["retry_after_s"] = json!(self.settings.clip_length_s);
+        r.look = Some(Box::new(move |w| {
+            open.extend(w.open_rels());
+            let sets = crate::storage::scan_names(&root);
+            let mut clips = VecDeque::new();
+            let mut failed = serde_json::Map::new();
+            let mut add =
+                |key: String, set: Result<(&crate::storage::ClipSet, Vec<String>), &str>| {
+                    let (set, files) = match set {
+                        Ok(s) => s,
+                        Err(why) => {
+                            failed.insert(key, failure("not_found", why));
+                            return;
+                        }
+                    };
+                    // A clip with a second name in Event is the protected one, whichever of its
+                    // names it was asked for by: deleting either frees the clusters of both.
+                    let twins = crate::storage::second_names(&sets, &files);
+                    let protected = !set.loopable() || !twins.is_empty();
+                    if files.iter().chain(&twins).any(|f| open.contains(f)) {
+                        failed.insert(key, in_use.clone());
+                    } else if protected && !include_protected {
+                        failed.insert(key, failure("protected", "Protected clip."));
+                    } else {
+                        clips.push_back(CardClip {
+                            key,
+                            files,
+                            twins,
+                            protected,
+                        });
                     }
-                }
+                };
+            for p in paths {
+                let Some(name) = p.rsplit('/').next().and_then(|n| ClipName::parse(n).ok()) else {
+                    add(p, Err("Not a recording."));
+                    continue;
+                };
+                // The file and its companions for the same camera.
+                let stem = format!("{}{}", name.base(), name.camera.letter());
+                let set = sets.iter().find(|s| s.files.contains(&p));
+                let of_camera =
+                    |f: &&String| f.rsplit('/').next().is_some_and(|n| n.starts_with(&stem));
+                let set = set
+                    .map(|s| (s, s.files.iter().filter(of_camera).cloned().collect()))
+                    .ok_or("No such file.");
+                add(p, set);
             }
-            for f in &files {
-                if let Some(d) = root.join(f).parent() {
-                    crate::sys::sync_dir(d);
-                }
+            for id in ids {
+                let set = sets.iter().find(|s| s.is(&id));
+                add(id, set.map(|s| (s, s.files.clone())).ok_or("No such clip."));
             }
-            self.activity(
-                "delete",
-                by,
-                json!({"target": key, "files": files, "bytes": bytes, "protected": protected}),
-            );
-            deleted.push(key);
+            found_on_card(&found).push(CardFound::Clips {
+                request,
+                clips,
+                failed,
+            });
+        }));
+        self.request(r)
+    }
+
+    /// The card writer has the pictures of a photo on the card, if `saved`: the reply.
+    fn photo_done(&mut self, saved: bool, clip_id: String) -> Value {
+        if !saved {
+            return err("camera_unavailable", NO_PICTURE);
         }
-        if !deleted.is_empty() {
-            self.room_was_made();
-        }
-        ok(json!({"deleted": deleted, "failed": failed}))
+        self.protected_dirty = true;
+        self.bus.send(Push::Event(EventKind::ClipSaved {
+            clip_id: clip_id.clone(),
+            category: "Photo".into(),
+        }));
+        ok(json!({"clip_id": clip_id}))
     }
 
     fn action(&mut self, name: &str, by: &str) -> Value {
@@ -5012,7 +5469,7 @@ impl Engine {
                     ext: "jpg".into(),
                 }
                 .base();
-                let mut saved = false;
+                let mut shots = Vec::new();
                 for cam in [Camera::Front, Camera::Rear] {
                     if !self.writers.contains_key(&StreamId {
                         camera: cam,
@@ -5026,20 +5483,28 @@ impl Engine {
                         continue;
                     };
                     let rel = rel_of(Category::Photo, FolderKind::Recording, cam, &base, "jpg");
-                    if crate::sys::write_atomic(&self.cfg.sd_root.join(&rel), &jpg).is_ok() {
-                        saved = true;
+                    shots.push((self.cfg.sd_root.join(rel), jpg));
+                }
+                if shots.is_empty() {
+                    return err("camera_unavailable", NO_PICTURE);
+                }
+                let (reply, answer) = self.answer_later();
+                let found = self.card_found.clone();
+                self.card_tasks += 1;
+                self.io.run("photo", move |_| {
+                    let mut saved = false;
+                    for (path, jpg) in shots {
+                        saved |= crate::sys::write_atomic(&path, &jpg).is_ok();
                     }
-                }
-                if !saved {
-                    return err("camera_unavailable", "No picture.");
-                }
-                self.protected_dirty = true;
-                let clip_id = format!("Photo/{base}");
-                self.bus.send(Push::Event(EventKind::ClipSaved {
-                    clip_id: clip_id.clone(),
-                    category: "Photo".into(),
-                }));
-                ok(json!({"clip_id": clip_id}))
+                    found_on_card(&found).push(CardFound::Photo {
+                        saved,
+                        clip_id: format!("Photo/{base}"),
+                        reply,
+                    });
+                });
+                // Without the writer's thread it is saved by now.
+                self.poll_card();
+                self.answer(answer)
             }
             "format_sd" => {
                 // The start-up check still reads the card on its thread.
@@ -5054,6 +5519,8 @@ impl Engine {
                 // here the format carries that ([`PendingFormat::resume`]).
                 let was = self.recording || std::mem::take(&mut self.stopped_full);
                 self.stop_recording_quiet();
+                self.wait_writer();
+                self.refuse_requests("sd_busy", "The card is being formatted.");
                 let before = crate::storage::scan(&root);
                 // Clips that are about to go are not read back to be signed first: that is
                 // minutes for a card with a few of them. If the format fails their journals
@@ -5091,7 +5558,7 @@ impl Engine {
                     w.gps = None;
                     w.forget_journals();
                 });
-                self.writer_barrier();
+                self.wait_writer();
                 self.protected_dirty = true;
                 self.next_index = 1;
                 self.sets.clear();
