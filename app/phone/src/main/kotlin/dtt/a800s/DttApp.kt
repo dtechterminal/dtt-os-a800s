@@ -31,6 +31,7 @@ class DttApp : Application() {
         AndroidAutoTrigger(this).start()
         container.voice.start()
         container.speedcamPush.start()
+        container.library.start()
         NetbusWorker.schedule(this)
         // Updates (README "Updates"): the daily check, one after start when 6 h have passed, and
         // the camera package going to the camera whenever it is connected.
@@ -67,6 +68,12 @@ class DttApp : Application() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         container.voice.languageChanged()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // Not at UI_HIDDEN: Library should open at once when the app comes back. They are on storage anyway.
+        if (level >= TRIM_MEMORY_BACKGROUND) container.library.thumbs.trimMemory()
     }
 }
 

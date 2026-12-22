@@ -8,6 +8,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.AndroidEmbeddedExternalSurface
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -57,7 +58,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -70,9 +70,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
@@ -118,6 +120,7 @@ import dtt.a800s.ui.common.PicturePill
 import dtt.a800s.ui.common.rememberLocalNetworkGate
 import dtt.a800s.ui.common.rememberUserGate
 import dtt.a800s.ui.library.clipLabel
+import dtt.a800s.ui.library.rememberThumb
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.LocalFixedColors
 import dtt.a800s.ui.theme.Txt
@@ -739,18 +742,18 @@ private fun RecentEvents(ui: HomeUi, vm: HomeViewModel, nav: HomeNav) {
         } else {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(ui.recentEvents.take(2).withIndex().toList(), key = { it.value.id }) { (i, c) ->
-                    EventThumb(c, if (i == 0) 200.dp else 116.dp, { vm.thumbnail(c) }) { nav.viewer(c.id) }
+                    EventThumb(c, if (i == 0) 200.dp else 116.dp, rememberThumb(vm.thumbs, c)) { nav.viewer(c.id) }
                 }
                 item(key = "more") {
                     val next = ui.recentEvents.getOrNull(2)
-                    val thumb by produceState<ByteArray?>(null, next?.id) { value = next?.let { vm.thumbnail(it) } }
+                    val thumb = rememberThumb(vm.thumbs, next)
                     Box(
                         Modifier.width(48.dp).height(160.dp).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
                             .clickable(onClickLabel = "All events in Library", role = Role.Button) { nav.library(ClipCategory.EVENT) }
                             .semantics { contentDescription = "All events in Library" },
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (thumb != null) JpegImage(thumb, contentDescription = null, modifier = Modifier.fillMaxSize())
+                        if (thumb != null) Image(thumb, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                         else Icon(BoardIcons.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -760,9 +763,8 @@ private fun RecentEvents(ui: HomeUi, vm: HomeViewModel, nav: HomeNav) {
 }
 
 @Composable
-private fun EventThumb(c: Clip, width: Dp, thumbnail: suspend () -> ByteArray?, onClick: () -> Unit) {
+private fun EventThumb(c: Clip, width: Dp, thumb: ImageBitmap?, onClick: () -> Unit) {
     val fixed = LocalFixedColors.current
-    val thumb by produceState<ByteArray?>(null, c.id) { value = thumbnail() }
     val kind = when {
         c.category == ClipCategory.PARKING -> "Parked"
         c.type == "MK" || c.reason == "marked" -> "Locked"
@@ -774,7 +776,7 @@ private fun EventThumb(c: Clip, width: Dp, thumbnail: suspend () -> ByteArray?, 
             .clickable(onClickLabel = "Open clip", role = Role.Button, onClick = onClick)
             .semantics { contentDescription = "${clipLabel(c)}, $stamp" },
     ) {
-        if (thumb != null) JpegImage(thumb, contentDescription = null, modifier = Modifier.fillMaxSize())
+        if (thumb != null) Image(thumb, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         Row(
             Modifier.align(Alignment.TopStart).padding(10.dp).clip(RoundedCornerShape(8.dp)).background(fixed.scrim).padding(start = 5.dp, end = 7.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp),
