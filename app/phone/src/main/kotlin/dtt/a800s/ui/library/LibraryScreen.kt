@@ -164,7 +164,7 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
             if (ui.asTimeline) {
                 Column {
                     if (offline != null) OfflineRow(offline, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
-                    if (ui.timeline.isNotEmpty()) TimelineView(ui.timeline, ui.filter, vm.thumbs, onOpen)
+                    if (ui.timeline.isNotEmpty()) TimelineView(ui.timeline, ui.filter, ui.near, vm.thumbs, onOpen)
                 }
             } else LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp)) {
                 if (offline != null) {

@@ -550,6 +550,12 @@ background scans can also leave gaps.
 
 ## Library
 
+**Clips near a place** (`library/PlacePick.kt`, `camera/logic/NearPlace.kt`): the pin in Library's title row opens a map of
+the drives and of the places the car stood at. A tap picks a place (beside a road it goes to the road), 100 m to 1 km around
+it counts as near, and the clips found show in Library until the cross on the "Within …" pill. It is worked out on the phone
+from the GPS fixes in the camera's logs; a clip without a fix in its time is left out, unless the car is known to have stood
+where the fixes before it end. The place is kept in memory only and goes when Library closes.
+
 The Library shows clips and pictures at once when opened; the camera's list comes in behind them.
 `ui/library/LibraryStore.kt` holds one list and one thumbnail cache for the app.
 
