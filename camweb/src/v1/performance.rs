@@ -611,7 +611,7 @@ pub fn result(s: &AppState, req: &Req) -> HResult {
     // The clips as they are on the card now (perf::clips: perfd on demand saves none, and the
     // lock after a test renames the clip).
     perf::clips::resolve(s.v1.dev.sd_root(), &mut d.summary, t0, &rows, &|p| {
-        crate::files::mp4_duration_cached(p)
+        s.v1.lengths.read(p)
     });
     ok(&d)
 }

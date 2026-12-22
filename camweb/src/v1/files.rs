@@ -1,8 +1,7 @@
-//! Files (API.md §8): clip listing grouped by clip with cursor pagination, the summary,
-//! delete with companions and protection, media download at low I/O priority, thumbnails,
-//! incident manifests (§9.3) and GPS logs. Names and paths are parsed by `dtt_core::media`.
+//! Files (API.md §8; the listing itself is [`super::listing`]): the summary, delete with
+//! companions and protection, media download at low I/O priority, thumbnails, incident
+//! manifests (§9.3) and GPS logs. Names and paths are parsed by `dtt_core::media`.
 
-use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -10,7 +9,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use dtt_core::encoding::{b64u, unb64u};
 use dtt_core::incident::ManifestEnvelope;
 use dtt_core::media::{
     CLIP_EXTENSIONS, Camera, Category, ClipName, FolderKind, MediaPath, camera_folder, downsample,
@@ -20,13 +18,13 @@ use dtt_core::time::format_rfc3339;
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{self, HeaderMap};
 use hyper::{Request, StatusCode};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::http::{ApiError, HResult, invalid_value, not_found, ok, parse_body};
 use super::{V1, ctx_of};
-use crate::files::{media_kind, summarize_media};
+use crate::files::summarize_media;
 use crate::httputil::{Body, Query, Resp, attachment_disposition, set, set_static};
 use crate::router::{BoxFut, Params, Req};
 use crate::serve_content::{HttpRange, Source, serve_content};
@@ -59,7 +57,7 @@ fn mtime_ns(md: &std::fs::Metadata) -> i128 {
     }
 }
 
-fn mtime_s(md: &std::fs::Metadata) -> i64 {
+pub(crate) fn mtime_s(md: &std::fs::Metadata) -> i64 {
     (mtime_ns(md).div_euclid(1_000_000_000)) as i64
 }
 
@@ -81,44 +79,6 @@ pub fn etag(md: &std::fs::Metadata) -> String {
     format!("\"{}-{}\"", md.len(), mtime_ns(md))
 }
 
-// ----------------------------------------------------------------- listing
-
-/// One clip in a listing.
-struct Clip {
-    category: Category,
-    name: ClipName,
-    /// Files present per camera (the recording's file name).
-    files: Vec<(Camera, String)>,
-}
-
-impl Clip {
-    fn key(&self) -> (String, u32, String) {
-        (
-            self.name.local_time.to_string(),
-            self.name.index,
-            self.name.base(),
-        )
-    }
-
-    fn id(&self) -> String {
-        format!("{}/{}", self.category.folder(), self.name.base())
-    }
-}
-
-fn encode_cursor(k: &(String, u32, String)) -> String {
-    b64u(format!("{}|{}|{}", k.0, k.1, k.2).as_bytes())
-}
-
-fn decode_cursor(c: &str) -> Option<(String, u32, String)> {
-    let s = String::from_utf8(unb64u(c)?).ok()?;
-    let mut p = s.splitn(3, '|');
-    Some((
-        p.next()?.to_owned(),
-        p.next()?.parse().ok()?,
-        p.next()?.to_owned(),
-    ))
-}
-
 fn read_names(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir)
         .map(|rd| {
@@ -131,193 +91,8 @@ fn read_names(dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn gather(sd: &Path, cats: &[Category], cams: &[Camera]) -> Vec<Clip> {
-    let mut by_id: BTreeMap<(String, String), Clip> = BTreeMap::new();
-    for &cat in cats {
-        for &cam in cams {
-            for n in read_names(&sd.join(cat.folder()).join(cam.folder())) {
-                let Ok(c) = ClipName::parse(&n) else { continue };
-                if c.camera != cam {
-                    continue;
-                }
-                let key = (cat.folder().to_owned(), c.base());
-                by_id
-                    .entry(key)
-                    .or_insert_with(|| Clip {
-                        category: cat,
-                        name: c.clone(),
-                        files: Vec::new(),
-                    })
-                    .files
-                    .push((cam, n));
-            }
-        }
-    }
-    let mut v: Vec<Clip> = by_id.into_values().collect();
-    for c in &mut v {
-        c.files.sort_by_key(|(cam, _)| *cam == Camera::Rear);
-    }
-    v.sort_by_key(|c| std::cmp::Reverse(c.key()));
-    v
-}
-
-#[derive(Serialize)]
-struct FileJson {
-    camera: &'static str,
-    name: String,
-    path: String,
-    size_bytes: u64,
-    modified_at: String,
-    kind: &'static str,
-    growing: bool,
-    thumb: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    low_res_path: Option<String>,
-}
-
 fn manifest_exists(sd: &Path, cat: Category, name: &str) -> bool {
     ClipName::parse(name).is_ok_and(|c| sd.join(c.manifest_paths(cat).0).exists())
-}
-
-/// The `reason` of a protected clip file (`gsensor`, `parking`, `manual`, `marked`) from its
-/// Incident manifest, or from the header line of the manifest journal (`.manifest.partial`)
-/// while the clip is still written. Marked moments are `EV` files on the card, as the stock
-/// recorder's own locked clips, so the reason is what tells them apart (API.md §9.1).
-fn saved_reason(sd: &Path, cat: Category, name: &str) -> Option<String> {
-    let manifest = sd.join(ClipName::parse(name).ok()?.manifest_paths(cat).0);
-    let text = std::fs::read_to_string(&manifest).ok().or_else(|| {
-        let journal = std::fs::read_to_string(manifest.with_extension("partial")).ok()?;
-        journal.lines().next().map(str::to_owned)
-    })?;
-    let v: Value = serde_json::from_str(&text).ok()?;
-    v.get("reason")?
-        .as_str()
-        .filter(|r| matches!(*r, "gsensor" | "parking" | "manual" | "marked"))
-        .map(str::to_owned)
-}
-
-/// Time a listing may spend reading clip lengths that are not cached yet; past it, the rest
-/// of the page goes out without `duration_s` (optional, §8.2) and a later listing fills them.
-pub const DURATION_BUDGET: Duration = Duration::from_secs(3);
-
-fn clip_json(v1: &V1, sd: &Path, c: &Clip, recording: bool, until: Instant) -> Value {
-    let mut files = Vec::new();
-    let mut hashed = false;
-    let mut duration = None;
-    for (cam, n) in &c.files {
-        let path = format!("{}/{}/{}", c.category.folder(), cam.folder(), n);
-        let Ok(md) = std::fs::metadata(sd.join(&path)) else {
-            continue;
-        };
-        let Ok(cn) = ClipName::parse(n) else { continue };
-        let low = cn.path(c.category, FolderKind::LowRes);
-        let kind = media_kind(n);
-        if duration.is_none() && kind == "video" {
-            let full = sd.join(&path);
-            duration = match crate::files::cached_duration(&full) {
-                Some(d) => Some(d),
-                None if Instant::now() < until => crate::files::mp4_duration_cached(&full),
-                None => None,
-            };
-        }
-        hashed |= manifest_exists(sd, c.category, n);
-        files.push(FileJson {
-            camera: cam.api_name(),
-            name: n.clone(),
-            size_bytes: md.len(),
-            modified_at: format_rfc3339(v1.sys_to_utc(mtime_s(&md))),
-            kind: if kind.is_empty() { "video" } else { kind },
-            growing: growing(&md, recording),
-            thumb: sd.join(cn.thumbnail_path(c.category)).exists(),
-            low_res_path: sd.join(&low).exists().then_some(low),
-            path,
-        });
-    }
-    let tc = c.name.type_code.as_str();
-    let reason = match tc {
-        // Written by an earlier recorderd; marked moments are `EV` now (CAMERA-ISSUES R16).
-        "MK" => Some("marked".to_owned()),
-        // Why an EV clip was saved is in its manifest (or, while it is written, the journal),
-        // which only recorderd (and the mock) write; the stock recorder does not say.
-        "EV" if v1.has("moments") => Some(
-            c.files
-                .iter()
-                .find_map(|(_, n)| saved_reason(sd, c.category, n))
-                .unwrap_or_else(|| "gsensor".to_owned()),
-        ),
-        _ => None,
-    };
-    let mut o = json!({
-        "id": c.id(), "category": c.category.folder(), "type": tc,
-        "local_time": c.name.local_time.to_string(), "index": c.name.index,
-        "protected": c.category == Category::Event || hashed, "hashed": hashed,
-        "files": files,
-    });
-    if let Some(d) = duration {
-        o["duration_s"] = json!((d * 1000.0).round() / 1000.0);
-    }
-    if v1.has("telemetry") {
-        let rel = dtt_core::telemetry::sidecar_path(c.category, &c.name.base());
-        o["telemetry"] = json!(sd.join(rel).exists());
-    }
-    if let Some(r) = reason {
-        o["reason"] = json!(r);
-    }
-    o
-}
-
-fn parse_limit(q: &Query) -> Result<usize, ApiError> {
-    match q.get("limit") {
-        "" => Ok(50),
-        l => l
-            .parse::<usize>()
-            .ok()
-            .filter(|n| (1..=200).contains(n))
-            .ok_or_else(|| invalid_value("limit must be 1-200")),
-    }
-}
-
-/// `GET /api/v1/files?category=&camera=all|front|rear&limit=&cursor=`.
-pub fn list(s: &AppState, req: &Req) -> HResult {
-    let v1 = &s.v1;
-    v1.need("files")?;
-    sd_ok(v1)?;
-    let q = &req.query;
-    let cats: Vec<Category> = match q.get("category") {
-        "" => Category::ALL.to_vec(),
-        c => vec![Category::from_folder(c).ok_or_else(|| invalid_value("unknown category"))?],
-    };
-    let cams: Vec<Camera> = match q.get("camera") {
-        "" | "all" => vec![Camera::Front, Camera::Rear],
-        c => vec![Camera::from_api_name(c).ok_or_else(|| invalid_value("unknown camera"))?],
-    };
-    let limit = parse_limit(q)?;
-    let after = match q.get("cursor") {
-        "" => None,
-        c => Some(decode_cursor(c).ok_or_else(|| invalid_value("bad cursor"))?),
-    };
-    let sd = v1.dev.sd_root();
-    let all = gather(sd, &cats, &cams);
-    let total = all.len();
-    let page: Vec<&Clip> = all
-        .iter()
-        .filter(|c| after.as_ref().is_none_or(|a| c.key() < *a))
-        .take(limit + 1)
-        .collect();
-    let more = page.len() > limit;
-    let page = &page[..page.len().min(limit)];
-    let (recording, _) = v1.dev.recording();
-    let until = Instant::now() + DURATION_BUDGET;
-    let items: Vec<Value> = page
-        .iter()
-        .map(|c| clip_json(v1, sd, c, recording, until))
-        .collect();
-    let next = if more {
-        page.last().map(|c| encode_cursor(&c.key()))
-    } else {
-        None
-    };
-    ok(&json!({"items": items, "next_cursor": next, "total": total}))
 }
 
 /// `GET /api/v1/files/summary`.
@@ -843,50 +618,4 @@ pub fn gps_points(s: &AppState, req: &Req) -> HResult {
 /// Folder of a camera's recordings in a category (helper for mock mode).
 pub fn camera_dir(sd: &Path, cat: Category, kind: FolderKind, cam: Camera) -> PathBuf {
     sd.join(cat.folder()).join(camera_folder(kind, cam))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Marked moments are `EV` files; the reason comes from the manifest, or from the journal
-    /// header while the clip is written (CAMERA-ISSUES R16).
-    #[test]
-    fn saved_reason_from_the_manifest_or_the_journal() {
-        let sd = std::env::temp_dir().join(format!("camweb-reason-{}", std::process::id()));
-        let h = sd.join("Event/.h_Front");
-        std::fs::create_dir_all(&h).unwrap();
-        let name = "EV20261220-090000-000007F.mp4";
-        // Nothing yet.
-        assert_eq!(saved_reason(&sd, Category::Event, name), None);
-        // Being written: the journal's header line (fragment lines follow).
-        std::fs::write(
-            h.join(format!("{name}.manifest.partial")),
-            "{\"v\":1,\"clip_id\":\"Event/EV20261220-090000-000007\",\"reason\":\"marked\"}\n\
-             {\"i\":0,\"sha256\":\"00\"}\n",
-        )
-        .unwrap();
-        assert_eq!(
-            saved_reason(&sd, Category::Event, name).as_deref(),
-            Some("marked")
-        );
-        // Signed: the manifest wins.
-        std::fs::write(
-            h.join(format!("{name}.manifest.json")),
-            "{\n \"reason\": \"parking\"\n}\n",
-        )
-        .unwrap();
-        assert_eq!(
-            saved_reason(&sd, Category::Event, name).as_deref(),
-            Some("parking")
-        );
-        // An unknown reason is not reported.
-        std::fs::write(
-            h.join(format!("{name}.manifest.json")),
-            "{\"reason\":\"x\"}",
-        )
-        .unwrap();
-        assert_eq!(saved_reason(&sd, Category::Event, name), None);
-        let _ = std::fs::remove_dir_all(&sd);
-    }
 }

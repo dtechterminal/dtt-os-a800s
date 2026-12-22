@@ -3,9 +3,9 @@
 
 use std::collections::HashMap;
 use std::fs::File;
+use std::io;
 use std::os::unix::fs::FileExt as _;
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::path::Path;
 
 use serde::Serialize;
 
@@ -35,93 +35,153 @@ pub fn media_kind(name: &str) -> &'static str {
     }
 }
 
+/// Largest `moov` read into memory (recorderd's is about 1 KB).
+const MAX_MOOV: u64 = 1 << 20;
+/// Largest `moof` read into memory (one fragment's sample table).
+const MAX_MOOF: u64 = 1 << 20;
+/// First read of a clip: recorderd's whole init segment (about 1 KB) is in it.
+const FIRST_READ: usize = 4096;
+/// Every later read: a fragment's `moof` (about 0.5 KB) with the `mdat` header behind it, so a
+/// fragment costs one read.
+const NEXT_READ: usize = 1024;
+
 /// Reads a clip's duration without loading the file: `mvhd` in `moov`, or for a fragmented
 /// MP4 whose `mvhd` says 0 (recorderd's clips, which ffprobe reads as 60 s) the span of its
 /// fragments, from the first `moof`'s `tfdt` to the end of the last `moof`'s samples.
+///
+/// A recorderd clip has no shorter way: it is append-only, with no index and no length written
+/// at its end or into `moov` (recorderd/src/clip.rs), and the last fragment is up to several MB
+/// long, so finding it from the end would read more than walking the heads does. That is a
+/// read per fragment (one a second), each far from the last on the card: requests do not wait
+/// for it, see [`crate::lengths`].
 pub fn mp4_duration(name: &Path) -> Result<f64, String> {
-    let f = File::open(name).map_err(|e| e.to_string())?;
-    let size = f.metadata().map_err(|e| e.to_string())?.len();
-    let size = i64::try_from(size).map_err(|e| e.to_string())?;
-    let (moov, msize) = find_box(&f, 0, size, b"moov")?;
-    let end = moov.checked_add(msize).ok_or("bad box size")?;
-    let (mvhd, _) = find_box(&f, moov, end, b"mvhd")?;
-    let mut hdr = [0u8; 32];
-    f.read_exact_at(&mut hdr, mvhd as u64)
-        .map_err(|e| e.to_string())?;
+    File::open(name)
+        .and_then(|f| clip_length(&f))
+        .map_err(|e| e.to_string())
+}
+
+/// [`mp4_duration`] of an open file. An error of kind `InvalidData` or `UnexpectedEof` is
+/// about what the file holds and stays until it changes; any other is the card's.
+pub fn clip_length(f: &File) -> io::Result<f64> {
+    let size = f.metadata()?.len();
+    length_of(&mut Window::new(size, |off, buf: &mut [u8]| {
+        f.read_exact_at(buf, off)
+    }))
+}
+
+fn bad(what: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what.into())
+}
+
+/// The part of a file read last. Box headers next to each other come out of one read.
+struct Window<R> {
+    size: u64,
+    read: R,
+    at: u64,
+    buf: Vec<u8>,
+}
+
+impl<R: FnMut(u64, &mut [u8]) -> io::Result<()>> Window<R> {
+    fn new(size: u64, read: R) -> Self {
+        Self {
+            size,
+            read,
+            at: 0,
+            buf: Vec::new(),
+        }
+    }
+
+    /// `n` bytes at `off`, from the last read if they were in it.
+    fn get(&mut self, off: u64, n: usize) -> io::Result<&[u8]> {
+        let end = off
+            .checked_add(n as u64)
+            .ok_or_else(|| bad("bad box size"))?;
+        if end > self.size {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        if off < self.at || end > self.at + self.buf.len() as u64 {
+            let ahead = if self.buf.is_empty() {
+                FIRST_READ
+            } else {
+                NEXT_READ
+            };
+            let len = (n.max(ahead) as u64).min(self.size - off) as usize;
+            self.buf.resize(len, 0);
+            self.at = off;
+            if let Err(e) = (self.read)(off, &mut self.buf) {
+                self.buf.clear();
+                return Err(e);
+            }
+        }
+        let from = (off - self.at) as usize;
+        Ok(&self.buf[from..from + n])
+    }
+
+    /// The box at `off` of a run of boxes that ends at `end`: (type, header length, whole
+    /// length). The length is as the file says it, 0 meaning up to `end`.
+    fn header(&mut self, off: u64, end: u64) -> io::Result<([u8; 4], u64, u64)> {
+        let h = self.get(off, 8)?;
+        let size = u32::from_be_bytes([h[0], h[1], h[2], h[3]]);
+        let typ = [h[4], h[5], h[6], h[7]];
+        Ok(match size {
+            0 => (typ, 8, end - off),
+            1 => {
+                let h = self.get(off, 16)?;
+                let size = u64::from_be_bytes(h[8..16].try_into().unwrap_or_default());
+                (typ, 16, size)
+            }
+            n => (typ, 8, u64::from(n)),
+        })
+    }
+
+    /// The payload (offset, length) of the first box of type `typ` among the boxes in
+    /// `start..end`.
+    fn find(&mut self, start: u64, end: u64, typ: &[u8; 4]) -> io::Result<(u64, u64)> {
+        let mut off = start;
+        while off.checked_add(8).is_some_and(|e| e <= end) {
+            let (t, hdr, len) = self.header(off, end)?;
+            if len < hdr {
+                return Err(bad("bad box size"));
+            }
+            if &t == typ {
+                return Ok((off + hdr, len - hdr));
+            }
+            off = off.checked_add(len).ok_or_else(|| bad("bad box size"))?;
+        }
+        Err(bad(format!(
+            "box {} not found",
+            String::from_utf8_lossy(typ)
+        )))
+    }
+
+    /// A whole payload of at most `max` bytes.
+    fn payload(&mut self, (off, len): (u64, u64), max: u64) -> io::Result<&[u8]> {
+        if len > max {
+            return Err(bad("box too large"));
+        }
+        self.get(off, len as usize)
+    }
+}
+
+fn length_of<R: FnMut(u64, &mut [u8]) -> io::Result<()>>(w: &mut Window<R>) -> io::Result<f64> {
+    let (moov, msize) = w.find(0, w.size, b"moov")?;
+    let end = moov.checked_add(msize).ok_or_else(|| bad("bad box size"))?;
+    let (mvhd, _) = w.find(moov, end, b"mvhd")?;
+    let hdr = w.get(mvhd, 32)?;
     let (ts, dur) = if hdr[0] == 1 {
-        let ts = u32::from_be_bytes(hdr[20..24].try_into().unwrap_or_default());
-        let dur = u64::from_be_bytes(hdr[24..32].try_into().unwrap_or_default());
-        (ts, dur as f64)
+        (be32(hdr, 20), be64(hdr, 24).map(|d| d as f64))
     } else {
-        let ts = u32::from_be_bytes(hdr[12..16].try_into().unwrap_or_default());
-        let dur = u32::from_be_bytes(hdr[16..20].try_into().unwrap_or_default());
-        (ts, f64::from(dur))
+        (be32(hdr, 12), be32(hdr, 16).map(f64::from))
     };
+    let (ts, dur) = (ts.unwrap_or(0), dur.unwrap_or(0.0));
     if ts == 0 {
-        return Err("zero timescale".into());
+        return Err(bad("zero timescale"));
     }
     if dur == 0.0 {
-        return fragmented_duration(&f, size, moov, end);
+        return fragmented_duration(w, (moov, msize));
     }
     Ok(dur / f64::from(ts))
 }
-
-/// Lengths of closed recordings by path, keyed on size and modification time.
-type DurationCache = HashMap<PathBuf, (u64, i128, f64)>;
-static DURATIONS: Mutex<Option<DurationCache>> = Mutex::new(None);
-/// Entries kept at most (a 128 GB card holds about 2,000 clip sets).
-const MAX_CACHED: usize = 8192;
-/// A file modified this recently may still grow: its length is not kept.
-const SETTLED: std::time::Duration = std::time::Duration::from_secs(10);
-
-fn duration_key(path: &Path) -> Option<(u64, i128, bool)> {
-    let md = std::fs::metadata(path).ok()?;
-    let m = md.modified().ok()?;
-    let ns = m
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos() as i128);
-    let settled = m.elapsed().is_ok_and(|age| age >= SETTLED);
-    Some((md.len(), ns, settled))
-}
-
-/// The length of a recording when it is already known: `Some` from the cache (closed files
-/// only), `None` when it would have to be read.
-///
-/// A fragmented clip's length takes a read per fragment header (recorderd writes 0.5 s
-/// fragments: about 240 reads for a 60 s clip, each far apart on the card), so a listing of
-/// 200 recorderd clips would read the card some 48,000 times while it records. Closed files
-/// never change, so each is read once per camweb run.
-pub fn cached_duration(path: &Path) -> Option<f64> {
-    let (len, ns, _) = duration_key(path)?;
-    let g = DURATIONS.lock().unwrap_or_else(|e| e.into_inner());
-    g.as_ref()?
-        .get(path)
-        .filter(|(l, m, _)| *l == len && *m == ns)
-        .map(|(_, _, d)| *d)
-}
-
-/// [`mp4_duration`] through the cache of closed files ([`cached_duration`]).
-pub fn mp4_duration_cached(path: &Path) -> Option<f64> {
-    if let Some(d) = cached_duration(path) {
-        return Some(d);
-    }
-    let key = duration_key(path)?;
-    let d = mp4_duration(path).ok()?;
-    if key.2 {
-        let mut g = DURATIONS.lock().unwrap_or_else(|e| e.into_inner());
-        let map = g.get_or_insert_with(HashMap::new);
-        if map.len() >= MAX_CACHED {
-            map.clear();
-        }
-        map.insert(path.to_path_buf(), (key.0, key.1, d));
-    }
-    Some(d)
-}
-
-/// Largest `moov` read into memory (recorderd's is about 1 KB).
-const MAX_MOOV: i64 = 1 << 20;
-/// Largest `moof` read into memory (one fragment's sample table).
-const MAX_MOOF: i64 = 1 << 20;
 
 /// The child boxes of `buf`: (type, payload). Stops at the first malformed box.
 fn children(buf: &[u8]) -> Vec<([u8; 4], &[u8])> {
@@ -170,8 +230,8 @@ struct FragTrack {
 }
 
 /// Track id → timescale (`mdhd`) and default duration (`mvex`/`trex`).
-fn frag_tracks(moov: &[u8]) -> std::collections::HashMap<u32, FragTrack> {
-    let mut tracks = std::collections::HashMap::new();
+fn frag_tracks(moov: &[u8]) -> HashMap<u32, FragTrack> {
+    let mut tracks = HashMap::new();
     for (t, trak) in children(moov) {
         if &t != b"trak" {
             continue;
@@ -210,10 +270,7 @@ fn frag_tracks(moov: &[u8]) -> std::collections::HashMap<u32, FragTrack> {
 }
 
 /// Per track in one `moof`: (track id, `tfdt`, sum of its sample durations).
-fn moof_spans(
-    moof: &[u8],
-    tracks: &std::collections::HashMap<u32, FragTrack>,
-) -> Vec<(u32, u64, u64)> {
+fn moof_spans(moof: &[u8], tracks: &HashMap<u32, FragTrack>) -> Vec<(u32, u64, u64)> {
     let mut out = Vec::new();
     for (t, traf) in children(moof) {
         if &t != b"traf" {
@@ -287,40 +344,25 @@ fn moof_spans(
 
 /// The duration of a fragmented MP4: the longest track's span from the first `moof`'s decode
 /// time to the end of the last `moof`'s samples.
-fn fragmented_duration(f: &File, size: i64, moov: i64, moov_end: i64) -> Result<f64, String> {
-    let read = |off: i64, len: i64, max: i64| -> Result<Vec<u8>, String> {
-        if len > max || off < 0 || len < 0 {
-            return Err("box too large".into());
-        }
-        let mut b = vec![0u8; len as usize];
-        f.read_exact_at(&mut b, off as u64)
-            .map_err(|e| e.to_string())?;
-        Ok(b)
-    };
-    let tracks = frag_tracks(&read(moov, moov_end - moov, MAX_MOOV)?);
+fn fragmented_duration<R: FnMut(u64, &mut [u8]) -> io::Result<()>>(
+    w: &mut Window<R>,
+    moov: (u64, u64),
+) -> io::Result<f64> {
+    let tracks = frag_tracks(w.payload(moov, MAX_MOOV)?);
     // The first and last moof among the top-level boxes after moov.
     let (mut first, mut last) = (None, None);
-    let mut off = moov_end;
-    let mut h = [0u8; 16];
+    let size = w.size;
+    let mut off = moov.0 + moov.1;
     while off + 8 <= size {
-        f.read_exact_at(&mut h[..8], off as u64)
-            .map_err(|e| e.to_string())?;
-        let (len, hdr) = match u32::from_be_bytes([h[0], h[1], h[2], h[3]]) {
-            0 => (size - off, 8),
-            1 => {
-                f.read_exact_at(&mut h[8..16], off as u64 + 8)
-                    .map_err(|e| e.to_string())?;
-                (
-                    u64::from_be_bytes(h[8..16].try_into().unwrap_or_default()) as i64,
-                    16,
-                )
-            }
-            n => (i64::from(n), 8),
+        let (typ, hdr, len) = match w.header(off, size) {
+            Ok(h) => h,
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(e),
         };
-        if len < hdr || off + len > size {
+        if len < hdr || len > size - off {
             break; // a torn tail: the fragments before it still count
         }
-        if &h[4..8] == b"moof" {
+        if &typ == b"moof" {
             first.get_or_insert((off + hdr, len - hdr));
             last = Some((off + hdr, len - hdr));
         }
@@ -329,13 +371,14 @@ fn fragmented_duration(f: &File, size: i64, moov: i64, moov_end: i64) -> Result<
     let (Some(first), Some(last)) = (first, last) else {
         return Ok(0.0);
     };
-    let start: std::collections::HashMap<u32, u64> =
-        moof_spans(&read(first.0, first.1, MAX_MOOF)?, &tracks)
-            .into_iter()
-            .map(|(id, base, _)| (id, base))
-            .collect();
+    // The last one first: the walk ended there, so it is mostly still in the window.
+    let ends = moof_spans(w.payload(last, MAX_MOOF)?, &tracks);
+    let start: HashMap<u32, u64> = moof_spans(w.payload(first, MAX_MOOF)?, &tracks)
+        .into_iter()
+        .map(|(id, base, _)| (id, base))
+        .collect();
     let mut best = 0.0f64;
-    for (id, base, sum) in moof_spans(&read(last.0, last.1, MAX_MOOF)?, &tracks) {
+    for (id, base, sum) in ends {
         let Some(t) = tracks.get(&id).filter(|t| t.timescale > 0) else {
             continue;
         };
@@ -343,40 +386,6 @@ fn fragmented_duration(f: &File, size: i64, moov: i64, moov_end: i64) -> Result<
         best = best.max(span as f64 / f64::from(t.timescale));
     }
     Ok(best)
-}
-
-/// Scans sibling boxes in [start, end) and returns the payload offset and
-/// payload size of the first box of type `typ` (32- and 64-bit sizes).
-pub fn find_box(f: &File, start: i64, end: i64, typ: &[u8; 4]) -> Result<(i64, i64), String> {
-    let mut h = [0u8; 16];
-    let mut off = start;
-    while off.checked_add(8).is_some_and(|e| e <= end) {
-        if off < 0 {
-            return Err("negative offset".into());
-        }
-        f.read_exact_at(&mut h[..8], off as u64)
-            .map_err(|e| e.to_string())?;
-        let mut size = i64::from(u32::from_be_bytes([h[0], h[1], h[2], h[3]]));
-        let mut hdr = 8i64;
-        match size {
-            1 => {
-                f.read_exact_at(&mut h[8..16], off as u64 + 8)
-                    .map_err(|e| e.to_string())?;
-                size = u64::from_be_bytes(h[8..16].try_into().unwrap_or_default()) as i64;
-                hdr = 16;
-            }
-            0 => size = end - off,
-            _ => {}
-        }
-        if size < hdr {
-            return Err("bad box size".into());
-        }
-        if &h[4..8] == typ {
-            return Ok((off + hdr, size - hdr));
-        }
-        off = off.checked_add(size).ok_or("bad box size")?;
-    }
-    Err(format!("box {} not found", String::from_utf8_lossy(typ)))
 }
 
 #[derive(Serialize, Debug)]
@@ -419,4 +428,74 @@ pub fn summarize_media(sd: &Path) -> Vec<FolderSummary> {
     }
     out.sort_by(|a, b| a.category.cmp(b.category).then(a.camera.cmp(b.camera)));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use recorderd::hal::{AudioCodec, AudioConfig};
+    use recorderd::mp4::write::{Run, TrackRun, TrackSpec, fragment, init_segment};
+
+    /// A clip laid out by recorderd's own writer: a second of 8 kHz PCM a fragment.
+    fn clip(fragments: u32) -> Vec<u8> {
+        let mut b = init_segment(&[TrackSpec::Audio(AudioConfig {
+            codec: AudioCodec::PcmS16le,
+            sample_rate: 8000,
+            channels: 1,
+        })]);
+        for i in 0..fragments {
+            b.extend_from_slice(&fragment(
+                i + 1,
+                &[TrackRun {
+                    track_id: 1,
+                    base_decode_time: u64::from(i) * 8000,
+                    run: Run::Uniform {
+                        count: 8000,
+                        size: 2,
+                    },
+                    data: vec![0; 16_000],
+                }],
+            ));
+        }
+        b
+    }
+
+    #[test]
+    fn a_fragment_costs_one_read() {
+        let b = clip(60);
+        let mut reads = 0;
+        let d = length_of(&mut Window::new(b.len() as u64, |off, buf: &mut [u8]| {
+            reads += 1;
+            let off = off as usize;
+            buf.copy_from_slice(&b[off..off + buf.len()]);
+            Ok(())
+        }))
+        .unwrap();
+        assert_eq!(d, 60.0);
+        // The start of the file, a read a fragment (the walk before this one took two), and the
+        // first `moof` once more.
+        assert!(reads <= 62, "{reads} reads");
+    }
+
+    #[test]
+    fn a_card_error_is_told_from_a_file_without_a_length() {
+        let b = clip(3);
+        let e = length_of(&mut Window::new(b.len() as u64, |off, buf: &mut [u8]| {
+            if off > 0 {
+                return Err(io::Error::other("card"));
+            }
+            buf.copy_from_slice(&b[..buf.len()]);
+            Ok(())
+        }))
+        .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::Other);
+        let junk = [0xffu8; 64];
+        let e = length_of(&mut Window::new(64, |off, buf: &mut [u8]| {
+            let off = off as usize;
+            buf.copy_from_slice(&junk[off..off + buf.len()]);
+            Ok(())
+        }))
+        .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+    }
 }

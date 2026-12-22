@@ -76,6 +76,20 @@ fn card() -> &'static Path {
         )
         .expect("recording");
         engine.shutdown();
+        // Recorded an hour ago: a file written in the last seconds could still grow, and the
+        // listing leaves its length out.
+        let closed = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        for cat in ["Normal", "Event"] {
+            for cam in ["Front", "Back"] {
+                for f in std::fs::read_dir(sd.join(cat).join(cam)).expect("clips") {
+                    std::fs::File::options()
+                        .write(true)
+                        .open(f.expect("clip").path())
+                        .and_then(|f| f.set_modified(closed))
+                        .expect("date");
+                }
+            }
+        }
         sd
     })
 }
@@ -163,12 +177,11 @@ fn library_lists_recorderd_clips_with_thumbnails_lengths_and_reasons() {
     let Some(ts) = server() else { return };
     let phone = ts.pair("phone");
     let c = &phone.client;
-    let page = c
-        .files(&FilesQuery {
-            limit: Some(200),
-            ..FilesQuery::default()
-        })
-        .unwrap();
+    let query = FilesQuery {
+        limit: Some(200),
+        ..FilesQuery::default()
+    };
+    let page = common::files_with_lengths(c, &query, 3);
     let ids: Vec<&str> = page.items.iter().map(|i| i.id.as_str()).collect();
     // Newest first; the impact set and the locked set are Event clips with recorderd's EV code.
     assert_eq!(
