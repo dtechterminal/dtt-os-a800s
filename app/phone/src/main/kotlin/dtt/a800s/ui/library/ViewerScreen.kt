@@ -36,6 +36,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -112,12 +113,14 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
     val statusTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
     val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
     val impact = c?.let { impactOffset(it, ui.place) }
+    // What the player shows, ms into the clip; only the map reads it, outside composition.
+    val played = remember { mutableLongStateOf(0L) }
     val screen = LocalConfiguration.current
     // The whole picture at the screen's width; where that leaves too little below (landscape), lower.
     val pictureHeight = minOf(screen.screenWidthDp * 9f / 16f, screen.screenHeightDp * 0.42f).dp
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            Pictures(ui, c, pictureHeight, statusTop, onBack, onPack = vm::incidentPack, onPlay = { side -> vm.play(side) }, onFullQuality = { side, ms -> vm.play(side, fullQuality = true, fromMs = ms) }, onPlayerError = { vm.stopPlayback(it) })
+            Pictures(ui, c, pictureHeight, statusTop, onBack, onPack = vm::incidentPack, onPlay = { side -> vm.play(side) }, onFullQuality = { side, ms -> vm.play(side, fullQuality = true, fromMs = ms) }, onPlayerError = { vm.stopPlayback(it) }, onPosition = { played.longValue = it })
             // The player has its own seek bar in this place; it does not show the impact.
             if (ui.playback?.file == null || impact != null) c?.durationS?.let { Timeline(it, impact) }
             Column(
@@ -133,7 +136,7 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
                     else Txt(ui.message ?: "Loading the clip…", style = BoardText.body, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 val place = ui.place
-                if (c != null && place != null) ClipMap(c, place, onTrip, Modifier.fillMaxWidth().weight(1f).heightIn(min = 120.dp))
+                if (c != null && place != null) ClipMap(c, ui, place, { played.longValue }, onTrip, Modifier.fillMaxWidth().weight(1f).heightIn(min = 120.dp))
                 else if (c != null) ClipFacts(c, ui.noPlace, Modifier.weight(1f))
                 else Spacer(Modifier.weight(1f))
                 ui.busy?.let { b ->
@@ -185,6 +188,7 @@ private fun Pictures(
     onPlay: (CameraSide) -> Unit,
     onFullQuality: (CameraSide, fromMs: Long) -> Unit,
     onPlayerError: (String) -> Unit,
+    onPosition: (Long) -> Unit,
 ) {
     val pb = ui.playback
     val file = pb?.file
@@ -193,7 +197,7 @@ private fun Pictures(
             Box(Modifier.fillMaxWidth().height(statusTop).background(Color.Black))
             if (file != null) {
                 val which = if (pb.side == CameraSide.FRONT) "Front camera" else "Rear camera"
-                ClipVideo(file, pb.startMs, height, "$which video" + if (pb.lowRes) ", preview quality" else "", onPlayerError) { ms ->
+                ClipVideo(file, pb.startMs, height, "$which video" + if (pb.lowRes) ", preview quality" else "", onPlayerError, onPosition = onPosition) { ms ->
                     // The camera burns its stamp into the full files only; the preview copy is clean.
                     if (pb.lowRes && c != null) {
                         Stamp(c.localTime.plusNanos(ms * 1_000_000), ui.speedAt(ms), Modifier.align(Alignment.BottomStart).padding(8.dp))
@@ -451,21 +455,30 @@ private fun ClipFacts(c: Clip, noPlace: Boolean, modifier: Modifier) {
     }
 }
 
-/** The route map with the clip's place marked; its part of the trip drawn on top. Tap opens the trip. */
+/**
+ * The route map with the clip's place marked; its part of the trip drawn on top. While the clip
+ * plays, the mark is where the car was at [playedMs], and an impact keeps its own. Tap opens the trip.
+ */
 @Composable
-private fun ClipMap(c: Clip, p: TrackGeo.ClipPlace, onTrip: (Long) -> Unit, modifier: Modifier) {
-    val content = remember(p) {
+private fun ClipMap(c: Clip, ui: ViewerUi, p: TrackGeo.ClipPlace, playedMs: () -> Long, onTrip: (Long) -> Unit, modifier: Modifier) {
+    val moves = ui.playback?.file != null && ui.placeAt(0) != null
+    val impact = p.trip?.brakePoints?.any { it.t == p.point.t } == true
+    val content = remember(p, moves) {
         MapContent(
             tracks = listOfNotNull(p.trip?.points?.takeIf { !p.parked }),
             highlight = p.segment,
-            markers = listOf(MapMarker(p.point.lat, p.point.lon, MapMarker.Kind.CLIP)),
+            markers = when {
+                !moves -> listOf(MapMarker(p.point.lat, p.point.lon, MapMarker.Kind.CLIP))
+                impact -> listOf(MapMarker(p.point.lat, p.point.lon, MapMarker.Kind.BRAKE))
+                else -> emptyList()
+            },
             // A minute of driving is a few hundred metres: show the streets around it too.
             minSpanM = 1_500.0,
         )
     }
     val what = when {
         p.parked -> "Parked here"
-        c.category == ClipCategory.EVENT && p.trip?.brakePoints?.any { it.t == p.point.t } == true -> "Impact here"
+        c.category == ClipCategory.EVENT && impact -> "Impact here"
         else -> "Recorded here"
     }
     val speed = p.point.speed?.takeIf { !p.parked }?.let { ", ${it.roundToInt()} km/h" } ?: ""
@@ -477,6 +490,7 @@ private fun ClipMap(c: Clip, p: TrackGeo.ClipPlace, onTrip: (Long) -> Unit, modi
             .then(if (trip != null && !p.parked) Modifier.clickable(onClickLabel = "Open trip") { onTrip(trip.start.epochSecond) } else Modifier),
         interactive = false,
         fitPadding = PaddingValues(28.dp),
+        moving = { if (moves) ui.placeAt(playedMs()) else null },
     )
 }
 

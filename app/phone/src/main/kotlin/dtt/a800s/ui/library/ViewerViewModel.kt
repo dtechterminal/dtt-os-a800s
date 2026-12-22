@@ -72,6 +72,12 @@ data class ViewerUi(
         return TrackGeo.at(p.segment, from + positionMs / 1000, SPEED_GAP_S)?.speed
     }
 
+    /** Latitude and longitude [positionMs] into the clip, on its part of the trip; null when it has none (parked). */
+    fun placeAt(positionMs: Long): Pair<Double, Double>? {
+        val from = startS ?: return null
+        return TrackGeo.along(place?.takeIf { !it.parked }?.segment.orEmpty(), from + positionMs / 1000.0)
+    }
+
     /** "Not an event" moves EV and MK clips back to Normal (UI-8, API §9.2). */
     val canUnlock: Boolean get() = clip != null && (clip.type == "EV" || clip.type == "MK") && Feature.NOT_EVENT in features
     /** Lock a normal clip: mark the moment it was recorded (UI-8, API §9.1). */

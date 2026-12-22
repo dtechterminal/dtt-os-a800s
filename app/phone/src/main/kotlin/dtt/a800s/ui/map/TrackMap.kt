@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -41,6 +42,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import dtt.a800s.camera.logic.GpsLines
 import dtt.a800s.camera.logic.TrackGeo
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
@@ -89,6 +91,7 @@ private const val RASTER_SOURCE = "osm-raster"
 private const val TRACKS = "dtt-tracks"
 private const val HIGHLIGHT = "dtt-highlight"
 private const val MARKERS = "dtt-markers"
+private const val MOVING = "dtt-moving"
 
 /**
  * A map with a GPS track: MapLibre Native in a thin AndroidView wrapper (README "Maps").
@@ -99,6 +102,9 @@ private const val MARKERS = "dtt-markers"
  * offline. The track and markers are style layers, so they look the same on every base.
  *
  * Non-[interactive] maps ignore touches, so a scrolling screen still scrolls over them.
+ *
+ * [moving]: latitude and longitude of a dot that moves over the [content] (a clip being played), or
+ * null for none. Read outside composition: its steps compose nothing and leave the camera alone.
  */
 @Composable
 fun TrackMap(
@@ -108,6 +114,7 @@ fun TrackMap(
     interactive: Boolean = true,
     fitPadding: PaddingValues = PaddingValues(32.dp),
     attributionPadding: PaddingValues = PaddingValues(8.dp),
+    moving: () -> Pair<Double, Double>? = { null },
 ) {
     val env = LocalMapEnv.current
     val scheme = MaterialTheme.colorScheme
@@ -240,6 +247,15 @@ fun TrackMap(
         }
     }
 
+    val dot by rememberUpdatedState(moving)
+    LaunchedEffect(style) {
+        val s = style ?: return@LaunchedEffect
+        snapshotFlow { dot() }.distinctUntilChanged().collect { at ->
+            val f = at?.let { (lat, lon) -> listOf(Feature.fromGeometry(Point.fromLngLat(lon, lat)).apply { addStringProperty("kind", MapMarker.Kind.CLIP.name) }) }
+            s.getSourceAs<GeoJsonSource>(MOVING)?.setGeoJson(FeatureCollection.fromFeatures(f.orEmpty()))
+        }
+    }
+
     val uri = LocalUriHandler.current
     Box(modifier.semantics { this.contentDescription = contentDescription }.onSizeChanged { size = it }) {
         AndroidView(factory = { mapView }, modifier = Modifier.matchParentSize())
@@ -316,13 +332,14 @@ private fun addOverlay(s: Style, c: MapColors) {
     s.addSource(GeoJsonSource(TRACKS))
     s.addSource(GeoJsonSource(HIGHLIGHT))
     s.addSource(GeoJsonSource(MARKERS))
+    s.addSource(GeoJsonSource(MOVING))
     val round = arrayOf(PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND))
     s.addLayer(LineLayer("$TRACKS-casing", TRACKS).withProperties(*round, PropertyFactory.lineColor(c.casing), PropertyFactory.lineWidth(7f), PropertyFactory.lineOpacity(Expression.get("casing"))))
     s.addLayer(LineLayer(TRACKS, TRACKS).withProperties(*round, PropertyFactory.lineColor(c.track), PropertyFactory.lineWidth(4f), PropertyFactory.lineOpacity(Expression.get("opacity"))))
     s.addLayer(LineLayer("$HIGHLIGHT-casing", HIGHLIGHT).withProperties(*round, PropertyFactory.lineColor(c.casing), PropertyFactory.lineWidth(10f)))
     s.addLayer(LineLayer(HIGHLIGHT, HIGHLIGHT).withProperties(*round, PropertyFactory.lineColor(c.track), PropertyFactory.lineWidth(6f)))
-    fun markers(kind: MapMarker.Kind, radius: Float, fill: Int, stroke: Int, strokeWidth: Float) =
-        CircleLayer("$MARKERS-${kind.name.lowercase()}", MARKERS)
+    fun markers(kind: MapMarker.Kind, radius: Float, fill: Int, stroke: Int, strokeWidth: Float, source: String = MARKERS) =
+        CircleLayer("$source-${kind.name.lowercase()}", source)
             .withFilter(Expression.eq(Expression.get("kind"), Expression.literal(kind.name)))
             .withProperties(
                 PropertyFactory.circleRadius(radius), PropertyFactory.circleColor(fill),
@@ -331,7 +348,7 @@ private fun addOverlay(s: Style, c: MapColors) {
     s.addLayer(markers(MapMarker.Kind.START, 6f, c.start, c.track, 3f))
     s.addLayer(markers(MapMarker.Kind.END, 7f, c.end, c.casing, 2.5f))
     s.addLayer(markers(MapMarker.Kind.BRAKE, 6f, c.brake, c.casing, 2f))
-    s.addLayer(markers(MapMarker.Kind.CLIP, 9f, c.end, c.markerStroke, 3f))
+    for (source in listOf(MARKERS, MOVING)) s.addLayer(markers(MapMarker.Kind.CLIP, 9f, c.end, c.markerStroke, 3f, source))
 }
 
 private fun updateOverlay(s: Style, content: MapContent) {

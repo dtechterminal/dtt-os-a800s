@@ -58,6 +58,21 @@ object TrackGeo {
     fun at(track: List<GpsLines.Line.Point>, t: Long, maxGapS: Long = Trips.GAP_S): GpsLines.Line.Point? =
         track.minByOrNull { abs(it.t - t) }?.takeIf { abs(it.t - t) <= maxGapS }
 
+    /**
+     * Latitude and longitude at [t] (Unix seconds) on [segment], in time order: between two fixes on
+     * the straight line, before the first and after the last at that fix. Over a hole in the log
+     * longer than [maxGapS] it stays at the fix before: where the car went meanwhile is not known.
+     */
+    fun along(segment: List<GpsLines.Line.Point>, t: Double, maxGapS: Long = 5): Pair<Double, Double>? {
+        val next = segment.indexOfFirst { it.t > t }
+        if (next <= 0) return (if (next == 0) segment.first() else segment.lastOrNull())?.let { it.lat to it.lon }
+        val a = segment[next - 1]
+        val b = segment[next]
+        if (b.t - a.t > maxGapS) return a.lat to a.lon
+        val f = (t - a.t) / (b.t - a.t)
+        return a.lat + (b.lat - a.lat) * f to a.lon + (b.lon - a.lon) * f
+    }
+
     /** Where a clip was recorded: its part of a trip, or where the car was parked. */
     data class ClipPlace(
         val trip: Trips.Trip?,

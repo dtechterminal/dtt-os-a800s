@@ -64,11 +64,11 @@ import java.util.Locale
  * picture: play/pause, a seek bar and the time. Starts at [startMs] (a Performance result's
  * run). Pauses when the screen goes to the background and releases the player when it leaves.
  * [over] is drawn on the video, with the position played, ms into the clip.
- * Audio follows the media rules: it asks for audio focus, so music pauses while a clip plays.
+ * [onPosition] hears that position too. Audio follows the media rules: it asks for audio focus, so music pauses while a clip plays.
  */
 @OptIn(UnstableApi::class)
 @Composable
-fun ClipVideo(file: File, startMs: Long, height: Dp, label: String, onError: (String) -> Unit, modifier: Modifier = Modifier, over: @Composable BoxScope.(positionMs: Long) -> Unit = {}) {
+fun ClipVideo(file: File, startMs: Long, height: Dp, label: String, onError: (String) -> Unit, modifier: Modifier = Modifier, onPosition: (Long) -> Unit = {}, over: @Composable BoxScope.(positionMs: Long) -> Unit = {}) {
     val context = LocalContext.current
     val player = remember(file) {
         ExoPlayer.Builder(context).build().apply {
@@ -117,6 +117,9 @@ fun ClipVideo(file: File, startMs: Long, height: Dp, label: String, onError: (St
             delay(200)
         }
     }
+    // Under the finger on the seek bar, the place it points at.
+    val shown = dragging?.let { (it * duration).toLong() } ?: position
+    LaunchedEffect(shown) { onPosition(shown) }
     Column(modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth().height(height).background(Color.Black)) {
             AndroidView(
@@ -124,7 +127,7 @@ fun ClipVideo(file: File, startMs: Long, height: Dp, label: String, onError: (St
                 modifier = Modifier.align(Alignment.Center).aspectRatio(aspect).semantics { contentDescription = label },
                 onRelease = { v -> player.clearVideoSurfaceView(v) },
             )
-            over(dragging?.let { (it * duration).toLong() } ?: position)
+            over(shown)
         }
         Row(
             Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 4.dp),

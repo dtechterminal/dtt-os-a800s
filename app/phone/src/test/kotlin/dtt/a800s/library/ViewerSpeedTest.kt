@@ -28,4 +28,17 @@ class ViewerSpeedTest {
         assertNull(ViewerUi(startS = 1_000).speedAt(0))
         assertNull(ViewerUi(place = ui().place).speedAt(0))
     }
+
+    @Test
+    fun theDotGoesAlongTheFixes() {
+        fun at(t: Long, lat: Double) = GpsLines.Line.Point(t, lat, 2 * lat, null, null, emptyList(), null)
+        val way = listOf(at(1_002, 1.0), at(1_004, 3.0), at(1_020, 5.0))
+        val ui = ViewerUi(startS = 1_000, place = TrackGeo.ClipPlace(null, way, way[0], parked = false))
+        assertEquals(1.0 to 2.0, ui.placeAt(0), "before the first fix")
+        assertEquals(1.5 to 3.0, ui.placeAt(2_500), "between two")
+        assertEquals(3.0 to 6.0, ui.placeAt(10_000), "where it was before the hole")
+        assertEquals(5.0 to 10.0, ui.placeAt(60_000), "after the last")
+        assertNull(ui.copy(place = ui.place!!.copy(parked = true)).placeAt(0))
+        assertNull(ViewerUi(startS = 1_000).placeAt(0))
+    }
 }

@@ -264,7 +264,23 @@ private fun PieceRow(row: Timeline.Piece, current: State<String?>, thumbs: Thumb
                 modifier = Modifier.width(LABEL - 8.dp).offset(y = (y * row.heightDp).dp - 7.dp),
             )
         }
-        if (row.event || photo) Card(c, rememberThumb(thumbs, c), color)
+        val picture = rememberThumb(thumbs, c)
+        if (row.event || photo) Card(c, picture, color) else Frame(c, picture)
+    }
+}
+
+/** A normal clip beside the axis: its first picture and when it began. */
+@Composable
+private fun Frame(c: Clip, picture: ImageBitmap?) {
+    val s = MaterialTheme.colorScheme
+    Row(
+        Modifier.padding(start = SIDE, end = 16.dp).height(Timeline.PICTURE_DP.dp).padding(vertical = 1.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.fillMaxHeight().aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)).background(s.surfaceContainerHigh)) {
+            if (picture != null) Image(picture, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
+        Txt(Format.time(c.localTime), style = BoardText.rowSub, color = s.onSurfaceVariant, maxLines = 1)
     }
 }
 

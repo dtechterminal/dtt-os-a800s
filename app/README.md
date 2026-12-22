@@ -578,7 +578,8 @@ The Library shows clips and pictures at once when opened; the camera's list come
 - **Photo or video.** A video's tile has a dark badge with Play and its length (Play alone while
   the length is not known), a photo's a white one with a camera and "Photo".
 - **Timeline** (`Timeline`, `TimelineView`). The button beside Select shows the filter's clips on a
-  time axis instead of the grid; the choice is remembered. Newest at the top, 24 dp a minute; clips
+  time axis instead of the grid; the choice is remembered. Newest at the top, 56 dp a minute and at
+  least that for each clip, which is the room for its picture beside the axis; clips
   that follow each other within 10 s are one run under its times and its trip, a break of any length
   is one row that says how long it was, and events and photos have a card with their picture. The
   axis scrolls under a fixed line: the picture above shows the clip there and the time to the
@@ -589,6 +590,8 @@ The Library shows clips and pictures at once when opened; the camera's list come
   date over the preview, and the speed when the GPS log has a fix within 2 s. "Play full quality"
   fetches the camera's own file and goes on from the same second; nothing is drawn over that one, and
   the player's controls sit under the picture, not on it, or they would hide the stamp.
+- **The dot on the Viewer's map** goes where the car was at the second played, also under a finger on
+  the seek bar: straight between two fixes, and still over a hole in the log of more than 5 s.
 - **Ahead of time.** While the Library is open, the missing pictures of the newest 300 clips are
   fetched, one at a time and only while no tile waits. While the app is on screen, the first 60
   clips and 21 pictures are fetched once per connection. A start without a screen (Android Auto,
