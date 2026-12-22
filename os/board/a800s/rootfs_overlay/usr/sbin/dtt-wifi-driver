@@ -22,11 +22,17 @@ done
 # phone's frames but turns transmit aggregation off with it (4.2-5.0 MB/s down).
 # wifi-driver.sh loads the driver with the vendor config on read-only /customer, so a copy
 # with the one line added is bound over it. It stays bound: the driver reads it at load.
-# ssv_cfg VENDOR_CFG OUT: the vendor config with max_rx_aggr_size = 1.
+#
+# Sending clips (22 Dec, camera -> phone): tx_page_threshold = 192 gives transmit three quarters
+# of the chip's buffer, the most the driver allows (its default is 160 of 256 pages): 9.2 -> 10.1 MB/s
+# without TCP, 8.0 -> 8.7 with it, phone -> camera unchanged. fw_tx_waitnum = 10 lets the firmware
+# wait for ten frames before it sends an aggregate (0: 6.6 MB/s, 10: 7.3; 16 and more are slower).
+# Leave directly_ack_ctrl on: without it TCP waits for every frame's radio ACK (1.2 MB/s).
+# ssv_cfg VENDOR_CFG OUT: the vendor config with these three lines.
 # BEGIN ssv_cfg
 ssv_cfg() {
-	{ grep -v '^[[:space:]]*max_rx_aggr_size[[:space:]=]' "$1" || true; } > "$2" &&
-		echo "max_rx_aggr_size = 1" >> "$2"
+	{ grep -vE '^[[:space:]]*(max_rx_aggr_size|tx_page_threshold|fw_tx_waitnum)[[:space:]=]' "$1" || true; } > "$2" &&
+		printf '%s\n' "max_rx_aggr_size = 1" "tx_page_threshold = 192" "fw_tx_waitnum = 10" >> "$2"
 }
 # END ssv_cfg
 VENDOR_CFG=/customer/wifi/lib/ssv6x5x-wifi.cfg
@@ -34,9 +40,9 @@ VENDOR_CFG=/customer/wifi/lib/ssv6x5x-wifi.cfg
 CFG=/run/ssv6x5x-wifi.cfg
 if [ -f "$VENDOR_CFG" ] && ! grep -qs " $VENDOR_CFG " /proc/mounts; then
 	if ssv_cfg "$VENDOR_CFG" "$CFG" && mount -o bind "$CFG" "$VENDOR_CFG"; then
-		echo "wifi-driver: max_rx_aggr_size = 1"
+		echo "wifi-driver: one-frame receive window, 192 transmit pages"
 	else
-		echo "wifi-driver: could not set the receive aggregation window; vendor config"
+		echo "wifi-driver: could not add our settings; vendor config"
 	fi
 fi
 /bin/sh /customer/.vendor/wifi-driver.sh || exit 1
