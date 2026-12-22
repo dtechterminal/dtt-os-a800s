@@ -1263,7 +1263,7 @@ mod tests {
     /// frame has come (the ring is made with the driver's own number). A still leaves it.
     #[test]
     fn a_feed_lets_the_encoder_hold_more_frames_after_the_first() {
-        const CHN: u32 = 978;
+        const CHN: u32 = 979;
         let pipe = readable();
         chan(CHN, |c| {
             c.fd = Some(pipe.0.as_raw_fd());
