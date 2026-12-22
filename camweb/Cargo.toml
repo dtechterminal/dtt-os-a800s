@@ -54,3 +54,5 @@ tungstenite = { version = "0.30.0", default-features = false, features = ["hands
 # tests/recorderd_card.rs: a card recorded by recorderd's own engine on simulated hardware, so
 # the listing, thumbnails, downloads and Performance clips are tested on recorderd's real layout.
 recorderd = { path = "../recorderd" }
+# tests/reset_wifi.rs: netd itself on its simulated camera, behind its real socket.
+netd = { path = "../netd", default-features = false }

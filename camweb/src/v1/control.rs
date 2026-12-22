@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use super::http::{ApiError, HResult, invalid_value, json as json_resp, not_found, ok, parse_body};
 use super::store::{self, Prefs};
 use super::{V1, ctx_of, recorder, require_auth, speedcams, watermark};
-use crate::hotspot::HotspotInfo;
+use crate::hotspot::{HotspotInfo, Reset};
 use crate::live::{LiveCtl, LiveError, SESSION_LIMIT, StopReason, WRITE_TIMEOUT, handle_live};
 use crate::logx::log;
 use crate::router::{BoxFut, Params, Req};
@@ -45,11 +45,14 @@ pub fn new_passphrase() -> String {
     out
 }
 
-/// The current hotspot from the [`crate::hotspot::HotspotSource`], with a passphrase rotated
-/// by this camweb (mock, or *Forget all* with `network`) taking precedence.
+/// The current hotspot from the [`crate::hotspot::HotspotSource`]. Only the mock has a
+/// passphrase of its own: on the camera hostapd runs with netd's, whatever an older camweb left
+/// in the prefs.
 pub fn hotspot(v1: &V1, g: &super::Inner) -> HotspotInfo {
     let mut h = v1.hotspot.info();
-    if let Some(p) = &g.prefs.hotspot_passphrase {
+    if v1.cfg.mock
+        && let Some(p) = &g.prefs.hotspot_passphrase
+    {
         h.passphrase = p.clone();
     }
     h
@@ -587,7 +590,7 @@ pub fn action(s: &AppState, req: &Req) -> HResult {
                 }
                 None => fifo("FactoryReset 0")?,
             }
-            factory_reset(&s.v1);
+            return ok(&factory_reset(&s.v1, req.ctx.kid()));
         }
         _ => return Err(not_found("unknown action")),
     }
@@ -595,36 +598,36 @@ pub fn action(s: &AppState, req: &Req) -> HResult {
 }
 
 /// Erases `/data` and starts over with a new identity: every key and session is gone, and the
-/// built-in voice pack speaks again.
-pub fn factory_reset(v1: &V1) {
+/// built-in voice pack speaks again. Then netd changes the Wi-Fi password and forgets the home
+/// network; the keys are gone also when it does not. Returns the answer (API.md §10.2).
+/// `caller`: the client that asked keeps its event socket until netd is done, because the app
+/// leaves the camera's Wi-Fi once that closes, and would miss the answer.
+pub fn factory_reset(v1: &V1, caller: &str) -> Value {
     if let Err(e) = v1.store.erase() {
         log(&format!("factory reset: {e}"));
     }
     super::voice::factory_reset(v1);
     v1.speedcams.erase();
-    let identity = match store::load_identity(&v1.store) {
-        Ok(i) => i,
-        Err(e) => {
-            log(&format!("factory reset: new identity: {e}"));
-            return;
-        }
-    };
+    let identity = store::load_identity(&v1.store)
+        .inspect_err(|e| log(&format!("factory reset: new identity: {e}")))
+        .ok();
     let snap = {
         let mut g = v1.lock();
-        let kids: Vec<String> = g.clients.iter().map(|c| c.kid.clone()).collect();
-        for k in &kids {
-            v1.cancel_kid(&mut g, k);
+        for c in std::mem::take(&mut g.clients) {
+            if c.kid != caller {
+                v1.cancel_kid(&mut g, &c.kid);
+            }
         }
-        g.hub.close_all(close_code::REVOKED);
-        g.clients.clear();
         g.verifier.keys_mut().active.clear();
-        g.pairing = dtt_core::pairing::PairingServer::new(identity.camera_id.clone());
-        g.identity = identity;
+        if let Some(i) = identity {
+            g.identity = i;
+        }
+        g.pairing = dtt_core::pairing::PairingServer::new(g.identity.camera_id.clone());
         g.login = None;
         g.hub.clear_history();
         let keep_os = (g.prefs.os_version.clone(), g.prefs.update_counter);
         g.prefs = Prefs {
-            hotspot_passphrase: v1.cfg.mock.then(new_passphrase),
+            hotspot_passphrase: g.prefs.hotspot_passphrase.take().filter(|_| v1.cfg.mock),
             os_version: keep_os.0,
             update_counter: keep_os.1,
             // The zone stays, as the clock does (the zone file is not a key or a setting); so
@@ -637,8 +640,18 @@ pub fn factory_reset(v1: &V1) {
         v1.prefs_snapshot(&mut g)
     };
     v1.save(store::PREFS_FILE, snap);
-    v1.save_clients();
+    let saved = v1.save_clients();
     log("factory reset: /data erased, new camera identity");
+    let r = reset_hotspot(v1, true, RESET_APPLY_S);
+    {
+        let mut g = v1.lock();
+        v1.cancel_kid(&mut g, caller);
+        g.hub.close_all(close_code::REVOKED);
+    }
+    revoked(
+        saved,
+        json!({"ok": true, "rotated": r.rotated, "home_cleared": r.home_cleared}),
+    )
 }
 
 // -------------------------------------------------------------------- time
@@ -800,17 +813,43 @@ pub fn rotate(s: &AppState, req: &Req) -> HResult {
             "only on the camera hotspot",
         ));
     }
-    let p = rotate_passphrase(v1);
-    ok(&json!({"passphrase": p, "apply_in_s": 10}))
+    if !reset_hotspot(v1, false, ROTATE_APPLY_S).rotated {
+        return Err(ApiError::new(
+            503,
+            "unavailable",
+            "the Wi-Fi password did not change",
+        ));
+    }
+    let p = hotspot(v1, &v1.lock()).passphrase;
+    ok(&json!({"passphrase": p, "apply_in_s": ROTATE_APPLY_S}))
 }
 
-/// New hotspot passphrase (stored for `netd`).
-pub fn rotate_passphrase(v1: &V1) -> String {
-    let p = new_passphrase();
-    v1.lock().prefs.hotspot_passphrase = Some(p.clone());
-    v1.save_prefs();
-    log("hotspot passphrase rotated");
-    p
+/// Seconds until the hotspot takes a new passphrase, so that the answer still gets out over the
+/// old one: `network/hotspot/rotate`, a factory reset, and *Forget all*, whose answer goes to
+/// the camera's own screen (the phones' event sockets still close properly).
+const ROTATE_APPLY_S: u64 = 10;
+const RESET_APPLY_S: u64 = 5;
+const FORGET_APPLY_S: u64 = 2;
+
+/// Has netd give the hotspot a new passphrase and, with `clear_home`, forget the home network.
+/// netd owns both and saves them first; camweb keeps no copy. The mock has only its prefs.
+fn reset_hotspot(v1: &V1, clear_home: bool, apply_in_s: u64) -> Reset {
+    let r = if v1.cfg.mock {
+        v1.lock().prefs.hotspot_passphrase = Some(new_passphrase());
+        v1.save_prefs();
+        Reset {
+            rotated: true,
+            home_cleared: clear_home,
+        }
+    } else {
+        v1.hotspot.reset(clear_home, apply_in_s)
+    };
+    log(if r.rotated {
+        "the hotspot has a new passphrase"
+    } else {
+        "the hotspot passphrase was not changed"
+    });
+    r
 }
 
 // ----------------------------------------------------------------- clients
@@ -895,9 +934,13 @@ pub fn revoke(s: &AppState, req: &Req) -> HResult {
     Ok(r)
 }
 
-/// *Forget all* (camera display): revokes every key and session, rotates the passphrase.
-/// Returns how many, and whether the empty client table is on flash.
-pub fn forget_all(v1: &V1) -> (usize, bool) {
+/// *Forget all* (camera display): revokes every key and session, then has netd change the
+/// Wi-Fi password. Returns how many, whether the empty client table is on flash, and whether the
+/// password changed.
+pub fn forget_all(v1: &V1) -> (usize, bool, bool) {
+    // First, so that no phone or browser gets in after the others went.
+    super::pairing::close_pairing(v1);
+    super::pairing::close_login(v1);
     let kids: Vec<String> = v1.lock().clients.iter().map(|c| c.kid.clone()).collect();
     let mut saved = None;
     for k in &kids {
@@ -906,10 +949,6 @@ pub fn forget_all(v1: &V1) -> (usize, bool) {
     }
     // Nobody left to revoke, but an earlier revocation may not be on flash yet.
     let saved = saved.unwrap_or_else(|| v1.flush_last_seen());
-    if v1.has("network") || v1.cfg.mock {
-        rotate_passphrase(v1);
-    } else {
-        log("forget all: no netd yet, the hotspot passphrase was not rotated");
-    }
-    (kids.len(), saved)
+    let rotated = reset_hotspot(v1, false, FORGET_APPLY_S).rotated;
+    (kids.len(), saved, rotated)
 }

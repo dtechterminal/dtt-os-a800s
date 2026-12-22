@@ -40,15 +40,15 @@ use ureq::unversioned::transport::{
 
 pub use live::{LiveReader, LiveStream};
 pub use net::SocketCloser;
-pub use types::{ActiveVoicePack, BuiltinVoicePack, VoiceStatus};
 pub use types::{
-    CameraAction, ClientInfo, ClipEntry, Confirmation, DeleteResult, DownloadInfo, DownloadOutcome,
-    FileEntry, FilesPage, FilesQuery, FolderSummary, GpsLogInfo, Hello, HistoryEntry, HistoryPage,
-    HomeWifiInfo, HotspotInfo, HotspotRotation, IncidentManifest, ItemError, LiveMessage, Moment,
-    MomentMarked, NetworkInfo, NotEventResult, PairingInfo, Settings, Still, Thumbnail, TimeSet,
-    TransferProgress, UpdateCurrent, UpdateStaged, UpdateStatus, UpdateUploadOutcome,
-    UploadProgress,
+    ActionResult, CameraAction, ClientInfo, ClipEntry, Confirmation, DeleteResult, DownloadInfo,
+    DownloadOutcome, FileEntry, FilesPage, FilesQuery, FolderSummary, GpsLogInfo, Hello,
+    HistoryEntry, HistoryPage, HomeWifiInfo, HotspotInfo, HotspotRotation, IncidentManifest,
+    ItemError, LiveMessage, Moment, MomentMarked, NetworkInfo, NotEventResult, PairingInfo,
+    Settings, Still, Thumbnail, TimeSet, TransferProgress, UpdateCurrent, UpdateStaged,
+    UpdateStatus, UpdateUploadOutcome, UploadProgress,
 };
+pub use types::{ActiveVoicePack, BuiltinVoicePack, VoiceStatus};
 pub use types::{SpeedcamSource, SpeedcamStatus, SpeedcamVoicePack, SpeedcamVoiceStatus};
 
 /// Live-view framing constants and the frame decoder (§7).
@@ -1144,6 +1144,16 @@ impl ApiClient {
         segments: &[&str],
         body: Option<&Value>,
     ) -> Result<(), ClientError> {
+        self.ok_reply(method, segments, body).map(|_| ())
+    }
+
+    /// [`Self::ok_call`], with what else the answer says.
+    fn ok_reply(
+        &self,
+        method: &str,
+        segments: &[&str],
+        body: Option<&Value>,
+    ) -> Result<Value, ClientError> {
         let v: Value = self.json_call(method, segments, &[], body)?;
         if v["ok"] != Value::Bool(true) {
             return Err(ClientError::Protocol(format!(
@@ -1151,7 +1161,7 @@ impl ApiClient {
                 segments.join("/")
             )));
         }
-        Ok(())
+        Ok(v)
     }
 
     // ------------------------------------------------------------ events history
@@ -1430,14 +1440,15 @@ impl ApiClient {
 
     /// `POST /api/v1/actions/{name}` (§10.2). `format_sd` and `factory_reset` need `confirm`
     /// (sent as `{"confirm": "<name>"}`), otherwise 409 `confirm_required`.
-    pub fn action(&self, action: CameraAction, confirm: bool) -> Result<(), ClientError> {
+    pub fn action(&self, action: CameraAction, confirm: bool) -> Result<ActionResult, ClientError> {
         let name = action.api_name();
         let body = if confirm {
             serde_json::json!({ "confirm": name })
         } else {
             serde_json::json!({})
         };
-        self.ok_call("POST", &["actions", name], Some(&body))
+        let v = self.ok_reply("POST", &["actions", name], Some(&body))?;
+        serde_json::from_value(v).map_err(|e| ClientError::Protocol(format!("{name}: {e}")))
     }
 
     // ----------------------------------------------------------------- network
