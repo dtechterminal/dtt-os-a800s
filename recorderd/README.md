@@ -45,6 +45,7 @@ recorderd hw-test [--seconds N] [--out DIR] [--no-iq] [--no-osd] [--no-jpeg] [--
     [--rear-display N]                                    # bench capture of every stream
 recorderd hw-test --osd-load worst|idle [--osd-format F] [--rgn-bench] [--seconds N]
                                                           # the burn-in's CPU ("Overlay budget")
+recorderd hw-test --venc-layout [--seconds N]             # packs against a scan ("NAL units without a scan")
 recorderd ab-test [--variants "stock,sharper,night label:id=v,id=v"] [--settle S] [--seconds N]
 recorderd mi-probe [--sys-init]                           # read-only MI structure check
 recorderd rear-probe [--seconds N] [--i2c BUS[:ADDR]|scan] [--vif]
@@ -264,9 +265,10 @@ camera yet: what it costs there is an estimate (roughly 15 to 20 times the Mac's
   and after an MI error); `duplicates`, access units left out because the encoder handed
   the one before out again; `empty_wakes`, wake-ups that brought no frame; `read`, the copy
   out of the encoder's ring: `copied_bytes`, `copy_ms`, `copy_mb_s` (of the copy alone),
-  `scan_ms` (the search for the key NAL unit), and how the ring is read: `mode`, `cached`,
+  `scan_ms` (finding the NAL units and writing their lengths), and how the ring is read: `mode`, `cached`,
   `cached_bytes`, `fallbacks`, `mismatches`, `inv_ms`, `inv_max_us`, `maps`, `mapped_bytes`
-  ("Cached ring read" below); `seq`, the
+  ("Cached ring read" below); `layout`, where the NAL units came from and what the checks
+  found ("NAL units without a scan" below); `seq`, the
   gaps in `MI_VENC_GetStream`'s frame number (`gaps`, `missing`, `resets`), or `"unknown"`
   if the number never moves; `pts`, the steps in the presentation times as the feed got
   them; `capture_ms`, recorderd's clock minus the presentation time (a histogram from 5 ms
@@ -572,6 +574,70 @@ camera the longest invalidate through twenty restarts of either chain and forty 
 the panel was 7.2 ms (V26 D, 22 Dec 2026), and no frame was missing that the direct read
 kept. Nothing in the code limits the wait: a chain that is truly stuck was not tried.
 
+### NAL units without a scan
+
+An MP4 sample has each NAL unit behind its length where the encoder's bytes have a start
+code, so recorderd must know where every NAL unit begins. Until S21 it searched all bytes
+for start codes, on the engine thread and for live view again on the feed thread, and copied
+the access unit into a second buffer. Now the feed thread finds the NAL units once, without
+reading the slice, writes the lengths over the start codes in the buffer the ring was copied
+into, and the clip, the hasher and live view share that buffer (`nalus.rs`; its module text
+has the reasoning).
+
+- **The layout.** The parameter sets in front of the slice are walked with the ordinary
+  search (about 100 bytes, key frames only). Behind the first slice's header a NAL unit can
+  only begin at a pack's first bytes or where a pack's `info` names one, and each such place
+  is looked at, a start code that lies across two packs too. It is used only if everything
+  in it holds on that access unit: `00 00 00 01` in front of every NAL unit, valid headers,
+  no stray zero before a start code, slices last, packs that add up to the bytes.
+- **The fallback.** Otherwise the access unit is scanned as before and counted
+  (`fallbacks`; the first five are described in the log).
+- **The check.** A second slice inside a pack that nothing mentions cannot be seen that way.
+  recorderd never asks the encoder for more than one slice a frame (`MI_VENC` has a call for
+  it, which is not made). As a guard the first 64 access units after every (re)open of a
+  channel are scanned as well, then one key frame in 256 and one other frame in 256. One
+  difference (`mismatches`, `NAL layout: MISMATCH` in the log) and that stream is scanned for
+  the rest of the boot (`"scanning": true`). An encoder that began to split its slices in the
+  middle of a run would have up to 255 frames written with two slices under one length before
+  the check sees it.
+- **The samples** are byte for byte those of before for `hvc1` and `hev1`: `hvc1` begins
+  behind the parameter sets in the same buffer. Start codes of three bytes or stray zeros
+  need a new buffer (`rebuilt`); parameter sets behind a slice are cut out by a copy.
+- **The key flag** comes from the same layout (a VPS, or the first slice's type).
+- **Budgets.** The queues count whole buffers, the parameter sets an `hvc1` sample leaves
+  out among them, once each: a clip's buffer that live view still shows is the card writer's
+  or the hasher's to count, and live view holds at most one GOP of them, where it had copies
+  of its own before.
+- **Not converted**: what `VencSource::read` gives the stills, `hw-test` and `ab-test`. A
+  JPEG or an `.h265` file stays as the encoder wrote it.
+
+What the encoder says of its packs was read from the camera's library (`libmi_venc.so`,
+the same file in all firmware here, by disassembly; no run on the camera yet):
+`MI_VENC_GetStream` sets `offset` and `nal_count` of every pack to 0 and then fills `info`,
+`nal_count` and `nal_type` of the first pack only, by searching the first 1500 bytes of it
+for start codes until the first slice. So `info` never tells more than the walk does, and it
+says nothing of further slices. It is checked all the same.
+
+**Switch**, in `/data/recorder`, read at recorderd's start and passed on as `--venc-layout`:
+
+| Line | Effect |
+|---|---|
+| none, or `venc_layout=trust` | as above |
+| `venc_layout=scan` | every byte is searched, still once and without the second copy |
+| `venc_layout=verify` | lab images only: every byte is searched and compared with what the packs say. The clips are made from the search. `recorderd hw-test --venc-layout` compares the same way without recording (and writes no `.h265` files) |
+
+**Status**, `pipeline.feeds.<stream>.layout` (detail): `mode`; `trusted`, access units that
+were not scanned; `checked`, those whose layout was compared with a scan; `fallbacks`;
+`mismatches`; `scanning`; `scanned`, all access units read in full, whatever the reason;
+`rebuilt`. With `verify` also `verify`: `units` compared, `wrong` (the layout from the packs
+held and was not the scan's) and `unproven` (it did not hold); `packs`, `max_packs`, `nals`,
+`max_nals`, `nal_types`, `short_codes` (start codes of three bytes), `continued` (packs that
+do not begin with a NAL unit: a frame that wraps), `offsets` (packs whose `offset` is not 0),
+`no_info` (packs that say nothing), and what the scan did not confirm: `count_bad`,
+`info_bad`, `type_bad`. The first three access units of each stream are described in the log.
+Whether `seq` advances is in the feed's `seq`. The check on the camera is RECORDERD-VALIDATION
+V27.
+
 ### Incident hashing: the hasher and the journal
 
 Until S04 the engine thread hashed every fragment of a protected clip as it wrote it (the
@@ -704,11 +770,11 @@ so each was mapped, page-faulted and unmapped. Now no sample is copied there.
   through the same iterator the write uses (`Parts::iter`: the head, then every sample), so
   a digest from memory is the digest of the bytes in the file. Its 8 MiB budget counts the
   buffers' bytes.
-- **What stays.** Each access unit is still copied once on the engine thread, into its MP4
-  sample (`hevc_sample` in `push_video`); the plan removes that in S21. A viewer's live
-  fragments are one access unit in one buffer (`fragment`), which builds its `moof` once
-  now too. There is no buffer pool: the sample buffers come from malloc and are freed by
-  the thread that used them last, the card writer or the hasher.
+- **Since S21** no access unit is copied on the engine thread at all: a sample is a part of
+  the buffer the encoder read made ("NAL units without a scan"). A viewer's live fragments
+  are one access unit copied once behind its head. There is no buffer pool: the buffers come
+  from malloc and are freed by the thread that used them last (the card writer, the hasher,
+  or live view when its GOP ends).
 - **Status** (detail). `pipeline.writer.writev`: `fragments` written, the `writev` `calls`
   and `buffers` they took, `max_buffers` (most in one fragment) and `short` (calls the
   kernel cut short; the rest went with the next call). `pipeline.engine.steps`: one row per
@@ -718,8 +784,8 @@ so each was mapped, page-faulted and unmapped. Now no sample is copied there.
   `n`, `mean_ms`, `max_ms` and the runs of 5 ms and of 20 ms or more (`over_5_ms`,
   `over_20_ms`; 20 ms is the plan's budget for an engine step). `pipeline.engine.slowest`
   names only the step of the one slowest input, so it cannot say how long a cut took once
-  something else is slower. `fragment` is one access unit into its clip: its conversion to
-  an MP4 sample and, when one is due, the cut. `cut` is the cut alone: the head, and the
+  something else is slower. `fragment` is one access unit into its clip and, when one is
+  due, the cut. `cut` is the cut alone: the head, and the
   fragment handed to the card writer (with the card work in line, as in a simulation, the
   write too). The times are wall time on the engine thread.
 
@@ -729,19 +795,17 @@ to 0.94 ms the old way (median of 40 cuts, four runs; the worst single cut 4.2 m
 1.2 to 1.7 µs now (worst 7.8 µs). Nothing of this has run on the camera. The plan's
 estimates for it: 30 to 45 ms per cut before and under 2 ms after, 24 to 40 ms/s of copying
 and 9 to 20 MB of short-lived memory less. `pipeline.engine.steps.cut` and the process's
-`VmHWM` are how it is checked there (RECORDERD-VALIDATION V24). The access unit that makes
-a cut due is the next key frame, and its own conversion (a scan for start codes and a copy,
-both still there) is in the same `fragment` step: for a 700 kB key frame an estimated 4 to
-8 ms on the camera, not measured. So `fragment`'s longest run can stay above the plan's
-5 ms with the cut gone; `cut` says which it is.
+`VmHWM` are how it is checked there (RECORDERD-VALIDATION V24). Until S21 the conversion of the key frame that makes a cut due
+(a scan for start codes and a copy, an estimated 4 to 8 ms for 700 kB) was in the same
+`fragment` step.
 
 The page faults this saves are an estimate as well, and no pass criterion. The two buffers
 that are gone were always mapped. What remains comes from malloc, and whether glibc takes a
 150 kB sample from its heap or maps it depends on its mmap threshold, which moves at run
 time: 128 KiB at the start, raised to the size of each mapped buffer that is freed, up to
 512 KiB on 32-bit. A key frame above 512 KiB is mapped and faulted in every time whatever
-the threshold, once as the access unit on its feed thread and once as the sample on the
-engine thread, about 170 faults each for 700 kB. recorderd does not pin the thresholds:
+the threshold, on its feed thread, about 170 faults for 700 kB (until S21 once more as the
+sample on the engine thread). recorderd does not pin the thresholds:
 `mallopt(M_MMAP_THRESHOLD)` cannot go past 512 KiB there and also stops the trim threshold
 from adapting, and what that does to the resident memory of a camera with about 30 MB
 available has not been measured. The thread table's minor faults are written down for each
@@ -1145,7 +1209,7 @@ services ask for it. Nothing here has run on the camera yet.
 
 ### HAL
 
-`hal/mod.rs`: `VideoSource` (Annex-B access units with PTS and key flag per stream: front main
+`hal/mod.rs`: `VideoSource` (access units as `nalus::NalUnits` with PTS and key flag per stream: front main
 4K, front low-res, rear main 1080p, optional rear low-res), `AudioSource` (AAC or PCM),
 `JpegEncoder` (thumbnail, small/large still, photo), `EncoderControl` (`set_rate`, `restart`;
 there is deliberately no way to switch a channel off, D18), `GpsPort` (NMEA lines), `MotionSensor`
