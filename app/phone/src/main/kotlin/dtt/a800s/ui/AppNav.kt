@@ -8,6 +8,13 @@ import dtt.a800s.ui.haptics.HapticEvent
 import android.os.Build
 import android.os.SystemClock
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.background
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -149,7 +156,8 @@ fun AppNav(
     }
     val haptics = rememberHaptics()
     val backHaptics = remember { BackGestureHaptics() }
-    val dispatcher = LocalNavigationEventDispatcherOwner.current?.navigationEventDispatcher
+    val backOwner = LocalNavigationEventDispatcherOwner.current
+    val dispatcher = backOwner?.navigationEventDispatcher
     LaunchedEffect(dispatcher) {
         dispatcher?.transitionState?.collect { s ->
             when (s) {
@@ -161,15 +169,128 @@ fun AppNav(
     }
     fun pop() { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) }
     // Taps that navigate buzz here, once for every screen; the back gesture has its own haptics
-    // (rememberPredictiveBackDecorator), so NavDisplay's onBack pops without one.
+    // ([BackGestureHaptics]), so NavDisplay's onBack pops without one.
     fun go(k: NavKey) { haptics.perform(HapticEvent.Press); backStack.add(k) }
     fun back() { haptics.perform(HapticEvent.Press); pop() }
 
     val motion = rememberNavMotion<NavKey>()
+    val screens = entryProvider<NavKey> {
+        entry<Routes.Home> {
+            val vm = viewModel { HomeViewModel(session, c.repository.holdingWifiForLive(c.liveWifi, "home picture"), c.updates, c.trips, SystemClock::elapsedRealtime, thumbs = c.library.thumbs, quiet = c.library::quiet) }
+            HomeScreen(
+                vm,
+                HomeNav(
+                    live = { go(Routes.Live) },
+                    library = { cat -> go(Routes.Library(cat?.wire)) },
+                    viewer = { go(Routes.Viewer(it)) },
+                    trips = { go(Routes.Trips) },
+                    performance = { go(Routes.Performance) },
+                    health = { go(Routes.Health) },
+                    settings = { go(Routes.Settings) },
+                    update = { go(Routes.Update) },
+                    pair = { go(Routes.Pair) },
+                ),
+            )
+        }
+        entry<Routes.Live> {
+            LiveScreen(viewModel { LiveViewModel(session, c.repository.holdingWifiForLive(c.liveWifi, "phone live"), c.phoneHeat.readings(), c.library.thumbs::trimMemory) }, ::back)
+        }
+        entry<Routes.Library> { k ->
+            val vm = viewModel { LibraryViewModel(k.category?.let(ClipCategory::fromWire), c.repository, session, c.trips, c.files, c.library.clips, transfers = c.transfers, thumbs = c.library.thumbs, prefs = c.prefs) }
+            LibraryScreen(vm, c.files, ::back) { id, atS -> go(Routes.Viewer(id, atS)) }
+        }
+        entry<Routes.Viewer> { k ->
+            val vm = viewModel {
+                ViewerViewModel(k.clipId, c.repository, session, c.files, c.trips, transfers = c.transfers, player = c.playCache, atS = k.atS, library = c.library)
+            }
+            ViewerScreen(vm, c.files, ::back) { go(Routes.Trip(it)) }
+        }
+        entry<Routes.Trips> {
+            TripsScreen(viewModel { TripsViewModel(c.trips, session) }, ::back) { go(Routes.Trip(it.start.epochSecond)) }
+        }
+        entry<Routes.Trip> { k ->
+            TripScreen(viewModel { TripViewModel(k.startS, c.trips, session) }, ::back)
+        }
+        entry<Routes.Health> { HealthScreen(session, ::back) }
+        entry<Routes.Performance> {
+            PerformanceScreen(
+                viewModel { PerformanceViewModel(session, c.repository, c.perf) },
+                PerfNav(
+                    back = ::back, tests = { go(Routes.PerfTests) }, laps = { go(Routes.PerfLaps) },
+                    history = { go(Routes.PerfHistory) }, garage = { go(Routes.Garage) }, result = { go(Routes.PerfResult(it)) },
+                ),
+            )
+        }
+        entry<Routes.PerfTests> { PerfTestsScreen(viewModel { PerfTestsViewModel(session, c.repository, c.perf) }, ::back) }
+        entry<Routes.PerfLaps> { PerfLapsScreen(viewModel { PerfLapsViewModel(session, c.repository, c.perf) }, ::back) }
+        entry<Routes.PerfHistory> {
+            PerfHistoryScreen(viewModel { PerfHistoryViewModel(c.repository, session, c.perf) }, ::back) { go(Routes.PerfResult(it)) }
+        }
+        entry<Routes.PerfResult> { k ->
+            val vm = viewModel { PerfResultViewModel(k.id, c.repository, session, c.perf, c.files.perf) }
+            PerfResultScreen(vm, c.files, ::back) { id, atS -> go(Routes.Viewer(id, atS)) }
+        }
+        entry<Routes.Garage> { GarageScreen(viewModel { GarageViewModel(c.perf) }, ::back) }
+        entry<Routes.Settings> {
+            val vm = viewModel { SettingsViewModel(c.repository, session, c.prefs, c.pairingStore, c.link, c.carPresence, c.pairNote, c.library::forget) }
+            val cams = viewModel { SpeedcamsViewModel(c.speedcams, c.speedcamPush) }
+            SettingsScreen(
+                vm, cams,
+                SettingsNav(
+                    back = ::back, system = { go(Routes.System) }, update = { go(Routes.Update) }, health = { go(Routes.Health) },
+                    phones = { go(Routes.PairedPhones) }, voice = { go(Routes.CameraVoice) }, licences = { go(Routes.Licences) },
+                ),
+            )
+        }
+        entry<Routes.Licences> { LicencesScreen(c.speedcams, ::back) }
+        entry<Routes.CameraVoice> {
+            CameraVoiceScreen(viewModel { CameraVoiceViewModel(c.voice, c.voices, c.prefs, session) }, ::back)
+        }
+        entry<Routes.PairedPhones> {
+            PairedPhonesScreen(viewModel { PairedPhonesViewModel(c.repository, session, c.pairingStore) }, ::back)
+        }
+        entry<Routes.System> {
+            SystemScreen(c.fakeCamera, c.link as? SimulatedCameraLink, c.link.keepsOtherWifi, ::back) {
+                DiagnosticsSection(c.profiles, c.files) { go(Routes.Report) }
+            }
+        }
+        entry<Routes.Report> {
+            ReportScreen(viewModel { ReportViewModel(c.reports) }, ::back)
+        }
+        entry<Routes.Update> {
+            UpdateScreen(viewModel { UpdateViewModel(c.updates, session, c.appSide.targets()) }, ::back)
+        }
+        entry<Routes.Pair> {
+            val vm = viewModel { PairingViewModel(c.repository, c.link, c.pairingStore, session, clientName(), startNote = c.pairNote.getAndUpdate { null }) }
+            PairScreen(vm, vm.associationUi, c.fakeCamera) {
+                haptics.perform(HapticEvent.Success)
+                backStack.clear()
+                backStack.add(Routes.Home)
+            }
+        }
+    }
+    val scope = rememberCoroutineScope()
+    val backMotion = remember { BackMotion(scope) }
+    val screenOf by rememberUpdatedState(screens)
+    val relay = remember {
+        BackRelay(backMotion) {
+            if (backStack.size < 2) null
+            else screenOf(backStack[backStack.lastIndex]).contentKey to screenOf(backStack[backStack.lastIndex - 1]).contentKey
+        }
+    }
+    val top = backStack.lastOrNull()?.let { screens(it).contentKey }
+    LaunchedEffect(top) { if (top != null) backMotion.opened(top) }
+    DisposableEffect(dispatcher) {
+        dispatcher?.addHandler(relay)
+        onDispose { relay.remove() }
+    }
+    SideEffect { relay.isBackEnabled = backStack.size > 1 }
     val offline = remember(session) { OfflineActions(pair = { go(Routes.Pair) }, reconnect = session::reconnect) }
-    CompositionLocalProvider(LocalOfflineActions provides offline) {
+    CompositionLocalProvider(LocalOfflineActions provides offline, LocalNavigationEventDispatcherOwner provides relay.owner) {
         NavDisplay(
             backStack = backStack,
+            // What shows beside the screens while they are smaller.
+            modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerLowest),
             onBack = {
                 backHaptics.onPop(SystemClock.uptimeMillis())?.let(haptics::perform)
                 pop()
@@ -177,106 +298,12 @@ fun AppNav(
             entryDecorators = listOf(
                 rememberSaveableStateHolderNavEntryDecorator(),
                 rememberViewModelStoreNavEntryDecorator(),
-                rememberPredictiveBackDecorator(),
+                rememberBackMotionDecorator(backMotion, backOwner),
             ),
             transitionSpec = motion.push,
             popTransitionSpec = motion.pop,
             predictivePopTransitionSpec = motion.predictivePop,
-            entryProvider = entryProvider {
-                entry<Routes.Home> {
-                    val vm = viewModel { HomeViewModel(session, c.repository.holdingWifiForLive(c.liveWifi, "home picture"), c.updates, c.trips, SystemClock::elapsedRealtime, thumbs = c.library.thumbs, quiet = c.library::quiet) }
-                    HomeScreen(
-                        vm,
-                        HomeNav(
-                            live = { go(Routes.Live) },
-                            library = { cat -> go(Routes.Library(cat?.wire)) },
-                            viewer = { go(Routes.Viewer(it)) },
-                            trips = { go(Routes.Trips) },
-                            performance = { go(Routes.Performance) },
-                            health = { go(Routes.Health) },
-                            settings = { go(Routes.Settings) },
-                            update = { go(Routes.Update) },
-                            pair = { go(Routes.Pair) },
-                        ),
-                    )
-                }
-                entry<Routes.Live> {
-                    LiveScreen(viewModel { LiveViewModel(session, c.repository.holdingWifiForLive(c.liveWifi, "phone live"), c.phoneHeat.readings(), c.library.thumbs::trimMemory) }, ::back)
-                }
-                entry<Routes.Library> { k ->
-                    val vm = viewModel { LibraryViewModel(k.category?.let(ClipCategory::fromWire), c.repository, session, c.trips, c.files, c.library.clips, transfers = c.transfers, thumbs = c.library.thumbs, prefs = c.prefs) }
-                    LibraryScreen(vm, c.files, ::back) { id, atS -> go(Routes.Viewer(id, atS)) }
-                }
-                entry<Routes.Viewer> { k ->
-                    val vm = viewModel {
-                        ViewerViewModel(k.clipId, c.repository, session, c.files, c.trips, transfers = c.transfers, player = c.playCache, atS = k.atS, library = c.library)
-                    }
-                    ViewerScreen(vm, c.files, ::back) { go(Routes.Trip(it)) }
-                }
-                entry<Routes.Trips> {
-                    TripsScreen(viewModel { TripsViewModel(c.trips, session) }, ::back) { go(Routes.Trip(it.start.epochSecond)) }
-                }
-                entry<Routes.Trip> { k ->
-                    TripScreen(viewModel { TripViewModel(k.startS, c.trips, session) }, ::back)
-                }
-                entry<Routes.Health> { HealthScreen(session, ::back) }
-                entry<Routes.Performance> {
-                    PerformanceScreen(
-                        viewModel { PerformanceViewModel(session, c.repository, c.perf) },
-                        PerfNav(
-                            back = ::back, tests = { go(Routes.PerfTests) }, laps = { go(Routes.PerfLaps) },
-                            history = { go(Routes.PerfHistory) }, garage = { go(Routes.Garage) }, result = { go(Routes.PerfResult(it)) },
-                        ),
-                    )
-                }
-                entry<Routes.PerfTests> { PerfTestsScreen(viewModel { PerfTestsViewModel(session, c.repository, c.perf) }, ::back) }
-                entry<Routes.PerfLaps> { PerfLapsScreen(viewModel { PerfLapsViewModel(session, c.repository, c.perf) }, ::back) }
-                entry<Routes.PerfHistory> {
-                    PerfHistoryScreen(viewModel { PerfHistoryViewModel(c.repository, session, c.perf) }, ::back) { go(Routes.PerfResult(it)) }
-                }
-                entry<Routes.PerfResult> { k ->
-                    val vm = viewModel { PerfResultViewModel(k.id, c.repository, session, c.perf, c.files.perf) }
-                    PerfResultScreen(vm, c.files, ::back) { id, atS -> go(Routes.Viewer(id, atS)) }
-                }
-                entry<Routes.Garage> { GarageScreen(viewModel { GarageViewModel(c.perf) }, ::back) }
-                entry<Routes.Settings> {
-                    val vm = viewModel { SettingsViewModel(c.repository, session, c.prefs, c.pairingStore, c.link, c.carPresence, c.pairNote, c.library::forget) }
-                    val cams = viewModel { SpeedcamsViewModel(c.speedcams, c.speedcamPush) }
-                    SettingsScreen(
-                        vm, cams,
-                        SettingsNav(
-                            back = ::back, system = { go(Routes.System) }, update = { go(Routes.Update) }, health = { go(Routes.Health) },
-                            phones = { go(Routes.PairedPhones) }, voice = { go(Routes.CameraVoice) }, licences = { go(Routes.Licences) },
-                        ),
-                    )
-                }
-                entry<Routes.Licences> { LicencesScreen(c.speedcams, ::back) }
-                entry<Routes.CameraVoice> {
-                    CameraVoiceScreen(viewModel { CameraVoiceViewModel(c.voice, c.voices, c.prefs, session) }, ::back)
-                }
-                entry<Routes.PairedPhones> {
-                    PairedPhonesScreen(viewModel { PairedPhonesViewModel(c.repository, session, c.pairingStore) }, ::back)
-                }
-                entry<Routes.System> {
-                    SystemScreen(c.fakeCamera, c.link as? SimulatedCameraLink, c.link.keepsOtherWifi, ::back) {
-                        DiagnosticsSection(c.profiles, c.files) { go(Routes.Report) }
-                    }
-                }
-                entry<Routes.Report> {
-                    ReportScreen(viewModel { ReportViewModel(c.reports) }, ::back)
-                }
-                entry<Routes.Update> {
-                    UpdateScreen(viewModel { UpdateViewModel(c.updates, session, c.appSide.targets()) }, ::back)
-                }
-                entry<Routes.Pair> {
-                    val vm = viewModel { PairingViewModel(c.repository, c.link, c.pairingStore, session, clientName(), startNote = c.pairNote.getAndUpdate { null }) }
-                    PairScreen(vm, vm.associationUi, c.fakeCamera) {
-                        haptics.perform(HapticEvent.Success)
-                        backStack.clear()
-                        backStack.add(Routes.Home)
-                    }
-                }
-            },
+            entryProvider = screens,
         )
     }
 }

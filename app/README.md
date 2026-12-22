@@ -534,6 +534,18 @@ background scans can also leave gaps.
   `adb shell cmd wifi force-low-latency-mode enabled`, then with `disabled`.
 - Read the drive's `DttWifiLock` lines in the app log (Report a problem).
 
+## Motion between screens
+
+- **Push and pop** (`NavMotion`): Material shared axis X on the theme's springs.
+- **Back gesture** (`BackMotion`): as Android draws it between activities. The screen shrinks to 90 %
+  on the system's own curve (fast, then resisting), 8 dp from the edge it moves to, follows the finger
+  up and down, and has the corners of the phone's screen; the one below waits smaller, aside and
+  dimmed. On release the upper one fades in 100 ms and the lower one comes to its place in 420 ms,
+  fast first; a cancelled one goes back in 240 ms. Navigation 3 can only play the rest of one fixed
+  curve on release, so `BackRelay` stands before it: it hears "begun, half way" and "done" or
+  "cancelled", and only keeps both screens composed. A gesture's frames recompose nothing. A screen's
+  own `BackHandler` still comes first. The 3-button bar gives the normal pop.
+
 ## Library
 
 The Library shows clips and pictures at once when opened; the camera's list comes in behind them.
