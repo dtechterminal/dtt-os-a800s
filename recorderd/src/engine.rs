@@ -1372,6 +1372,7 @@ impl Engine {
             storage: Some(storage.clone()),
             hasher: Some(link.clone()),
             writeback: cfg.writeback,
+            stage: crate::stage::global(),
         };
         let (io, io_events) = if cfg.writer_thread {
             Io::thread(env)?
@@ -4659,6 +4660,7 @@ impl Engine {
                 "budget_bytes": crate::runner::QUEUE_BYTES,
             },
             "writer": writer,
+            "stage": crate::stage::global().map(|s| s.json()),
             "engine": {
                 "slowest": self.stall.0.json(),
                 "recent_slowest": self.stall.1.json(),

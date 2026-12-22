@@ -184,6 +184,41 @@ fi
 [ -n "$RESTART_FRONT$RESTART_REAR" ] &&
 	echo "recorderd: lab_restart_front=$RESTART_FRONT lab_restart_rear=$RESTART_REAR: forced restarts (bench only)"
 echo "recorderd: [$(up) s] recording into $SD${QUOTA:+ (quota $QUOTA MB)}"
+# card_io=direct|cached in the switch file: how the main video files get to the card
+# (--card-io; recorderd/README.md "Direct card writing"). cached: through the page cache, what
+# recorderd does without the key. direct: the chip's copy engine and O_DIRECT, which needs our
+# kernel module dtt_vstage, in lab images only (os/README.md "Our kernel modules"); it is
+# loaded here, before recorderd, while memory is in one piece. Without it recorderd is told
+# nothing and writes as ever. Any other value is said. A recorderd from before the option
+# ignores it.
+STAGE_KO=/usr/lib/dtt_vstage.ko
+STAGE_DEV=/dev/dtt_vstage
+STAGE_SYS=/sys/class/misc/dtt_vstage/dev
+CARD_IO=
+if [ -f "$SWITCH" ]; then
+	CARD_IO=$(tr -d ' \t\r' <"$SWITCH" | sed -n 's/^card_io=//p' | tail -n 1)
+fi
+case $CARD_IO in
+'' | cached) ;;
+direct)
+	if [ ! -f "$STAGE_KO" ]; then
+		echo "recorderd: card_io=direct needs dtt_vstage, which this image does not have; recorderd's own choice"
+		CARD_IO=
+	elif [ ! -e "$STAGE_SYS" ] && ! insmod "$STAGE_KO"; then
+		echo "recorderd: card_io=direct: dtt_vstage did not load (dmesg says why); recorderd's own choice"
+		CARD_IO=
+	elif [ ! -c "$STAGE_DEV" ]; then
+		# mdev makes it, a moment later.
+		NUM=$(cat "$STAGE_SYS")
+		mknod -m 0600 "$STAGE_DEV" c "${NUM%:*}" "${NUM#*:}" 2>/dev/null
+	fi
+	;;
+*)
+	echo "recorderd: card_io= in $SWITCH is not direct or cached; recorderd's own choice"
+	CARD_IO=
+	;;
+esac
+[ -n "$CARD_IO" ] && echo "recorderd: card_io=$CARD_IO: how the main video files get to the card"
 # venc_read=cached|direct|verify in the switch file: how recorderd's feeds copy the encoded
 # frames out of the encoders' rings (--venc-read; recorderd/README.md "Cached ring read").
 # cached: through a cached mapping of the ring, the cache lines of every pack dropped before
@@ -387,5 +422,6 @@ exec "$BIN" run --sd "$SD" --data /data --socket /tmp/recorderd.sock --socket-gr
 	--audio-socket /tmp/recorderd-audio.sock --audio-socket-group dtt-audio ${QUOTA:+--sd-quota-mb "$QUOTA"} \
 	${RESTART_FRONT:+--lab-restart-front "$RESTART_FRONT"} ${RESTART_REAR:+--lab-restart-rear "$RESTART_REAR"} \
 	--writeback "$WRITEBACK" ${WRITER_MB:+--writer-mb "$WRITER_MB"} ${VENC_READ:+--venc-read "$VENC_READ"} \
+	${CARD_IO:+--card-io "$CARD_IO"} \
 	${VENC_LAYOUT:+--venc-layout "$VENC_LAYOUT"} ${TUNE:+--tune "$TUNE"} \
 	${STALL:+--lab-card-stall "$STALL"}

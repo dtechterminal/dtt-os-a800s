@@ -40,13 +40,14 @@
 //! NAL units copied into a new buffer (`rebuilt`). Whatever the way, a sample is byte for
 //! byte what [`hevc_sample`] makes of [`crate::h265::split_annex_b`].
 
-use std::ops::{Deref, Range};
+use std::ops::{Deref, DerefMut, Range};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 
 use crate::h265::{self, find_start_code, is_key_type, is_vcl, nal, nal_ranges, nal_type};
 use crate::mp4::write::{HevcEntry, hevc_sample};
+use crate::stage::Frame;
 
 /// How far the search for the end of a NAL unit in front of the slice goes. Parameter sets
 /// are under 100 bytes; one longer than this is left to the scan.
@@ -68,11 +69,61 @@ const PREFIX_SEI: u8 = 39;
 /// The start code every NAL unit of the encoder has in front.
 const START: [u8; 4] = [0, 0, 0, 1];
 
+/// The bytes of an access unit as the encoder read made them: in memory of their own, or in
+/// a block of the stage, where the chip's copy engine put them.
+pub enum Bytes {
+    /// Memory of their own.
+    Heap(Vec<u8>),
+    /// In a block ([`crate::stage`]).
+    Stage(Frame),
+}
+
+impl Bytes {
+    /// In memory of their own (a copy if they are in a block).
+    pub fn into_vec(self) -> Vec<u8> {
+        match self {
+            Self::Heap(v) => v,
+            Self::Stage(f) => f.to_vec(),
+        }
+    }
+}
+
+impl Default for Bytes {
+    fn default() -> Self {
+        Self::Heap(Vec::new())
+    }
+}
+
+impl From<Vec<u8>> for Bytes {
+    fn from(v: Vec<u8>) -> Self {
+        Self::Heap(v)
+    }
+}
+
+impl Deref for Bytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Heap(v) => v,
+            Self::Stage(f) => f,
+        }
+    }
+}
+
+impl DerefMut for Bytes {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        match self {
+            Self::Heap(v) => v,
+            Self::Stage(f) => f,
+        }
+    }
+}
+
 /// Bytes of an MP4 sample (or of an audio frame): a buffer from some offset to its end,
 /// shared and never written to.
 #[derive(Clone, Default)]
 pub struct SampleBytes {
-    buf: Arc<Vec<u8>>,
+    buf: Arc<Bytes>,
     from: usize,
 }
 
@@ -87,7 +138,7 @@ impl SampleBytes {
 impl From<Vec<u8>> for SampleBytes {
     fn from(v: Vec<u8>) -> Self {
         Self {
-            buf: Arc::new(v),
+            buf: Arc::new(v.into()),
             from: 0,
         }
     }
@@ -110,7 +161,7 @@ impl std::fmt::Debug for SampleBytes {
 /// A clone shares the buffer.
 #[derive(Clone)]
 pub struct NalUnits {
-    buf: Arc<Vec<u8>>,
+    buf: Arc<Bytes>,
     /// Each NAL unit without its length; the next one's length follows it at once, and the
     /// last ends where the buffer does. Empty if there was none: the buffer is then as it
     /// came.
@@ -122,12 +173,12 @@ impl NalUnits {
     /// not trusted).
     pub fn from_annexb(data: Vec<u8>) -> Self {
         let nals = nal_ranges(&data);
-        Self::convert(data, nals).0
+        Self::convert(data.into(), nals).0
     }
 
     /// `nals`: where the NAL units lie in `data`, as [`nal_ranges`] would say. True if they
     /// had to be copied.
-    fn convert(mut data: Vec<u8>, mut nals: Vec<Range<usize>>) -> (Self, bool) {
+    fn convert(mut data: Bytes, mut nals: Vec<Range<usize>>) -> (Self, bool) {
         let ends = nals.iter().skip(1).map(|n| n.start.checked_sub(4));
         let in_place = nals.iter().all(|n| n.len() >= 2)
             && nals
@@ -152,7 +203,7 @@ impl NalUnits {
                 out.extend_from_slice(&data[n.clone()]);
                 *n = at..out.len();
             }
-            data = out;
+            data = out.into();
         }
         let buf = Arc::new(data);
         (Self { buf, nals }, !in_place)
@@ -622,7 +673,8 @@ impl Layout {
 
     /// The access unit `data`, Annex-B as it was copied out of `packs`: its NAL units behind
     /// their lengths, and whether it is a key picture.
-    pub fn convert(&mut self, data: Vec<u8>, packs: &[PackNote]) -> (NalUnits, bool) {
+    pub fn convert(&mut self, data: impl Into<Bytes>, packs: &[PackNote]) -> (NalUnits, bool) {
+        let data = data.into();
         let nals = match self.mode {
             LayoutMode::Verify => self.compare(&data, packs),
             LayoutMode::Scan => self.scan(&data),
@@ -903,7 +955,7 @@ mod tests {
                 let slices = 1 + r.below(3);
                 b.extend(access_unit(&mut r, slices, 50).0);
             }
-            let (units, copied) = NalUnits::convert(b.clone(), nal_ranges(&b));
+            let (units, copied) = NalUnits::convert(b.clone().into(), nal_ranges(&b));
             rebuilt += u32::from(copied);
             same_as_before(&units, &b);
         }

@@ -800,6 +800,7 @@ impl Rig {
             storage: None,
             hasher: Some(link.clone()),
             writeback,
+            ..WorkerEnv::default()
         })
         .unwrap();
         let clock = Arc::new(Wall(Instant::now()));

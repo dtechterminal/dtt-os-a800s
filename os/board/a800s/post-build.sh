@@ -135,6 +135,12 @@ if [ "${DTT_DEBUG_SDLOG:-0}" = 1 ]; then
 			fail "lab: dtt_i2c_sleep.ko is older than its source (run its build.sh)"
 		install -m 0644 "$MOD_DIR/dtt_i2c_sleep.ko" "$TARGET_DIR/usr/lib/dtt_i2c_sleep.ko"
 		install -m 0755 "$DBG_DIR/dtt-lab-i2c-sleep" "$TARGET_DIR/usr/sbin/dtt-lab-i2c-sleep"
+		# dtt_vstage, which dtt-recorderd loads for `card_io=direct` in /data/recorder
+		# (modules/dtt_vstage/README.md).
+		MOD_DIR=$(dirname "$0")/modules/dtt_vstage
+		grep -aq "dtt_src=$(sh "$MOD_DIR/source-id")" "$MOD_DIR/dtt_vstage.ko" ||
+			fail "lab: dtt_vstage.ko is older than its source (run its build.sh)"
+		install -m 0644 "$MOD_DIR/dtt_vstage.ko" "$TARGET_DIR/usr/lib/dtt_vstage.ko"
 		# recorderd in place of cardv (recorder-services --lab; CAMERA-ISSUES R8: burn-in only in
 		# a boot where cardv never ran). recorderd itself comes from the card, not the image.
 		if [ "${DTT_LAB_RECORDER:-0}" = 1 ]; then
@@ -177,7 +183,8 @@ fi
 
 if [ $LAB = 0 ]; then
 	rm -f "$TARGET_DIR/usr/sbin/dtt-lab-recorderd" "$TARGET_DIR/usr/sbin/dtt-lab-mitrace" \
-		"$TARGET_DIR/usr/sbin/dtt-lab-i2c-sleep" "$TARGET_DIR/usr/lib/dtt_i2c_sleep.ko"
+		"$TARGET_DIR/usr/sbin/dtt-lab-i2c-sleep" "$TARGET_DIR/usr/lib/dtt_i2c_sleep.ko" \
+		"$TARGET_DIR/usr/lib/dtt_vstage.ko"
 	# Our kernel modules are in lab images only (GPL: os/README.md "Our kernel modules").
 	if find "$TARGET_DIR" -name '*.ko' | grep -q .; then
 		fail "a kernel module in an image that is not a lab image"

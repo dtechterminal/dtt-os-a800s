@@ -58,7 +58,7 @@ use crate::hal::{AudioCodec, AudioConfig, AudioFrame, StreamId, StreamKind};
 use crate::incident::{FragmentBytes, Job, JournalOp, LiveHash};
 use crate::mp4::VIDEO_TIMESCALE;
 use crate::mp4::write::{
-    HevcEntry, Parts, Run, Sample, TrackParts, TrackSpec, fragment_parts, init_segment,
+    HevcEntry, Parts, Run, Sample, TrackParts, TrackSpec, aligned_init, aligned_parts,
 };
 use crate::nalus::{NalUnits, SampleBytes};
 use crate::pipeline::FrameCount;
@@ -279,7 +279,9 @@ impl ClipWriter {
         if let Some(a) = &audio {
             tracks.push(TrackSpec::Audio(a.clone()));
         }
-        let init = init_segment(&tracks);
+        // A file that is written directly is a multiple of the card's unit after every op.
+        let align = io.align(stream);
+        let init = aligned_init(&tracks, align);
         let id = io.next_id();
         let init_len = init.len() as u64;
         // A clip flagged from its first byte: the init segment is its fragment 0 (about 1 kB,
@@ -571,7 +573,8 @@ impl ClipWriter {
         }
         self.seq += 1;
         // The same buffers for the write and, if the clip is flagged, for the hasher.
-        let bytes = Arc::new(fragment_parts(self.seq, tracks));
+        let align = self.io.align(self.stream);
+        let bytes = Arc::new(aligned_parts(self.seq, tracks, align));
         self.unsynced += 1;
         let every = self.sync_every();
         let sync = match self.role {

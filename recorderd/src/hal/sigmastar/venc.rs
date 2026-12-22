@@ -44,6 +44,7 @@
 
 use std::io;
 use std::os::fd::RawFd;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::api::{Api, check};
@@ -51,7 +52,8 @@ use super::ringmap::{MapCalls, RingMap};
 use super::types::{VencPack, VencStat, VencStream};
 use crate::h265::is_key_type;
 use crate::hal::{AccessUnit, RingRead, RingStat, StreamId, StreamInfo, VideoSource};
-use crate::nalus::{Layout, LayoutMode, NalNote, PACK_INFO, PackNote};
+use crate::nalus::{Bytes, Layout, LayoutMode, NalNote, PACK_INFO, PackNote};
+use crate::stage::{Fill, Frame, Stage};
 
 /// Poll interval of `next_au`. It never gives up on a silent channel: a rear camera without
 /// signal is a D18 fault the engine reports and recovers from (it sees no frames for 2 s),
@@ -196,6 +198,8 @@ pub struct VencSource {
     /// The cached windows on the ring, for a source that reads through them
     /// ([`VencSource::reading`]). `None`: every pack is copied the direct way.
     map: Option<RingMap>,
+    /// Where the chip's copy engine puts the access units, if it does ([`crate::stage`]).
+    stage: Option<(Arc<Stage>, Fill)>,
 }
 
 // SAFETY: the pack buffer only holds pointers between GetStream and ReleaseStream inside
@@ -238,6 +242,40 @@ impl VencSource {
         self
     }
 
+    /// The same source, its access units moved by the chip's copy engine where there is room.
+    pub fn staged(mut self, stage: Option<Arc<Stage>>) -> Self {
+        self.stage = stage.map(|s| (s, Fill::default()));
+        self
+    }
+
+    /// The access unit in a block of the stage. `None`: no stage, no room, or a copy that was
+    /// refused or whose ends are not the encoder's bytes; it is then copied as ever.
+    ///
+    /// The engine reports the end of a copy; that the bytes are the right ones is seen at the
+    /// first and last 16 of every pack, read through the encoder's own mapping.
+    fn stage(stage: &mut (Arc<Stage>, Fill), packs: &[VencPack], total: usize) -> Option<Frame> {
+        let (stage, fill) = stage;
+        let mut f = stage.frame(fill, total)?;
+        let mut at = 0;
+        let good = packs.iter().filter(|p| !p.data.is_null()).all(|p| {
+            let len = p.len as usize;
+            if len == 0 {
+                return true;
+            }
+            let from = at;
+            at += len;
+            if p.phys == 0 || f.copy_media(p.phys, from, len).is_err() {
+                return false;
+            }
+            // SAFETY: the library maps `len` bytes at `data` until ReleaseStream.
+            let theirs = unsafe { std::slice::from_raw_parts(p.data, len) };
+            let n = len.min(16);
+            f[from..from + n] == theirs[..n] && f[at - n..at] == theirs[len - n..]
+        });
+        stage.frame_done(total, good);
+        good.then_some(f)
+    }
+
     /// The same source, finding the NAL units the way `mode` says ([`crate::nalus`]).
     pub fn layout(mut self, mode: LayoutMode) -> Self {
         self.layout = Layout::new(self.chn, mode);
@@ -265,6 +303,7 @@ impl VencSource {
             last: None,
             repeats: 0,
             map: None,
+            stage: None,
         }
     }
 
@@ -340,7 +379,7 @@ impl VencSource {
     /// returned.
     /// `Ok(None)`: no frame this time (the module docs list the cases and their waits).
     #[allow(clippy::type_complexity)]
-    fn take(&mut self, ms: i32) -> io::Result<Option<((u64, Vec<u8>), io::Result<()>)>> {
+    fn take(&mut self, ms: i32) -> io::Result<Option<((u64, Bytes), io::Result<()>)>> {
         let Some(fd) = self.fd() else {
             std::thread::sleep(self.reopen_wait(ms));
             return Ok(None);
@@ -417,7 +456,12 @@ impl VencSource {
             .sum();
         let before = self.map.as_ref().map(RingMap::stats).unwrap_or_default();
         let t0 = Instant::now();
-        let mut data = Vec::with_capacity(total);
+        let staged = self
+            .stage
+            .as_mut()
+            .and_then(|s| Self::stage(s, packs, total));
+        let mut data = Vec::with_capacity(if staged.is_some() { 0 } else { total });
+        let mut at = 0;
         self.notes.clear();
         let mut pts = 0u64;
         for (i, p) in packs.iter().enumerate() {
@@ -426,7 +470,11 @@ impl VencSource {
             }
             if !p.data.is_null() && p.len > 0 {
                 let len = p.len as usize;
-                self.notes.push(note(p, data.len()));
+                self.notes.push(note(p, at));
+                at += len;
+                if staged.is_some() {
+                    continue;
+                }
                 match self.map.as_mut() {
                     // SAFETY: the library maps `len` bytes at `data` until ReleaseStream,
                     // and `phys` is where the pack lies; the release comes after this loop.
@@ -438,6 +486,7 @@ impl VencSource {
                 }
             }
         }
+        let data = staged.map_or_else(|| Bytes::Heap(data), Bytes::Stage);
         let t1 = Instant::now();
         // SAFETY: releases exactly the stream obtained above.
         let rel = unsafe { (c.release_stream)(self.chn, &mut s) };
@@ -500,7 +549,11 @@ impl VencSource {
             }
             has_key(&data)
         });
-        Ok(Some(RawUnit { pts_us, key, data }))
+        Ok(Some(RawUnit {
+            pts_us,
+            key,
+            data: data.into_vec(),
+        }))
     }
 }
 

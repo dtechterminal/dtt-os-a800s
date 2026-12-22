@@ -585,29 +585,16 @@ fn lab_mi_trace_edits_cardv_and_keeps_the_gps_mux() {
 
 /// Lab images take our kernel module as it is in the repository (os/README.md "Our kernel
 /// modules"): it carries the id of the source it was built from, and post-build.sh compares.
-/// No launcher or service loads it.
+/// No launcher or service loads `dtt_i2c_sleep`; `dtt_vstage` is loaded by dtt-recorderd when
+/// the switch file asks.
 #[test]
 fn kernel_module_is_built_from_its_source() {
     let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
-    let module = format!("{os}/modules/dtt_i2c_sleep");
-    let o = std::process::Command::new("sh")
-        .arg(format!("{module}/source-id"))
-        .output()
-        .unwrap();
-    let id = String::from_utf8(o.stdout).unwrap();
-    assert_eq!(id.trim().len(), 16, "source-id: {id:?}");
-    let ko = std::fs::read(format!("{module}/dtt_i2c_sleep.ko")).unwrap();
-    let has = |s: &str| ko.windows(s.len()).any(|w| w == s.as_bytes());
-    assert!(
-        has(&format!("dtt_src={}\0", id.trim())),
-        "dtt_i2c_sleep.ko is older than its source: run {module}/build.sh"
-    );
-    assert!(has(
-        "vermagic=4.9.84 SMP preempt mod_unload ARMv7 thumb2 p2v8 \0"
-    ));
-    assert!(has("license=GPL\0"));
-
     let post = std::fs::read_to_string(format!("{os}/post-build.sh")).unwrap();
+    for name in ["dtt_i2c_sleep", "dtt_vstage"] {
+        module_is_built_from_its_source(os, name);
+        assert!(post.contains(&format!("MOD_DIR=$(dirname \"$0\")/modules/{name}\n")));
+    }
     assert!(post.contains("dtt_src=$(sh \"$MOD_DIR/source-id\")"));
     for f in [
         "rootfs_overlay/etc/dtt/services.toml",
@@ -623,6 +610,26 @@ fn kernel_module_is_built_from_its_source() {
             "{f}"
         );
     }
+}
+
+fn module_is_built_from_its_source(os: &str, name: &str) {
+    let module = format!("{os}/modules/{name}");
+    let o = std::process::Command::new("sh")
+        .arg(format!("{module}/source-id"))
+        .output()
+        .unwrap();
+    let id = String::from_utf8(o.stdout).unwrap();
+    assert_eq!(id.trim().len(), 16, "source-id: {id:?}");
+    let ko = std::fs::read(format!("{module}/{name}.ko")).unwrap();
+    let has = |s: &str| ko.windows(s.len()).any(|w| w == s.as_bytes());
+    assert!(
+        has(&format!("dtt_src={}\0", id.trim())),
+        "{name}.ko is older than its source: run {module}/build.sh"
+    );
+    assert!(has(
+        "vermagic=4.9.84 SMP preempt mod_unload ARMv7 thumb2 p2v8 \0"
+    ));
+    assert!(has("license=GPL\0"));
 }
 
 /// post-build.sh 4c (every image): runs that section of the script against services.toml as

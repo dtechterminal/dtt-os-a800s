@@ -1162,6 +1162,116 @@ fn recorderd_wrapper_takes_the_ring_read_switch() {
     assert!(!lab.contains("--venc-read") && !services.contains("--venc-read"));
 }
 
+/// dtt-recorderd takes `card_io=` from /data/recorder (recorderd/README.md "Direct card
+/// writing"). `direct` loads our kernel module first; without the module, or if it does not
+/// load, recorderd is told nothing and writes as ever.
+#[cfg(unix)]
+#[test]
+fn recorderd_wrapper_takes_the_card_io_switch_and_loads_the_module() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
+    let script =
+        std::fs::read_to_string(format!("{os}/rootfs_overlay/usr/sbin/dtt-recorderd")).unwrap();
+    let start = script.find("\nSTAGE_KO=").unwrap() + 1;
+    let end = script.find("\nVENC_READ=\n").unwrap() + 1;
+    let part = &script[start..end];
+    assert!(script.contains("\t${CARD_IO:+--card-io \"$CARD_IO\"} "));
+    assert!(end < script.find("exec \"$BIN\" run").unwrap());
+
+    let dir = std::env::temp_dir().join(format!("recorderd-card-io-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // insmod and mknod that say what they were called with.
+    for (tool, does) in [
+        ("insmod", "[ ! -e refuse ] && echo 10:57 >sys"),
+        ("mknod", "true"),
+    ] {
+        let p = dir.join(tool);
+        std::fs::write(
+            &p,
+            format!("#!/bin/sh\necho {tool} \"$@\" >>calls\n{does}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let loaded = "insmod ko\nmknod -m 0600 dev c 10 57\n";
+    let node = "mknod -m 0600 dev c 10 57\n";
+    // The switch file; the image has the module; it is loaded already; it refuses to load.
+    // Then what recorderd gets and the calls.
+    let cases = [
+        (None, true, false, false, "", ""),
+        (Some("card_io=\n"), true, false, false, "", ""),
+        (Some("card_io=cached\n"), true, false, false, "cached", ""),
+        (
+            Some("card_io = direct \r\n"),
+            true,
+            false,
+            false,
+            "direct",
+            loaded,
+        ),
+        (Some("card_io=direct\n"), true, true, false, "direct", node),
+        (
+            Some("card_io=direct\n"),
+            true,
+            false,
+            true,
+            "",
+            "insmod ko\n",
+        ),
+        (Some("card_io=direct\n"), false, false, false, "", ""),
+        (
+            Some("card_io=direct\ncard_io=cached\n"),
+            true,
+            false,
+            false,
+            "cached",
+            "",
+        ),
+        (Some("card_io=Direct\n"), true, false, false, "", ""),
+        (Some("card_io=direct;reboot\n"), true, false, false, "", ""),
+        (Some("card_io=*\n"), true, false, false, "", ""),
+    ];
+    for (text, ko, there, refuse, want, calls) in cases {
+        for f in ["recorder", "ko", "sys", "refuse", "calls"] {
+            let _ = std::fs::remove_file(dir.join(f));
+        }
+        let put = |f: &str, t: &str| std::fs::write(dir.join(f), t).unwrap();
+        if let Some(t) = text {
+            put("recorder", t);
+        }
+        if ko {
+            put("ko", "");
+        }
+        if there {
+            put("sys", "10:57\n");
+        }
+        if refuse {
+            put("refuse", "");
+        }
+        let part = part
+            .replace("STAGE_KO=/usr/lib/dtt_vstage.ko", "STAGE_KO=ko")
+            .replace("STAGE_DEV=/dev/dtt_vstage", "STAGE_DEV=dev")
+            .replace("STAGE_SYS=/sys/class/misc/dtt_vstage/dev", "STAGE_SYS=sys");
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "PATH=.:$PATH; SWITCH=recorder\n{part}echo \"=$CARD_IO\"\n"
+            ))
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let got = stdout.lines().last().unwrap_or("");
+        assert_eq!(got, format!("={want}"), "{text:?}: {stdout}");
+        let done = std::fs::read_to_string(dir.join("calls")).unwrap_or_default();
+        assert_eq!(done, calls, "{text:?}");
+        let quiet = matches!(text, None | Some("card_io=\n"));
+        assert_eq!(stdout.lines().count(), 1 + usize::from(!quiet), "{stdout}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// dtt-recorderd takes `venc_layout=` from /data/recorder (recorderd/README.md "NAL units
 /// without a scan") and passes it on as `--venc-layout`. `trust` and `scan` work in every
 /// image; `verify`, the check that costs a full scan of every frame, only in a lab image.

@@ -57,6 +57,7 @@ pub mod sampler;
 pub mod settings;
 pub mod simulation;
 pub mod speaker;
+pub mod stage;
 pub mod storage;
 pub mod sys;
 pub mod thumb;

@@ -24,8 +24,8 @@ use std::sync::{Arc, Mutex};
 use dtt_core::media::Camera;
 
 use crate::hal::{
-    CameraTuning, Clock, EncoderControl, EncoderTuning, OverlayFrame, StreamId, StreamKind,
-    VideoSource,
+    CameraTuning, Clock, EncoderControl, EncoderTuning, OverlayFrame, StreamId, StreamInfo,
+    StreamKind, VideoSource,
 };
 use crate::tune::TUNE;
 
@@ -357,10 +357,13 @@ impl Backend {
     pub fn venc_sources(&self) -> Vec<VencSource> {
         let c = self.config();
         let f = &c.front;
-        let source = |chn, info| {
+        let source = |chn, info: StreamInfo| {
+            let main = info.stream.kind == StreamKind::Main;
             VencSource::new(self.api, chn, info)
                 .reading(self.api, c.venc_read)
                 .layout(c.venc_layout)
+                // The small streams go through the page cache and stay as they are.
+                .staged(crate::stage::global().filter(|_| main))
         };
         let mut v = vec![source(
             pipeline::chn::FRONT_MAIN,

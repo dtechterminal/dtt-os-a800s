@@ -12,7 +12,8 @@
 //!               [--lab-front-mode 2160p30|1440p30|1080p60]
 //!               [--lab-card-stall on|MS@S[,MS@S…]] [--writeback paced|kernel]
 //!               [--writer-mb 16..64] [--venc-read cached|direct|verify]
-//!               [--venc-layout trust|scan|verify] [--tune KEY=VALUE[,KEY=VALUE…]]
+//!               [--venc-layout trust|scan|verify] [--card-io cached|direct]
+//!               [--tune KEY=VALUE[,KEY=VALUE…]]
 //!                                                               (feature `sigmastar`)
 //! recorderd sim --sd DIR --data DIR [--media DIR] [--seconds N] [--speed X] [--socket PATH]
 //!               [--powerd PATH] [--audio aac|pcm|none] [--capacity-mb N]
@@ -149,6 +150,22 @@ impl Args {
             None => Err(bad(format!(
                 "--venc-layout: `{v}` is not trust, scan or verify"
             ))),
+        }
+    }
+
+    /// `--card-io cached|direct`: how the main video files get to the card (README "Direct
+    /// card writing"). True: directly. Without the option, or `cached`: the page cache.
+    #[cfg(any(test, feature = "sigmastar"))]
+    fn card_io_direct(&self) -> std::io::Result<bool> {
+        let bad = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, what);
+        match self.value("--card-io").as_deref() {
+            Some("direct") => Ok(true),
+            Some("cached") => Ok(false),
+            Some(v) => Err(bad(format!("--card-io: `{v}` is not cached or direct"))),
+            None if self.0.iter().any(|a| a == "--card-io") => {
+                Err(bad("--card-io needs cached or direct".into()))
+            }
+            None => Ok(false),
         }
     }
 
@@ -879,6 +896,20 @@ mod camera {
                 " (no --venc-layout)"
             }
         );
+        // How the main files get to the card. Before the encoder feeds and the card writer are
+        // made, which take the stage as they find it. Without the module: as ever.
+        if a.card_io_direct()? {
+            use recorderd::stage;
+            match stage::open() {
+                Ok(s) => {
+                    eprintln!("recorderd: card io direct: {}", s.json());
+                    stage::install(s);
+                }
+                Err(e) => eprintln!("recorderd: card io cached: no direct writes: {e}"),
+            }
+        } else {
+            eprintln!("recorderd: card io cached");
+        }
         // The switches of the CPU work, before anything reads them.
         eprintln!("{}", a.tune(&recorderd::tune::TUNE));
         // The preflight line (the card's mount and scheduler, the CPU clock, the write-back
@@ -1362,6 +1393,22 @@ mod tests {
             &["run", "--venc-read"],
         ] {
             let e = args(bad).venc_read().unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn card_io_takes_two_words() {
+        let direct = |v: &[&str]| args(v).card_io_direct();
+        assert!(!direct(&["run"]).unwrap());
+        assert!(!direct(&["run", "--card-io", "cached"]).unwrap());
+        assert!(direct(&["run", "--card-io", "direct", "--sd", "/mnt/mmc"]).unwrap());
+        for bad in [
+            &["run", "--card-io"][..],
+            &["run", "--card-io", "Direct"],
+            &["run", "--card-io", ""],
+        ] {
+            let e = direct(bad).unwrap_err();
             assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{bad:?}");
         }
     }
