@@ -62,6 +62,9 @@ const SHOW_FIRST: u32 = 3;
 /// Lines about differences and fallbacks a stream logs at most.
 const SHOW_BAD: u32 = 5;
 
+/// NAL type of an SEI in front of the slice.
+const PREFIX_SEI: u8 = 39;
+
 /// The start code every NAL unit of the encoder has in front.
 const START: [u8; 4] = [0, 0, 0, 1];
 
@@ -218,7 +221,8 @@ pub struct NalNote {
     pub nal_type: u32,
     /// Its start code's offset in the pack.
     pub offset: u32,
-    /// Its length with the start code.
+    /// Its length with the start code. Of the last one named it may be an earlier frame's
+    /// (`PackNote::ended`).
     pub len: u32,
 }
 
@@ -231,7 +235,7 @@ pub struct PackNote {
     pub len: usize,
     /// The pack's own `offset` field (0 on this library; not applied, only counted).
     pub offset: u32,
-    /// The pack's NAL type; set only with `nal_count`.
+    /// The pack's NAL type; it may be an earlier frame's (`PackNote::ended`).
     pub nal_type: u32,
     /// NAL units in `info` (0: nothing is said of this pack).
     pub nal_count: u32,
@@ -242,6 +246,18 @@ pub struct PackNote {
 impl PackNote {
     fn claims(&self) -> &[NalNote] {
         &self.info[..(self.nal_count as usize).min(PACK_INFO)]
+    }
+
+    /// Whether the library's search ended at a NAL unit, the last it names: any but a
+    /// parameter set or a prefix SEI ends it. Only then does it write [`Self::nal_type`] and
+    /// that NAL unit's [`NalNote::len`]. A pack that ends before (a frame that wraps round
+    /// the ring inside its parameter sets) keeps what an earlier frame left there.
+    fn ended(&self) -> bool {
+        self.claims().last().is_some_and(|c| {
+            ![nal::VPS, nal::SPS, nal::PPS, PREFIX_SEI]
+                .map(u32::from)
+                .contains(&c.nal_type)
+        })
     }
 }
 
@@ -447,11 +463,12 @@ counters! {
         offsets,
         /// Packs without `info` (every pack of a frame but the first, by the library's code).
         no_info,
-        /// Packs whose `nal_count` is not the number of NAL units in them.
+        /// Packs whose `nal_count` is not the number of NAL units with their type in them.
         count_bad,
-        /// NAL units whose type, offset or length in `info` is not what the scan found.
+        /// NAL units whose type, offset or length in `info`, where the library sets them, is
+        /// not what the scan found.
         info_bad,
-        /// Packs whose `nal_type` is not their last NAL unit's.
+        /// Packs whose `nal_type` is not their last NAL unit's, where the library sets it.
         type_bad,
         /// Access units [`prove`] would have left to the scan.
         unproven,
@@ -670,24 +687,29 @@ impl Layout {
         let before = (s.count_bad, s.info_bad, s.type_bad);
         for p in packs {
             let end = p.from + p.len;
+            // Those with their type in the pack too: without it the library names none.
             let inside: Vec<(usize, u32)> = found
                 .iter()
-                .copied()
-                .filter(|f| (p.from..end).contains(&f.0))
+                .zip(&nals)
+                .filter(|(f, n)| f.0 >= p.from && n.start < end)
+                .map(|(f, _)| *f)
                 .collect();
-            s.continued += u64::from(inside.first().is_none_or(|f| f.0 != p.from));
+            s.continued += u64::from(!found.iter().any(|f| f.0 == p.from));
             s.offsets += u64::from(p.offset != 0);
             if p.nal_count == 0 {
                 s.no_info += 1;
                 continue;
             }
             s.count_bad += u64::from(inside.len() != p.nal_count as usize);
-            s.type_bad += u64::from(inside.last().is_none_or(|f| f.1 != named(p.nal_type)));
+            let ended = p.ended();
+            s.type_bad +=
+                u64::from(ended && inside.last().is_none_or(|f| f.1 != named(p.nal_type)));
             for (i, c) in p.claims().iter().enumerate() {
                 let good = inside.get(i).is_some_and(|&(at, t)| {
                     let next = inside.get(i + 1).map_or(end, |f| f.0);
-                    (at - p.from, next - at, t)
-                        == (c.offset as usize, c.len as usize, named(c.nal_type))
+                    let len_set = ended || i + 1 < p.claims().len();
+                    (at - p.from, t) == (c.offset as usize, named(c.nal_type))
+                        && (!len_set || next - at == c.len as usize)
                 });
                 s.info_bad += u64::from(!good);
             }
@@ -794,8 +816,16 @@ mod tests {
         (b, at)
     }
 
+    /// What an earlier frame left in a pack where the library writes nothing.
+    const STALE: NalNote = NalNote {
+        nal_type: 50,
+        offset: 70_001,
+        len: 70_003,
+    };
+
     /// The packs of `b` cut at `cuts` (offsets, ascending), saying what the camera's library
     /// says: of the first pack its NAL units up to the first slice, of the others nothing.
+    /// The pack's type and the last NAL unit's length are written at the slice only.
     fn packs(b: &[u8], cuts: &[usize]) -> Vec<PackNote> {
         let mut ends: Vec<usize> = cuts.to_vec();
         ends.push(b.len());
@@ -806,6 +836,8 @@ mod tests {
                 out.push(PackNote {
                     from,
                     len: end - from,
+                    nal_type: STALE.nal_type,
+                    info: [STALE; PACK_INFO],
                     ..PackNote::default()
                 });
                 from = end;
@@ -815,18 +847,16 @@ mod tests {
         let found = nal_ranges(&b[..first.len]);
         for (i, n) in found.iter().enumerate().take(PACK_INFO) {
             let t = (b[n.start] >> 1) & 0x3f;
-            let next = match found.get(i + 1) {
-                Some(m) if t >= 32 => m.start.saturating_sub(4),
-                _ => first.len,
-            };
-            first.info[i] = NalNote {
-                nal_type: u32::from(t),
-                offset: n.start.saturating_sub(4) as u32,
-                len: (next + 4).saturating_sub(n.start) as u32,
-            };
+            let offset = n.start.saturating_sub(4) as u32;
+            if i > 0 {
+                first.info[i - 1].len = offset - first.info[i - 1].offset;
+            }
+            first.info[i].nal_type = u32::from(t);
+            first.info[i].offset = offset;
             first.nal_count = i as u32 + 1;
-            first.nal_type = u32::from(t);
-            if t < 32 {
+            if !matches!(t, nal::VPS..=nal::PPS | PREFIX_SEI) {
+                first.info[i].len = first.len as u32 - offset;
+                first.nal_type = u32::from(t);
                 break;
             }
         }
@@ -1210,6 +1240,55 @@ mod tests {
             ..PackNote::default()
         }];
         check(&short, &q, [0, 1, 0, 0, 0, 1, 0]);
+    }
+
+    /// A frame that wraps round the ring at any of its bytes, also inside the parameter sets
+    /// or a start code, where the library leaves the first pack's type and the last length
+    /// as an earlier frame had them: nothing is wrong, so nothing is counted. What the
+    /// library does write is still compared.
+    #[test]
+    fn verify_finds_nothing_wrong_with_a_wrap_at_any_byte() {
+        let mut r = Rng(90);
+        let mut frame = |types: &[u8]| -> Vec<u8> {
+            types
+                .iter()
+                .flat_map(|&t| [START.to_vec(), unit(&mut r, t, 24)].concat())
+                .collect()
+        };
+        let key = frame(&[nal::VPS, nal::SPS, nal::PPS, 39, 19]);
+        let differences = |b: &[u8], p: &[PackNote]| {
+            let mut l = Layout::new(0, LayoutMode::Verify);
+            l.bad = SHOW_BAD;
+            l.compare(b, p);
+            let s = l.stat();
+            [s.wrong, s.unproven, s.count_bad, s.info_bad, s.type_bad]
+        };
+        for b in [&key, &frame(&[1])] {
+            for cut in 1..=b.len() {
+                assert_eq!(differences(b, &packs(b, &[cut])), [0; 5], "cut at {cut}");
+            }
+        }
+        // Cut inside the PPS: three are named, the last without a length.
+        let starts: Vec<usize> = nal_ranges(&key).iter().map(|n| n.start - 4).collect();
+        let wrapped = packs(&key, &[starts[2] + 10]);
+        assert_eq!(
+            (wrapped[0].nal_count, wrapped[0].info[2].len),
+            (3, STALE.len)
+        );
+        let mut q = wrapped.clone();
+        q[0].info[1].len += 1;
+        assert_eq!(differences(&key, &q), [0, 0, 0, 1, 0]);
+        let mut q = wrapped.clone();
+        q[0].info[2].nal_type = u32::from(nal::SPS);
+        assert_eq!(differences(&key, &q), [0, 0, 0, 1, 0]);
+        let mut q = wrapped;
+        q[0].nal_count = 2;
+        assert_eq!(differences(&key, &q), [0, 0, 1, 0, 0]);
+        // With the slice in the pack both are written, and compared.
+        let mut q = packs(&key, &[starts[4] + 10]);
+        q[0].info[4].len += 1;
+        q[0].nal_type = STALE.nal_type;
+        assert_eq!(differences(&key, &q), [0, 0, 0, 1, 1]);
     }
 
     #[test]

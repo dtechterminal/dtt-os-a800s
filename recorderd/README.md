@@ -616,7 +616,11 @@ the same file in all firmware here, by disassembly; no run on the camera yet):
 `MI_VENC_GetStream` sets `offset` and `nal_count` of every pack to 0 and then fills `info`,
 `nal_count` and `nal_type` of the first pack only, by searching the first 1500 bytes of it
 for start codes until the first slice. So `info` never tells more than the walk does, and it
-says nothing of further slices. It is checked all the same.
+says nothing of further slices. It is checked all the same. `nal_type`, and the length of the
+last NAL unit named, are written only when that search meets the slice: in a frame that wraps
+round the ring inside its parameter sets they are an earlier frame's. `verify` does not
+compare them there, and does not expect a NAL unit to be named whose type lies in the next
+pack.
 
 **Switch**, in `/data/recorder`, read at recorderd's start and passed on as `--venc-layout`:
 
