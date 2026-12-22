@@ -972,11 +972,13 @@ mod camera {
         // Card recovery is not on the path to the first frame: the engine takes a snapshot of
         // the card (directory listings only) and repairs the clips a cut can have left open on
         // a thread while recording (README "Card recovery"; it cost 1.4–6.8 s here before).
-        // The system clock holds UTC; a GPS step writes the RTC too (CONTRACTS "Camera clock").
-        let clock: Arc<SystemClock> = Arc::new(SystemClock::with_rtc(PathBuf::from(
+        // The system clock holds UTC; a large GPS step writes the RTC too (CONTRACTS "Camera
+        // clock").
+        let rtc = PathBuf::from(
             a.value("--rtc")
                 .unwrap_or_else(|| recorderd::sys::RTC.into()),
-        )));
+        );
+        let clock: Arc<SystemClock> = Arc::new(SystemClock::with_rtc(rtc.clone()));
         let t0 = Instant::now();
         let backend = Backend::start(bcfg, clock.as_ref())?;
         let bringup_ms = t0.elapsed().as_millis();
@@ -1317,6 +1319,10 @@ mod camera {
         let _no_restart = restart_gate.lock().unwrap_or_else(|e| e.into_inner());
         audio::stop(backend.api());
         backend.stop();
+        // Nothing records any more: the RTC takes the time phone or GPS set (CONTRACTS).
+        if let Err(e) = recorderd::sys::save_clock(&rtc) {
+            eprintln!("recorderd: RTC {}: {e}", rtc.display());
+        }
         // Feeder threads still sit in poll on encoder descriptors that are gone; leave now.
         std::process::exit(0)
     }

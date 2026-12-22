@@ -60,7 +60,7 @@ Contents: 1 Overview · 2 Conventions · 3 Pairing · 4 Request authentication �
 - **Instants** are RFC 3339 UTC with a `Z` and whole seconds: `"2026-12-18T09:00:00Z"`. Field names end in `_at`, or are called `time`.
 - **Camera wall time** taken from clip names is local time without a zone: `local_time: "2026-12-17T10:15:00"`. Clip names use the camera's local time when recording (CONTRACTS).
 - The camera's clock can be wrong (the RTC can lose its time). `status.device.time_valid` is `false` until the time is set in this boot by the phone, GPS or NTP, or a GPS fix agrees with it (recorderd). Instants are still reported, and clients SHOULD mark them as unverified.
-- The system clock holds **UTC** in every boot type (CONTRACTS "Camera clock"): the RTC's at boot, then whatever the phone (`PUT /time`) or GPS set, and either also writes the RTC. The zone (`utc_offset_s`) is kept in a file on the camera and survives reboots; clip names, the video stamp, the camera's screen and Performance results add it, in cardv and recorderd boots alike. API instants are the clock as it is (see §15, Q9).
+- The system clock holds **UTC** in every boot type (CONTRACTS "Camera clock"): the RTC's at boot, then whatever the phone (`PUT /time`) or GPS set, and the RTC follows when it was more than 10 s off, else at the recorder's next clean stop. The zone (`utc_offset_s`) is kept in a file on the camera and survives reboots; clip names, the video stamp, the camera's screen and Performance results add it, in cardv and recorderd boots alike. API instants are the clock as it is (see §15, Q9).
 
 ### 2.3 Errors
 
@@ -744,7 +744,7 @@ Manifest (`format: dtt-incident-manifest-v1`; example in `incident_manifest.json
 `PUT /api/v1/time {"utc": "2026-12-18T09:00:00Z", "utc_offset_s": 3600, "source": "phone", "country": "DE"}` → 200 `{"time": "…", "epoch": "<new>"}`
 
 - Valid range: 2024–2099. Phase 1 with stock `cardv` keeps the stock limit of 2020–2037 (of local time).
-- The camera sets the system clock and the RTC to `utc` and keeps `utc_offset_s` as its zone (CONTRACTS "Camera clock"). The screen and recorderd's clip names follow the zone at once; stock `cardv` takes a new zone at its next start.
+- The camera sets the system clock to `utc` (and the RTC, at once or when recording stops) and keeps `utc_offset_s` as its zone (CONTRACTS "Camera clock"). The screen and recorderd's clip names follow the zone at once; stock `cardv` takes a new zone at its next start.
 - Setting the time rotates the epoch (§4.3). The response headers already carry the new epoch.
 - GPS: with recorderd, a fix sets a clock that was never set and steps one that is more than 2 s off (after two fixes that agree); `time_source` becomes `gps` for the boot and the epoch rotates (`clock_jump`). A fix that agrees with a clock nothing has set in this boot (the RTC was right) also makes it `gps`, within 30 s and without a step or a new epoch, so a phone does not set it. In cardv boots only the phone sets it.
 - If the clock is GPS-disciplined (`time_source: gps`) and the requested time differs by less than 2 s, the camera answers 200 without changing anything.

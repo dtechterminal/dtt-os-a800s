@@ -38,7 +38,7 @@ The `_write`, `_write_oob` and `_erase` of the flash chip's `mtd_info` become ou
 ./build.sh --verify    # builds and compares with the .ko that is here
 ```
 
-As for [dtt_i2c_sleep](../dtt_i2c_sleep/README.md) "Build": the `.ko` is in the repository and carries the hash of its source (`source-id`), and `post-build.sh` refuses one that is older.
+`os/build.sh` does not build it: the `.ko` is in the repository and carries the hash of its source (`source-id`), and `post-build.sh` refuses one that is older.
 
 ## Checks
 
