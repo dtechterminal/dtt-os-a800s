@@ -185,9 +185,10 @@ if [ $LAB = 0 ]; then
 	rm -f "$TARGET_DIR/usr/sbin/dtt-lab-recorderd" "$TARGET_DIR/usr/sbin/dtt-lab-mitrace" \
 		"$TARGET_DIR/usr/sbin/dtt-lab-i2c-sleep" "$TARGET_DIR/usr/lib/dtt_i2c_sleep.ko" \
 		"$TARGET_DIR/usr/lib/dtt_vstage.ko"
-	# Our kernel modules are in lab images only (GPL: os/README.md "Our kernel modules").
-	if find "$TARGET_DIR" -name '*.ko' | grep -q .; then
-		fail "a kernel module in an image that is not a lab image"
+	# Of our kernel modules only dtt_flash_cpu is for every image (GPL: os/README.md "Our kernel
+	# modules").
+	if find "$TARGET_DIR" -name '*.ko' ! -path "$TARGET_DIR/usr/lib/dtt_flash_cpu.ko" | grep -q .; then
+		fail "a lab image's kernel module in an image that is not a lab image"
 	fi
 	if grep -q 'dtt-lab-mitrace' "$TARGET_DIR/etc/dtt/services.toml"; then
 		fail "the MI tracer is in an image that is not a lab image"
@@ -196,7 +197,14 @@ if [ $LAB = 0 ]; then
 		fail "recorderd replaces cardv in an image that is not a lab image"
 	fi
 fi
-# Nothing loads our kernel module at boot, in lab images neither.
+# dtt_flash_cpu, which rcS loads (modules/dtt_flash_cpu/README.md), and the random seed's tool.
+MOD_DIR=$(dirname "$0")/modules/dtt_flash_cpu
+grep -aq "dtt_src=$(sh "$MOD_DIR/source-id")" "$MOD_DIR/dtt_flash_cpu.ko" ||
+	fail "dtt_flash_cpu.ko is older than its source (run its build.sh)"
+install -m 0644 "$MOD_DIR/dtt_flash_cpu.ko" "$TARGET_DIR/usr/lib/dtt_flash_cpu.ko"
+[ -e "$TARGET_DIR/usr/sbin/seedrng" ] || fail "busybox has no seedrng (rcS needs it)"
+
+# Nothing loads dtt_i2c_sleep at boot, in lab images neither.
 if grep -rq 'i2c.sleep' "$TARGET_DIR"/etc/dtt/services*.toml "$TARGET_DIR"/etc/init.d "$TARGET_DIR"/etc/inittab; then
 	fail "something loads dtt_i2c_sleep at boot"
 fi
