@@ -425,6 +425,7 @@ pub struct FeedCounters {
     fed: AtomicU64,
     bytes: AtomicU64,
     unrecorded: AtomicU64,
+    kept: AtomicU64,
     errors: AtomicU64,
     ring_bytes: AtomicU64,
     ring_frames: AtomicU64,
@@ -473,6 +474,7 @@ impl FeedCounters {
             fed: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
             unrecorded: AtomicU64::new(0),
+            kept: AtomicU64::new(0),
             errors: AtomicU64::new(0),
             ring_bytes: AtomicU64::new(0),
             ring_frames: AtomicU64::new(0),
@@ -515,6 +517,17 @@ impl FeedCounters {
     /// never a drop ([`crate::runner`]).
     pub fn unrecorded(&self) {
         self.unrecorded.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A frame of a rear camera that is not recorded stayed in the feed (`engine_batch_ms`,
+    /// [`crate::runner`]): counted here in place of by the engine.
+    pub fn kept(&self) {
+        self.kept.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Frames counted with [`FeedCounters::kept`].
+    pub fn kept_frames(&self) -> u64 {
+        self.kept.load(Ordering::Relaxed)
     }
 
     /// `(unrecorded, fed)` for the ledger, read in that order. A reader that takes the queue's
@@ -1054,6 +1067,8 @@ pub struct Row {
     pub queue_drops: u64,
     /// Frames of a rear camera that is not recorded, discarded at a full queue.
     pub unrecorded: u64,
+    /// The same kept in the feed (`engine_batch_ms`): the engine never saw them.
+    pub kept: u64,
     /// Taken from the queue by the engine.
     pub received: u64,
     /// Not put into a clip, by [`Skip`].
@@ -1084,7 +1099,7 @@ impl Row {
     /// In the engine queue, or in the feed thread's hands on the way there.
     pub fn in_queue(&self) -> u64 {
         self.fed
-            .saturating_sub(self.queue_drops + self.unrecorded + self.received)
+            .saturating_sub(self.queue_drops + self.unrecorded + self.kept + self.received)
     }
 
     /// In the card writer's queue.
@@ -1101,6 +1116,7 @@ impl Row {
     /// Not recorded by design: nothing was being recorded for this stream then.
     pub fn not_recorded(&self) -> u64 {
         self.unrecorded
+            + self.kept
             + Skip::ALL
                 .iter()
                 .filter(|s| !s.is_loss())
@@ -1156,6 +1172,7 @@ impl Row {
             fed: d(self.fed, b.fed),
             queue_drops: d(self.queue_drops, b.queue_drops),
             unrecorded: d(self.unrecorded, b.unrecorded),
+            kept: d(self.kept, b.kept),
             received: d(self.received, b.received),
             skipped: std::array::from_fn(|i| d(self.skipped[i], b.skipped[i])),
             admitted: d(self.admitted, b.admitted),
@@ -1192,6 +1209,7 @@ impl Row {
         };
         let mut not_recorded = by(false);
         not_recorded.insert("queue_full".into(), json!(self.unrecorded));
+        not_recorded.insert("kept_in_feed".into(), json!(self.kept));
         let mut dropped = by(true);
         dropped.insert("queue".into(), json!(self.queue_drops));
         dropped.insert("clip_lost".into(), json!(self.clip_lost));

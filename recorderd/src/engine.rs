@@ -1541,7 +1541,25 @@ impl Engine {
     /// Rear presence debounce times and picture guard ([`crate::presence`]; tests).
     pub fn set_rear_presence(&mut self, cfg: PresenceConfig) {
         self.rear = Presence::new(cfg);
+        self.rear_to_feeds();
+    }
+
+    /// Tells the feeds what the engine wants of the rear frames ([`crate::runner`]): whether
+    /// they are recorded, and whether it waits for one though they are not (a rear stream
+    /// with a fault, which only a frame ends).
+    fn rear_to_feeds(&self) {
         crate::runner::set_rear_recorded(self.rear.records());
+        let fault = self.faults.keys().any(|s| s.camera == Camera::Rear);
+        crate::runner::set_rear_awaited(fault);
+    }
+
+    /// Whether the next input must not wait for the end of a batch (`engine_batch_ms`,
+    /// [`crate::runner::run_threads`]), whatever it is: the card writer has a step of a
+    /// request (a delete, Not an event, a mark, a photo), whose result is taken and whose
+    /// next step is queued with an input; or an impact has begun, and the sample that ends
+    /// its peak window protects the clips.
+    pub fn takes_each_input(&self) -> bool {
+        self.card_tasks > 0 || !self.requests.is_empty() || self.detector.in_impact()
     }
 
     /// Where the voice prompts go.
@@ -2244,9 +2262,12 @@ impl Engine {
             Input::RearSignal(t, status) => {
                 self.now = self.now.max(t);
                 let recorded = self.rear.records();
+                // What the feed counted without sending it (`engine_batch_ms`).
+                self.rear
+                    .note_bytes(crate::runner::take_rear_kept_bytes() as usize);
                 let change = self.rear.sample(self.now, status);
                 // A rear that is not recorded uses no queue budget (crate::runner).
-                crate::runner::set_rear_recorded(self.rear.records());
+                self.rear_to_feeds();
                 if recorded && !self.rear.records() {
                     self.close_rear();
                 }
@@ -2424,6 +2445,7 @@ impl Engine {
                         last_restart_us: last_restart,
                     },
                 );
+                self.rear_to_feeds();
             }
             if restart_due {
                 self.counters.restarts += 1;
@@ -2450,6 +2472,9 @@ impl Engine {
             if let Some(w) = self.writers.get_mut(&s) {
                 w.idle = Skip::NoFile;
             }
+            // The next frame written follows no other, also when the frames until then stay
+            // in the feed.
+            self.ledger.streams[slot(s)].file_pts.reset();
         }
     }
 
@@ -2520,6 +2545,7 @@ impl Engine {
             );
             // Rejoin with a new clip set (this stream's file of the current set is closed).
             self.force_rotate = true;
+            self.rear_to_feeds();
         }
         // Live view has this access unit already: the feed of its stream published it before
         // it came into the queue (crate::live).
@@ -4715,18 +4741,20 @@ impl Engine {
     fn ledger_row(&self, i: usize) -> Row {
         let stream = VIDEO_STREAMS[i];
         let l = &self.ledger.streams[i];
-        let (queue_drops, unrecorded, fed) = if self.ledger.feeds {
+        let (queue_drops, kept, unrecorded, fed) = if self.ledger.feeds {
             let dropped = QUEUE_DROPS.snapshot()[i].0;
+            let kept = FEEDS[i].kept_frames();
             let (unrecorded, fed) = FEEDS[i].flow();
-            (dropped, unrecorded, fed)
+            (dropped, kept, unrecorded, fed)
         } else {
-            (0, 0, l.received)
+            (0, 0, 0, l.received)
         };
         let f = self.io.frames(stream);
         Row {
             fed,
             queue_drops,
             unrecorded,
+            kept,
             received: l.received,
             skipped: l.skipped,
             admitted: l.admitted,

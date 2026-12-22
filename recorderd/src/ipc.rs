@@ -35,6 +35,7 @@ use serde_json::{Value, json};
 use crate::engine::{Bus, Command, Input, Push, Shared, err, ok};
 use crate::hal::{Clock, JpegEncoder, JpegSize};
 use crate::live::{LiveHub, LiveMsg, LiveMuxer};
+use crate::runner::send_now;
 use crate::timefmt::rfc3339_us;
 
 /// Protocol version (`hello`).
@@ -310,7 +311,7 @@ fn owned_sections(status: &Value) -> Value {
 /// Sends a command to the engine and waits for its reply.
 fn engine_call(ctx: &Ctx, cmd: Command) -> Value {
     let (rtx, rrx) = mpsc::channel();
-    if ctx.tx.send(Input::Command(cmd, rtx)).is_err() {
+    if !send_now(&ctx.tx, Input::Command(cmd, rtx)) {
         return err("unavailable", "Recorder is stopping.");
     }
     rrx.recv_timeout(Duration::from_secs(30))

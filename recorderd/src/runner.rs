@@ -29,17 +29,23 @@
 //! called again after [`RETRY_MS`]. Before, the first failed `MI_VENC_GetStream` ended the
 //! thread without a word and the stream delivered nothing more until the reboot, with the
 //! engine restarting its channel every 5 s for nothing.
+//!
+//! With `engine_batch_ms` ([`crate::tune`]; README "Engine in batches") the engine of
+//! [`run_threads`] does not wake for each input: it takes what the queue holds, then sleeps
+//! that long. Who cannot wait sends with [`send_now`], which rings [`crate::bell`].
 
 use std::collections::VecDeque;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use dtt_core::media::Camera;
+use serde_json::json;
 
-use crate::engine::{Engine, Input};
+use crate::bell::{self, Bell};
+use crate::engine::{Engine, Input, Shared};
 use crate::hal::sim::SimClock;
 use crate::hal::{
     AudioSource, Clock, GpsPort, MotionSensor, Pmu, StreamId, StreamKind, VideoSource,
@@ -50,6 +56,7 @@ use crate::pipeline::{
     AUDIO_SLOT, FEED_ERROR_CHARS, GPS_SLOT, GopGate, MOTION_SLOT, PMU_SLOT, QUEUE_DROPS, SLOTS,
     Verdict, slot,
 };
+use crate::tune::TUNE;
 
 /// The sources of one run.
 #[derive(Default)]
@@ -241,12 +248,59 @@ pub fn arrived_us(s: StreamId) -> u64 {
 /// engine). A rear that is not recorded (no camera on the cable, or the first decision pending)
 /// still reaches the engine (its picture guard counts the bytes, live view shows it), but
 /// outside the queue's budget and the GOP gate: it never makes another stream drop, and what
-/// the channel cannot take is not counted as a drop.
+/// the channel cannot take is not counted as a drop. With `engine_batch_ms` its frames stay in
+/// the feed ([`REAR_AWAITED`]).
 static REAR_RECORDED: AtomicBool = AtomicBool::new(true);
 
 /// Sets whether rear frames are recorded (the engine, at every presence sample).
 pub fn set_rear_recorded(on: bool) {
     REAR_RECORDED.store(on, Ordering::Relaxed);
+}
+
+/// Whether the engine waits for a rear frame though none is recorded: a rear stream has a
+/// fault, and only a frame that reaches the engine ends it (set by the engine). Otherwise,
+/// with `engine_batch_ms`, the feed keeps a rear that is not recorded to itself: it counts
+/// the frame ([`crate::ledger::FeedCounters::kept`]) and, for the picture guard, its bytes.
+static REAR_AWAITED: AtomicBool = AtomicBool::new(false);
+
+/// Sets whether the engine waits for rear frames that it will not record.
+pub fn set_rear_awaited(on: bool) {
+    REAR_AWAITED.store(on, Ordering::Relaxed);
+}
+
+/// Bytes of the rear main stream the feed kept, since [`take_rear_kept_bytes`].
+static REAR_KEPT_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// The bytes of the rear main stream that the feed kept since the last call: the engine adds
+/// them to those it received before it judges a presence sample.
+pub fn take_rear_kept_bytes() -> u64 {
+    REAR_KEPT_BYTES.swap(0, Ordering::Relaxed)
+}
+
+/// Media in the queue that wakes the engine before its batch is over. Its queue holds
+/// [`QUEUE_BYTES`], and a batch of 100 ms is about 0.6 MiB.
+pub const RING_BYTES: u64 = 4 << 20;
+
+/// The bell could not be made or waited for: the engine wakes for each input again, for good.
+static NO_BATCHES: AtomicBool = AtomicBool::new(false);
+
+/// How long the engine may let inputs collect now, ms (0: it wakes for each).
+fn batch_ms() -> u32 {
+    if NO_BATCHES.load(Ordering::Relaxed) {
+        0
+    } else {
+        TUNE.engine_batch_ms()
+    }
+}
+
+/// Sends an input the engine must see now and not at the end of its batch: whatever somebody
+/// waits for, and what changes whether frames are kept. False when the queue is gone. Blocks
+/// while the queue is full, as `send`.
+pub fn send_now(tx: &SyncSender<Input>, input: Input) -> bool {
+    // In this order: the engine clears the bell first and then empties the queue.
+    let sent = tx.send(input).is_ok();
+    bell::ring_engine();
+    sent
 }
 
 /// Per rear stream (main, low), in queue order: whether each queued access unit was outside
@@ -312,6 +366,14 @@ fn offer(tx: &SyncSender<Input>, gate: &mut GopGate, input: Input) -> bool {
     if let Some(f) = fifo
         && !REAR_RECORDED.load(Ordering::Relaxed)
     {
+        if batch_ms() > 0 && !REAR_AWAITED.load(Ordering::Relaxed) {
+            // The engine would only count it, and wake for it.
+            if slot == crate::pipeline::slot(StreamId::REAR_MAIN) {
+                REAR_KEPT_BYTES.fetch_add(media_bytes(&input), Ordering::Relaxed);
+            }
+            counters.kept();
+            return true;
+        }
         // Not recorded: outside the budget and the gate, never a counted drop.
         f.lock().expect("rear fifo").push_back(true);
         return match tx.try_send(input) {
@@ -354,7 +416,13 @@ fn offer(tx: &SyncSender<Input>, gate: &mut GopGate, input: Input) -> bool {
         }
     };
     match tx.try_send(input) {
-        Ok(()) => true,
+        Ok(()) => {
+            // Once, as the queue grows past the mark.
+            if bytes > RING_BYTES && bytes - n <= RING_BYTES {
+                bell::ring_engine();
+            }
+            true
+        }
         Err(TrySendError::Full(_)) => {
             // The channel itself is full (commands count too): the rest of the GOP goes.
             unpush();
@@ -458,13 +526,15 @@ impl Retry {
 
 /// A feed of inputs that are never dropped (GPS, G-sensor, PMU): blocks on the queue. The
 /// thread leaves when the source ends or the queue is gone; an error of the source is
-/// counted under `slot` (a feed slot) and the source called again ([`Retry`]).
+/// counted under `slot` (a feed slot) and the source called again ([`Retry`]). `now`: which
+/// inputs do not wait for the engine's batch ([`send_now`]).
 fn feed<T: Send + 'static>(
     name: &'static str,
     slot: usize,
     tx: SyncSender<Input>,
     mut next: impl FnMut() -> io::Result<Option<T>> + Send + 'static,
     wrap: impl Fn(T) -> Input + Send + 'static,
+    now: impl Fn(&T) -> bool + Send + 'static,
 ) {
     spawn_named(name, move || {
         let counters = &SENSOR_FEEDS[slot - SLOTS];
@@ -473,7 +543,12 @@ fn feed<T: Send + 'static>(
         loop {
             match next() {
                 Ok(Some(item)) => {
-                    if tx.send(wrap(item)).is_err() {
+                    let sent = if now(&item) {
+                        send_now(&tx, wrap(item))
+                    } else {
+                        tx.send(wrap(item)).is_ok()
+                    };
+                    if !sent {
                         return;
                     }
                 }
@@ -596,9 +671,74 @@ pub fn start_media_feeds(
     }
 }
 
+/// Starts the feeds that are not media: GPS, G-sensor and PMU. Nothing of theirs is dropped.
+pub fn start_sensor_feeds(
+    gps: Option<Box<dyn GpsPort>>,
+    motion: Option<Box<dyn MotionSensor>>,
+    pmu: Option<Box<dyn Pmu>>,
+    tx: &SyncSender<Input>,
+) {
+    if let Some(mut g) = gps {
+        feed(
+            GPS_FEED,
+            GPS_SLOT,
+            tx.clone(),
+            move || g.next_line(),
+            |(t, l)| Input::Gps(t, l),
+            // The sentence that sets the clock and the stamp's speed.
+            |(_, l)| perf::nmea::kind(l) == Some("RMC"),
+        );
+    }
+    if let Some(mut m) = motion {
+        feed(
+            MOTION_FEED,
+            MOTION_SLOT,
+            tx.clone(),
+            move || m.next_sample(),
+            Input::Motion,
+            // An impact is reported 300 ms after it began, more than a batch, and once the
+            // engine has seen it begin it takes every sample ([`Engine::takes_each_input`]).
+            |_| false,
+        );
+    }
+    if let Some(mut p) = pmu {
+        feed(
+            PMU_FEED,
+            PMU_SLOT,
+            tx.clone(),
+            move || p.next_event(),
+            |(t, e)| Input::Pmu(t, e),
+            |_| true,
+        );
+    }
+}
+
+/// Starts the thread that sends one tick a second and samples the threads' CPU.
+pub fn start_tick(tx: SyncSender<Input>, clock: Arc<dyn Clock>, shared: Arc<Shared>) {
+    spawn_named(TICK_THREAD, move || {
+        // Per-thread CPU every 10 s (status `pipeline.threads`); its cost is this thread's.
+        let mut sampler = crate::sampler::Sampler::default();
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            if !send_now(&tx, Input::Tick(clock.mono_us())) {
+                return;
+            }
+            if let Some(table) = sampler.second() {
+                *shared.threads.lock().expect("threads") = Some(table);
+            }
+        }
+    });
+}
+
+/// What the batches did, for `counters.engine` of [`crate::tune`].
+static PASSES: AtomicU64 = AtomicU64::new(0);
+static PASS_INPUTS: AtomicU64 = AtomicU64::new(0);
+static PASS_MAX_INPUTS: AtomicU64 = AtomicU64::new(0);
+
 /// Runs the engine on the camera until the queue closes or `stop` is set (checked at least
-/// every 200 ms). `tx`/`rx` is the engine queue (made with [`queue`]); the socket server sends
-/// commands into `tx` too. The caller shuts the engine down afterwards.
+/// every 200 ms, and before every input). `tx`/`rx` is the engine queue (made with [`queue`]);
+/// the socket server sends commands into `tx` too. The caller shuts the engine down
+/// afterwards.
 pub fn run_threads(
     engine: &mut Engine,
     clock: Arc<dyn Clock>,
@@ -610,51 +750,58 @@ pub fn run_threads(
     start_media_feeds(src.video, src.audio, &tx, Some(&engine.live));
     // The media comes through feed threads: the ledger starts from their counters.
     engine.ledger_from_feeds();
-    if let Some(mut g) = src.gps {
-        feed(
-            GPS_FEED,
-            GPS_SLOT,
-            tx.clone(),
-            move || g.next_line(),
-            |(t, l)| Input::Gps(t, l),
-        );
-    }
-    if let Some(mut m) = src.motion {
-        feed(
-            MOTION_FEED,
-            MOTION_SLOT,
-            tx.clone(),
-            move || m.next_sample(),
-            Input::Motion,
-        );
-    }
-    if let Some(mut p) = src.pmu {
-        feed(
-            PMU_FEED,
-            PMU_SLOT,
-            tx.clone(),
-            move || p.next_event(),
-            |(t, e)| Input::Pmu(t, e),
-        );
-    }
-    let ticker = tx.clone();
-    let shared = engine.shared.clone();
-    spawn_named(TICK_THREAD, move || {
-        // Per-thread CPU every 10 s (status `pipeline.threads`); its cost is this thread's.
-        let mut sampler = crate::sampler::Sampler::default();
-        loop {
-            std::thread::sleep(Duration::from_secs(1));
-            if ticker.send(Input::Tick(clock.mono_us())).is_err() {
-                return;
-            }
-            if let Some(table) = sampler.second() {
-                *shared.threads.lock().expect("threads") = Some(table);
+    start_sensor_feeds(src.gps, src.motion, src.pmu, &tx);
+    start_tick(tx, clock, engine.shared.clone());
+    crate::sys::set_io_priority(crate::sys::IoPriority::Recording);
+    TUNE.on_change("engine", bell::ring_engine);
+    TUNE.add_counters("engine", || {
+        json!({
+            "passes": PASSES.load(Ordering::Relaxed),
+            "inputs": PASS_INPUTS.load(Ordering::Relaxed),
+            "max_inputs": PASS_MAX_INPUTS.load(Ordering::Relaxed),
+            "rings": bell::rings(),
+            "given_up": NO_BATCHES.load(Ordering::Relaxed),
+        })
+    });
+    run_engine(engine, &rx, stop, bell::engine(), || {
+        Duration::from_millis(u64::from(batch_ms()))
+    });
+}
+
+/// The engine's loop on the camera, until the queue is gone or `stop` is set: with `batch` 0 it
+/// takes each input as it comes, otherwise one pass ([`take_batch`]) per `batch` at most,
+/// unless the bell rings. `batch` is asked before every pass. ([`run_threads`] passes what the
+/// switch says; the tests a batch so long that whoever is not answered at once is not answered.)
+///
+/// Without a bell, or with one that cannot be waited for, batches are given up for good: said
+/// once in the log, and each input is taken as it comes.
+pub fn run_engine(
+    engine: &mut Engine,
+    rx: &Receiver<Input>,
+    stop: &AtomicBool,
+    bell: io::Result<&Bell>,
+    batch: impl Fn() -> Duration,
+) {
+    let mut bell = bell;
+    while !stop.load(Ordering::SeqCst) {
+        let limit = batch();
+        if !limit.is_zero() && !engine.takes_each_input() && !NO_BATCHES.load(Ordering::Relaxed) {
+            let pass = match &bell {
+                Ok(bell) => take_batch(engine, rx, stop, bell, limit),
+                Err(e) => Err(io::Error::new(e.kind(), format!("no bell: {e}"))),
+            };
+            match pass {
+                Ok(true) => continue,
+                Ok(false) => return,
+                Err(e) => {
+                    eprintln!(
+                        "recorderd: engine_batch_ms: {e}; the engine wakes for each input again"
+                    );
+                    NO_BATCHES.store(true, Ordering::Relaxed);
+                    bell = Err(e);
+                }
             }
         }
-    });
-    drop(tx);
-    crate::sys::set_io_priority(crate::sys::IoPriority::Recording);
-    while !stop.load(Ordering::SeqCst) {
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(input) => {
                 dequeued(&input);
@@ -666,8 +813,49 @@ pub fn run_threads(
     }
 }
 
-/// The engine queue.
+/// One pass of the engine with `engine_batch_ms`: takes everything the queue holds, then
+/// waits for the bell, at most `limit`. False when the queue is gone. An error: the bell
+/// cannot be waited for.
+///
+/// Who needs the engine sends first and rings then ([`send_now`]); a stop is set before its
+/// ring too. So no wake-up is lost on the way to the wait ([`Bell::pass`] says why). What is
+/// sent without a ring waits for the end of the batch, `limit` at most.
+fn take_batch(
+    engine: &mut Engine,
+    rx: &Receiver<Input>,
+    stop: &AtomicBool,
+    bell: &Bell,
+    limit: Duration,
+) -> io::Result<bool> {
+    let mut taken = 0u64;
+    let mut gone = false;
+    let waited = bell.pass(limit, || {
+        while !stop.load(Ordering::SeqCst) {
+            match rx.try_recv() {
+                Ok(input) => {
+                    dequeued(&input);
+                    engine.handle(input);
+                    taken += 1;
+                }
+                Err(e) => {
+                    gone = e == TryRecvError::Disconnected;
+                    // Not while the engine takes each input as it comes.
+                    return !gone && !engine.takes_each_input();
+                }
+            }
+        }
+        false
+    });
+    PASSES.fetch_add(1, Ordering::Relaxed);
+    PASS_INPUTS.fetch_add(taken, Ordering::Relaxed);
+    PASS_MAX_INPUTS.fetch_max(taken, Ordering::Relaxed);
+    waited.map(|()| !gone)
+}
+
+/// The engine queue. Its bell is made here, before anybody can send into it; without one
+/// ([`run_threads`] says so) the engine wakes for each input.
 pub fn queue() -> (SyncSender<Input>, Receiver<Input>) {
+    let _ = bell::engine();
     mpsc::sync_channel(QUEUE)
 }
 

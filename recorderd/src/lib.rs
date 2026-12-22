@@ -19,6 +19,7 @@
 //! - [`presence`]: whether a rear camera is on the cable (CAMERA-ISSUES R19).
 //! - [`labrestart`]: forced restarts of a camera's chain, for bench runs.
 //! - [`tune`]: the switches of the CPU work (`run --tune`, `lab_tune`).
+//! - [`bell`]: what wakes the engine between two batches (`engine_batch_ms`).
 //! - [`live`], [`ipc`]: live view and the local socket camweb uses.
 //! - `crypto` (feature `encryption`): the S7 prototype.
 //! - [`abcrops`]: side-by-side crops for the picture A/B harness (Mac side).
@@ -27,6 +28,7 @@
 
 pub mod abcrops;
 pub mod activity;
+pub mod bell;
 pub mod clip;
 #[cfg(feature = "encryption")]
 pub mod crypto;

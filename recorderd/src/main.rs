@@ -1116,8 +1116,8 @@ mod camera {
                         || card.mounted(),
                         |e| {
                             eprintln!("recorderd: card {e:?}");
-                            tx.send(recorderd::engine::Input::Pmu(clock.mono_us(), e))
-                                .is_ok()
+                            let event = recorderd::engine::Input::Pmu(clock.mono_us(), e);
+                            recorderd::runner::send_now(&tx, event)
                         },
                         &recorderd::sys::STOP,
                         Duration::from_secs(1),
@@ -1184,6 +1184,7 @@ mod camera {
                 .spawn(move || {
                     std::thread::sleep(Duration::from_secs(s));
                     recorderd::sys::STOP.store(true, Ordering::SeqCst);
+                    recorderd::bell::ring_engine();
                 })
                 .expect("thread");
         }
