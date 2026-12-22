@@ -100,6 +100,23 @@ fn home(data_dir: &Path) -> PathBuf {
     }
 }
 
+/// What changes when `device.json` is written again: inode, time of change, length. `None`
+/// while there is no such file.
+pub type Stamp = Option<(u64, i64, i64, u64)>;
+
+/// The [`Stamp`] of the `device.json` in use, for one `stat`: camweb replaces the file at a
+/// factory reset.
+pub fn stamp(data_dir: &Path) -> Stamp {
+    use std::os::unix::fs::MetadataExt as _;
+    let m = std::fs::symlink_metadata(home(data_dir).join(DEVICE_FILE)).ok()?;
+    Some((m.ino(), m.ctime(), m.ctime_nsec(), m.len()))
+}
+
+/// Reads the `device.json` that [`stamp`] is of, and no other.
+pub fn reload(data_dir: &Path) -> io::Result<Identity> {
+    read(&home(data_dir).join(DEVICE_FILE))
+}
+
 /// Loads an existing identity (`NotFound` if the camera has none yet).
 pub fn load(data_dir: &Path) -> io::Result<Identity> {
     read(&home(data_dir).join(DEVICE_FILE)).or_else(|_| read(&data_dir.join(DEVICE_FILE)))

@@ -34,6 +34,17 @@ const K_BLOB: u8 = 0x12;
 const MAX_FRAME: usize = 4 << 20;
 /// How long one call may take (recorderd answers engine calls within its tick).
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the ones may take that move or delete clips: recorderd answers when the card has
+/// done them all, and gives up after 30 s itself. The app waits 40 s.
+const CARD_TIMEOUT: Duration = Duration::from_secs(35);
+
+/// How long recorderd may take to answer `op`.
+pub fn answer_timeout(op: &str) -> Duration {
+    match op {
+        "not_event" | "delete" => CARD_TIMEOUT,
+        _ => TIMEOUT,
+    }
+}
 
 /// The features recorderd adds to Phase 1's (`hello.features`).
 pub const FEATURES: &[&str] = &["still", "thumbs", "moments", "not_event", "incident"];
@@ -139,7 +150,8 @@ impl Recorder {
     pub fn call_with_body(&self, req: &Value) -> Result<(Value, Option<Vec<u8>>), CallError> {
         let un = |e: std::io::Error| CallError::Unavailable(e.to_string());
         let mut s = UnixStream::connect(&self.socket).map_err(un)?;
-        s.set_read_timeout(Some(TIMEOUT)).map_err(un)?;
+        let op = req.get("op").and_then(Value::as_str).unwrap_or("");
+        s.set_read_timeout(Some(answer_timeout(op))).map_err(un)?;
         s.set_write_timeout(Some(TIMEOUT)).map_err(un)?;
         write_frame(&mut s, K_REQUEST, req.to_string().as_bytes()).map_err(un)?;
         let (kind, body) = read_frame(&mut s).map_err(un)?;

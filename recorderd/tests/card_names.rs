@@ -478,6 +478,8 @@ mod renames {
         let (sd, data) = (dir.join("sd"), dir.join("data"));
         let mut spec = common::spec(70);
         spec.impacts = vec![(65_000_000, 3.0)];
+        // The trace is of this thread's steps.
+        spec.writer_thread = false;
         let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
         let mut engine = env.engine;
         let (_tx, rx) = recorderd::runner::queue();
