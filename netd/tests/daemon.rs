@@ -187,6 +187,73 @@ fn a_crashing_hostapd_is_restarted_then_the_next_channel_is_used() {
     assert_eq!(n.status()["hotspot"]["channel"], 40);
 }
 
+/// udhcpd dying leaves the hotspot up and phones without an address: it is started again at
+/// once, then ever less often while it keeps dying, and logged once.
+#[test]
+fn a_dead_udhcpd_is_started_again() {
+    let sys = camera(false);
+    let n = netd(&sys, Config::default());
+    n.start();
+    n.take_log();
+    let tick = |secs: u64| {
+        for _ in 0..secs {
+            sys.advance(1);
+            n.tick();
+        }
+    };
+    tick(5);
+    assert!(n.take_log().is_empty(), "nothing to do while it runs");
+    sys.clear_log();
+    sys.crash("/usr/sbin/udhcpd");
+    tick(1);
+    assert_eq!(running(&sys, "/usr/sbin/udhcpd"), 1);
+    assert_eq!(running(&sys, "/usr/sbin/hostapd"), 1);
+    assert!(
+        cmds(&sys, "spawn: /usr/sbin/hostapd").is_empty(),
+        "hostapd is left alone"
+    );
+    assert_eq!(n.status()["hotspot"]["state"], "up");
+    tick(20);
+    assert_eq!(
+        n.take_log(),
+        ["udhcpd: died; starting it again", "udhcpd: running again"]
+    );
+    // It exits at once every time: after 0, 5, 10, 20, 40, 60, 60 s.
+    sys.on("/usr/sbin/udhcpd -f", |_| CmdOutput::failure(1, "no"));
+    sys.clear_log();
+    sys.crash("/usr/sbin/udhcpd");
+    tick(200);
+    assert_eq!(cmds(&sys, "spawn: /usr/sbin/udhcpd").len(), 7);
+    assert_eq!(n.take_log(), ["udhcpd: died; starting it again"]);
+    sys.on_ok("/usr/sbin/udhcpd -f", "");
+    tick(125);
+    assert_eq!(running(&sys, "/usr/sbin/udhcpd"), 1);
+    assert_eq!(n.take_log(), ["udhcpd: running again"]);
+}
+
+#[test]
+fn a_dead_udhcpc_is_started_again_while_the_supplicant_runs() {
+    let sys = camera(true);
+    sys.on_ok("/usr/sbin/iw dev wlan0 interface add", "");
+    let n = netd(&sys, Config::default());
+    n.start();
+    sys.advance(1);
+    n.tick();
+    assert_eq!(running(&sys, "/sbin/udhcpc"), 0, "no home network");
+    n.home_set("Home", "correct horse battery", true).unwrap();
+    assert_eq!(running(&sys, "/sbin/udhcpc -f -i wlan1"), 1);
+    sys.crash("/sbin/udhcpc");
+    sys.advance(1);
+    n.tick();
+    assert_eq!(running(&sys, "/sbin/udhcpc -f -i wlan1"), 1);
+    // Nothing for it to do without wpa_supplicant.
+    sys.crash("/sbin/udhcpc");
+    sys.crash("/usr/sbin/wpa_supplicant");
+    sys.advance(10);
+    n.tick();
+    assert_eq!(running(&sys, "/sbin/udhcpc"), 0);
+}
+
 #[test]
 fn rotation_is_saved_first_and_applied_later() {
     let sys = camera(false);

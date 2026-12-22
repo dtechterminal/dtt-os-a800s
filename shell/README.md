@@ -42,7 +42,7 @@ fills them with real values; `src/shell.rs` decides which one is up.
 | Start check | once, after the boot screen, for 10 s or until a key or the car moves | `StartCheck`: READY, both cameras with resolution, CARD (% full, GB free), GPS (fix), PARKING (powerd guard) | any key continues |
 | Moving | faster than 2 m/s (7.2 km/h) | the view chosen under Device › Screen › View (or `driving_view`): **Live** (`DriveLive`: video, band with clock and speed, rear frame), **Speed** (`DriveSpeed`), **Clock** (`Moving`, `MovingNight` 19:00–07:00), **Off** (panel off). Clock and Speed carry the note `REAR CAMERA NOT RECORDING`, `LOWERED FOR HEAT`… (the `Moving` board's rules). No key labels, unless the app's *Buttons while driving* is Shown (`driving_keys`, below) | every key saves the moment (`mark`), even with the panel off |
 | Stopped | 3 s at or under 2 m/s, or no fix | `StoppedLive` (Live view: the picture stays, rear frame above the keys) or `Stopped` (trip: duration and saves, the trip tape with saved moments, card and heat) | Photo · Save · Mic · Menu; hold Photo: the rear camera (below) |
-| Parked | powerd `power.parking` | `Parked`: trip, parking guard line; dark again 30 s after a key | – · – · Guard (powerd `parking.enabled`) · Menu |
+| Parked | powerd `power.parking` | `Parked`: trip, parking guard line; dark again 30 s after a key | – · – · Guard (powerd `parking.enabled`; turned off here, the camera switches off after 10 s) · Menu |
 
 **Buttons while driving** (`driving_keys`, owner 20 Dec 2026: "the menu buttons should usually
 hide when the car is moving; give this option in the app"). Hidden by default; set only from the
@@ -198,7 +198,10 @@ not answer.
 7. **Screen off after a timeout.** *Device › Screen › Sleep* (never, 30 s, 1, 3, 10 min); off
    while moving in the Off view; off when parked (30 s after a key press); the power key toggles
    it. The first press on a dark screen only wakes it, except while moving, where it saves the
-   moment. Signals, pairing, approvals and shutdowns wake it. Performance is exempt while it is
+   moment. Signals, pairing, approvals, shutdowns and a new reason for NOT RECORDING wake it.
+   NOT RECORDING and TEST RUNNING keep it on, but obey the power key (which closes NOT RECORDING
+   as any other key does, so moving, the next key saves the moment), and a parked camera with a
+   card fault goes dark after the 30 s too. Performance is exempt while it is
    busy (a test waiting, armed or timing, a lap session open, or a result for 60 s): the car
    moving does not close its screens (it closes every other menu), so neither the timer nor the
    Off view blanks a run. Once it is not busy and the car still moves, its screens close (a test
@@ -212,12 +215,12 @@ Everything outside the process is behind two traits, `Display` (frame buffer) an
 | What | Path | Direction | Contract |
 |---|---|---|---|
 | Frame buffer | `/dev/fb0` | write | 896×512, two pages by panning (`FBIOPAN_DISPLAY`), `FBIOBLANK` for screen off |
-| Keys | `/dev/input/eventN` named `adc-keys` (camera: `soc:adc-keys`, `event0`) | read | `EV_KEY` press/release; repeats ignored; key map in settings (defaults from the camera: 139, 103, 108, 28 left to right, 116 power). Power: a press turns the screen off or on; held 3 s it sends powerd `shutdown` (the camera switches off; the stock UI did that on a press) |
+| Keys | `/dev/input/eventN` named `adc-keys` (camera: `soc:adc-keys`, `event0`) | read | `EV_KEY` press/release; repeats ignored; key map in settings (defaults from the camera: 139, 103, 108, 28 left to right, 116 power). Power: a press turns the screen off or on; held 3 s it sends powerd `shutdown` (the camera switches off; the stock UI did that on a press). A hold is timed by the kernel's event times (`EVIOCSCLOCKID`, monotonic), not by when the loop read them: the loop may have waited for a service's reply. If the driver refuses that clock, by the loop's time |
 | Zone file | `/data/camweb/utc_offset_s` (`zone_file`) | read (at start, then every 2 s) | Seconds east of UTC (CONTRACTS "Camera clock"). The system clock holds UTC; the clock in the corner of every screen, the date, night hours and trip times are UTC plus this, from boot and without a phone. No file: UTC |
 | camweb display file | `/tmp/camweb-display.json` | read (checked every 250 ms) | `pairing.state`, `qr`, `code`, `code_expires_in_s`, `attempts_left`, `ssid_suffix`, `approval {state, client_name, check_code}`, `web_login`, `ssid`, `uptime_ms` |
 | camweb control | `/tmp/camweb.ctl` (the image runs camweb with `/run/dtt/camweb.ctl`: `--camweb-ctl`) | commands | `pair-open` (its reply's `ssid` and `passphrase` feed the code view), `pair-close`, `pair-approve`, `pair-deny`, `login-open`, `login-close`, `clients`, `revoke <kid>`, `forget-all`, `settings` and `setting <id> <value>` (front resolution, clip length), `wifi-details` → `{"ok":true,"ssid":…,"passphrase":…}` (on an error, the netd feed's) |
 | powerd | `/tmp/powerd.sock` | `subscribe`; `settings`, `set <id> <json>` | `thermal` and `power` sections and events (powerd/README.md). Phase 1: stockbridge |
-| recorderd (**proposed**) | `/tmp/recorderd.sock` | `subscribe`; `photo`, `mark`, `mic on\|off`, `video front+rear\|front+rear-high\|front\|rear\|off\|sleep` | `recording`, `cameras`, `sd`, `gps` sections; `gsensor`, `moment_marked`, `clip_saved` events. Phase 1: stockbridge |
+| recorderd (**proposed**) | `/tmp/recorderd.sock` | `subscribe`; `photo`, `mark`, `mic on\|off`, `video front+rear\|front+rear-high\|front\|rear\|off\|sleep` | `recording`, `cameras`, `sd`, `gps` sections; `gsensor`, `moment_marked`, `clip_saved` events. recorderd's reply to `mark` names the moment (`moment_id`), so its `moment_marked` 30 s later and the `clip_saved` of its clips are not shown as another save; stockbridge gives no id, and a `moment_marked` within 10 s of a key is that key's. Phase 1: stockbridge |
 | netd (**proposed**) | `/tmp/netd.sock` | `subscribe`; `wifi-details` | `wifi` section, with the additive `hotspot` {`ssid`, `state`} and `home.ip`. Phase 1: stockbridge |
 | perfd | `/tmp/perfd.sock` (`--perfd`) | `subscribe live` (reconnects quietly every 2 s while perfd is stopped: it runs on demand); `hold shell 30` every 10 s while a Performance screen shows, `release shell` when it closes (the hold is what keeps an on-demand perfd running; it exits 120 s after the last one); when the hold finds no perfd, the supervisor's `{"op":"start","name":"perfd"}` (at most every 10 s) and the hold again every second until it answers; `arm`, `cancel`, `line set`, `lap start\|stop`, `speed reset`, `results 8` | `performance` section, `sample` lines (speed, timer and lap drawn at once on the Live, Test and Laps views; the rest once a second), `performance_result` events (CONTRACTS "perfd socket") |
 | speedcamd | `/tmp/speedcam.sock` (`--speedcam`) | `subscribe` | `speedcam` section {`enabled`, `cameras`, `voice`, `gps`, `alert` {`distance_m`, `type`, `limit_kmh`} or null} (CONTRACTS "Speed cameras") |

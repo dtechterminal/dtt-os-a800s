@@ -92,6 +92,9 @@ pub struct Fakes {
     /// Layouts recorderd refuses for now (`video` answers `unavailable`): the rear full screen
     /// while the rear camera restarts or its preview failed (`run --display-rear`).
     pub unavailable: Vec<&'static str>,
+    /// The id of the next marked moment, as recorderd gives in its `mark` reply; `None`:
+    /// stockbridge, which gives none.
+    pub next_moment: Option<u64>,
     /// Mic state.
     pub mic: bool,
     /// camweb's clip watermark (the DTT OS logo).
@@ -136,6 +139,7 @@ impl Default for Fakes {
             no_display: false,
             unsupported: Vec::new(),
             unavailable: Vec::new(),
+            next_moment: None,
             mic: true,
             watermark: true,
             powerd: json!({"parking.enabled": true, "parking.delay_s": 300, "parking.max_h": 24,
@@ -389,6 +393,11 @@ impl Fakes {
                     .push(json!({"recording": {"state": "recording", "mode": "normal",
                     "audio": self.mic, "since": "2026-12-18T08:58:37Z", "event_active": false}}));
                 json!({"ok": true})
+            }
+            (Service::Recorderd, "mark") if self.next_moment.is_some() => {
+                let id = self.next_moment.unwrap_or(1);
+                self.next_moment = Some(id + 1);
+                json!({"ok": true, "moment_id": id, "clip_ids_pending": true})
             }
             (Service::Recorderd, "photo") | (Service::Recorderd, "mark") => json!({"ok": true}),
             (Service::Powerd, "settings") => json!({"ok": true, "settings": self.powerd}),

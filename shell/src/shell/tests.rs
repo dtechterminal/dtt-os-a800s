@@ -105,6 +105,13 @@ fn the_screen_shows_local_time_from_the_zone_file() {
     });
     assert_eq!(s.shell.clock.as_deref(), Some("04:30"));
     assert_eq!(views::date(s.shell.local_s(1_797_548_400)), "18 DEC");
+    // The SAVED banner too.
+    let now = Now {
+        mono_ms: 4500,
+        unix_s: 1_797_548_400,
+    };
+    s.shell.on_event(&json!({"kind": "gsensor"}), now);
+    assert!(has(&s, "04:30 · an impact"), "{:?}", texts(&s));
 }
 
 /// The sections stockbridge publishes on the camera in Phase 1 (stockbridge tests and the
@@ -232,6 +239,161 @@ fn moving_every_key_saves_and_stopping_brings_the_keys() {
     status(&mut s, json!({"gps": {"fix": "3d", "speed_mps": 12.0}}));
     s.advance(s.t + 1_000);
     assert_eq!(*s.shell.screen(), Screen::Home);
+}
+
+/// recorderd names the moment in its reply, sends `moment_marked` once the 30 s after it are
+/// written, and `clip_saved` when its last clip closes: one key is one banner and one save.
+#[test]
+fn a_mark_in_a_recorderd_boot_is_saved_once() {
+    let st = Settings {
+        driving_view: DrivingView::Off,
+        ..Settings::default()
+    };
+    let mut s = Sim::new(PixelFormat::Argb4444, st);
+    recording(&mut s, "ok", 20.0);
+    s.fakes.borrow_mut().next_moment = Some(7);
+    press(&mut s, Key::K2);
+    s.advance(s.t + 5_000);
+    press(&mut s, Key::K3);
+    assert_eq!(s.shell.saved.len(), 2);
+    s.advance(s.t + 26_000);
+    assert!(!s.panel.borrow().on);
+    for (id, clips) in [
+        (7, json!(["Event/EV20261218-090012-000502"])),
+        (
+            8,
+            json!([
+                "Event/EV20261218-090012-000502",
+                "Event/EV20261218-090312-000503"
+            ]),
+        ),
+    ] {
+        event(
+            &mut s,
+            json!({"kind": "moment_marked", "moment_id": id, "clip_ids": clips}),
+        );
+        assert!(!s.panel.borrow().on, "no banner for the key's own mark");
+        s.advance(s.t + 5_000);
+    }
+    s.advance(s.t + 100_000);
+    event(
+        &mut s,
+        json!({"kind": "clip_saved", "category": "Event",
+                "clip_id": "Event/EV20261218-090312-000503"}),
+    );
+    assert!(!s.panel.borrow().on, "nor for its clip");
+    assert_eq!(s.shell.saved.len(), 2);
+    assert!(s.shell.pending_marks.is_empty());
+    // A mark from the app, and an event clip of nobody's here, are new.
+    event(
+        &mut s,
+        json!({"kind": "moment_marked", "moment_id": 9, "clip_ids": []}),
+    );
+    assert!(s.panel.borrow().on);
+    assert_eq!(s.shell.saved.len(), 3);
+    s.advance(s.t + 100_000);
+    event(
+        &mut s,
+        json!({"kind": "clip_saved", "category": "Event",
+                "clip_id": "Event/EV20261218-091012-000509"}),
+    );
+    assert_eq!(s.shell.saved.len(), 4);
+}
+
+/// A mark from the app soon after a key's is told apart by its id.
+#[test]
+fn an_app_mark_beside_a_key_mark_shows() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 20.0);
+    s.fakes.borrow_mut().next_moment = Some(7);
+    press(&mut s, Key::K2);
+    event(
+        &mut s,
+        json!({"kind": "moment_marked", "moment_id": 6, "clip_ids": []}),
+    );
+    assert_eq!(s.shell.saved.len(), 2);
+}
+
+/// A feed line or the supervisor's reply handled just before the timer, in the pass that
+/// crosses a second, does not take that second's tick away.
+#[test]
+fn a_status_in_the_same_pass_does_not_eat_the_second() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    let at = |ms: u64| Now {
+        mono_ms: ms,
+        unix_s: 1_797_643_900 + (ms / 1000) as i64,
+    };
+    s.shell.on_timer(at(5_900));
+    s.shell
+        .on_status(&json!({"gps": {"fix": "3d", "speed_mps": 13.9}}), at(6_002));
+    s.shell.on_timer(at(6_002));
+    assert_eq!(s.shell.shown_speed, Some(13.9));
+    // Still once a second.
+    s.shell
+        .on_status(&json!({"gps": {"fix": "3d", "speed_mps": 14.9}}), at(6_500));
+    s.shell.on_timer(at(6_500));
+    assert_eq!(s.shell.shown_speed, Some(13.9));
+}
+
+/// Key events read after the loop waited for a slow reply: the hold is timed by when the key
+/// moved, not by when the loop read it.
+#[test]
+fn a_slow_loop_does_not_turn_a_tap_into_a_hold() {
+    let at = |s: &Sim, ms: u64| Now {
+        mono_ms: s.t + ms,
+        unix_s: 1_797_643_900,
+    };
+    // Moving, a 150 ms tap whose release is read 1.2 s after the press: the moment is saved.
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 20.0);
+    s.shell.on_key_at(Key::K2, true, s.t, at(&s, 0));
+    s.shell.on_key_at(Key::K2, false, s.t + 150, at(&s, 1_200));
+    assert!(sent(&s, "Recorderd mark"));
+    // A power tap read 3.3 s late: the panel goes off, not the camera.
+    s.advance(s.t + 5_000);
+    s.shell.on_key_at(Key::Power, true, s.t, at(&s, 0));
+    s.shell
+        .on_key_at(Key::Power, false, s.t + 150, at(&s, 3_300));
+    assert!(!sent(&s, "Powerd shutdown"));
+    assert!(!s.panel.borrow().on);
+    // An event from after `now` counts as now: a hold stays a hold.
+    s.advance(s.t + 5_000);
+    press(&mut s, Key::Power);
+    assert!(s.panel.borrow().on);
+    s.shell.on_key_at(Key::Power, true, s.t + 9_000, at(&s, 0));
+    s.shell
+        .on_key_at(Key::Power, false, s.t + 9_100, at(&s, 1_000));
+    assert!(s.panel.borrow().on);
+}
+
+/// The loop waited through the third second of a real hold: the next report switches off, once.
+#[test]
+fn a_power_hold_counts_when_the_third_second_was_missed() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 0.0);
+    let offs = |s: &Sim| {
+        s.fakes
+            .borrow()
+            .commands
+            .iter()
+            .filter(|c| *c == "Powerd shutdown")
+            .count()
+    };
+    for hold in 1..=2 {
+        let t0 = s.t;
+        let at = |ms: u64| Now {
+            mono_ms: t0 + ms,
+            unix_s: 1_797_643_900,
+        };
+        s.shell.on_key(Key::Power, true, at(0));
+        s.shell.on_timer(at(2_900));
+        s.shell.on_timer(at(4_100));
+        assert_eq!(offs(&s), hold);
+        s.shell.on_timer(at(5_100));
+        s.shell.on_key(Key::Power, false, at(5_200));
+        assert_eq!(offs(&s), hold, "once per hold");
+        s.t += 6_000;
+    }
 }
 
 #[test]
@@ -456,6 +618,135 @@ fn not_recording_until_a_key_and_again_for_a_new_reason() {
     assert!(!has(&s, "NOT RECORDING"), "the same reason stays dismissed");
     status(&mut s, json!({"sd": {"state": "missing"}}));
     assert!(has(&s, "No card"));
+}
+
+/// A recorderd boot with the card pulled: recorderd keeps `recording` and the cameras `ok`,
+/// and only its `sd` section (with a latency that has a fraction) says that nothing is saved.
+#[test]
+fn a_pulled_card_in_a_recorderd_boot_is_a_hazard() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 13.0);
+    assert_eq!(s.shell.cams(), [Cam::Recording, Cam::Recording]);
+    status(
+        &mut s,
+        json!({"sd": {"state": "missing", "protected_bytes": 0, "write_latency_ms": 12.3,
+                "loop_ok": true}}),
+    );
+    assert!(
+        has(&s, "NOT RECORDING") && has(&s, "No card"),
+        "{:?}",
+        texts(&s)
+    );
+    press(&mut s, Key::K1);
+    assert!(!has(&s, "No card"), "until a key");
+    assert_eq!(s.shell.cams(), [Cam::Off, Cam::Off], "rings, not red dots");
+    // Back in: the hazard's reason is gone, the dots are red again.
+    status(
+        &mut s,
+        json!({"sd": {"state": "ok", "total_bytes": 128_000_000_000u64,
+                "free_bytes": 48_640_000_000u64, "write_latency_ms": 12.3}}),
+    );
+    assert_eq!(s.shell.cams(), [Cam::Recording, Cam::Recording]);
+    s.shell.push(Screen::Info(Info::Card));
+    assert!(has(&s, "Writes take 12 ms"), "{:?}", texts(&s));
+}
+
+fn event(s: &mut Sim, v: Value) {
+    let now = Now {
+        mono_ms: s.t,
+        unix_s: crate::sim::T0_UNIX + (s.t / 1000) as i64,
+    };
+    s.shell.on_event(&v, now);
+}
+
+const PARKED: &str =
+    r#"{"power": {"source": "acc", "acc": false, "parking": true, "battery": {"mv": 4000}}}"#;
+
+/// The power key puts out NOT RECORDING, the panel stays dark for the same fault and lights for
+/// a new one; an event with nothing to show does not light it.
+#[test]
+fn not_recording_obeys_the_power_key_until_a_new_fault() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 0.0);
+    status(&mut s, json!({"sd": {"state": "missing"}}));
+    assert!(has(&s, "No card"));
+    press(&mut s, Key::Power);
+    assert!(!s.panel.borrow().on, "dark after the power key");
+    status(&mut s, json!({"sd": {"state": "missing"}}));
+    s.advance(s.t + 5_000);
+    assert!(!s.panel.borrow().on, "the same fault");
+    event(
+        &mut s,
+        json!({"kind": "storage", "level": "warning", "reason": "slow_writes"}),
+    );
+    event(&mut s, json!({"kind": "heat", "step": 1}));
+    assert!(!s.panel.borrow().on, "nothing to show");
+    status(&mut s, json!({"sd": {"state": "error"}}));
+    assert!(s.panel.borrow().on, "a new fault lights the panel");
+    assert!(has(&s, "Card error"));
+    press(&mut s, Key::Power);
+    status(&mut s, json!({"sd": {"state": "ok"}}));
+    assert!(!s.panel.borrow().on);
+    // The panel off, recording: the card goes.
+    status(&mut s, json!({"sd": {"state": "missing"}}));
+    assert!(s.panel.borrow().on && has(&s, "No card"));
+}
+
+/// The power key closes NOT RECORDING and does not only hide it: moving with the panel dark,
+/// the first key saves the moment, and the panel stays dark.
+#[test]
+fn a_key_saves_the_moment_after_the_power_key_closed_the_hazard() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 20.0);
+    status(&mut s, json!({"sd": {"state": "error"}}));
+    assert_eq!(s.shell.mode(), Mode::Moving);
+    // A banner waits under the hazard: the power key does not light the panel for it.
+    status(&mut s, json!({"thermal": {"step": 1}}));
+    assert!(s.shell.signal.is_some() && has(&s, "Card error"));
+    press(&mut s, Key::Power);
+    assert!(!s.panel.borrow().on);
+    assert!(!sent(&s, "Recorderd mark"));
+    press(&mut s, Key::K2);
+    assert!(sent(&s, "Recorderd mark"), "the first key");
+}
+
+/// recorderd reports `slow` while a card error still stands: when the slowness ends, the fault
+/// the driver closed is not a new one.
+#[test]
+fn a_slow_spell_does_not_bring_a_closed_card_error_back() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 13.0);
+    status(&mut s, json!({"sd": {"state": "error"}}));
+    press(&mut s, Key::K2);
+    for state in ["slow", "error", "slow", "error"] {
+        status(&mut s, json!({"sd": {"state": state}}));
+        assert!(!has(&s, "Card error"), "{state}");
+    }
+    status(&mut s, json!({"sd": {"state": "ok"}}));
+    status(&mut s, json!({"sd": {"state": "error"}}));
+    assert!(has(&s, "Card error"), "after a good card it is new");
+    // A missing card is a fault of its own, whatever came before.
+    status(&mut s, json!({"sd": {"state": "slow"}}));
+    status(&mut s, json!({"sd": {"state": "missing"}}));
+    assert!(has(&s, "No card"));
+}
+
+#[test]
+fn a_card_fault_does_not_keep_a_parked_camera_lit() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 0.0);
+    status(&mut s, json!({"sd": {"state": "missing"}}));
+    status(&mut s, serde_json::from_str(PARKED).unwrap());
+    assert_eq!(s.shell.mode(), Mode::Parked);
+    s.advance(s.t + 29_000);
+    assert!(s.panel.borrow().on && has(&s, "No card"));
+    s.advance(s.t + 2_000);
+    assert!(!s.panel.borrow().on, "dark 30 s after parking");
+    // A key shows it again, for 30 s.
+    press(&mut s, Key::K2);
+    assert!(s.panel.borrow().on && has(&s, "No card"));
+    s.advance(s.t + 31_000);
+    assert!(!s.panel.borrow().on);
 }
 
 #[test]
@@ -849,6 +1140,11 @@ fn cardv_stopped_for_a_test_shows_test_running() {
     press(&mut s, Key::K4);
     assert!(!sent(&s, "Recorderd mark"));
     assert!(has(&s, "TEST RUNNING"));
+    // The power key puts the panel out, and lights it again.
+    press(&mut s, Key::Power);
+    assert!(!s.panel.borrow().on);
+    press(&mut s, Key::Power);
+    assert!(s.panel.borrow().on && has(&s, "TEST RUNNING"));
     // The age counts on from the first sighting.
     s.advance(s.t + 120_000);
     supervisor(

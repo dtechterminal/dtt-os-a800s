@@ -42,6 +42,11 @@ pub enum Service {
 pub trait Ctl {
     /// Sends `cmd` to `to` and returns the reply.
     fn send(&mut self, to: Service, cmd: &str) -> io::Result<Value>;
+    /// [`Ctl::send`] for a question that can be asked again later: gives up early, so a busy
+    /// service does not hold up the keys and the clock.
+    fn ask(&mut self, to: Service, cmd: &str) -> io::Result<Value> {
+        self.send(to, cmd)
+    }
 }
 
 /// The frame buffer and panel.
@@ -359,6 +364,8 @@ pub struct Now {
 
 /// Keep the screen on this long after a key press while parked.
 const PARK_WAKE_MS: u64 = 30_000;
+/// The hazard screen's reason for `sd.state` `error`.
+const CARD_ERROR: &str = "Card error";
 /// Seconds the power key is held to switch the camera off (powerd `shutdown`).
 const POWER_OFF_HOLD_S: u32 = 3;
 /// Results such as "Paired with …".
@@ -392,8 +399,12 @@ const SAVED_MS: u64 = 2_000;
 const HEAT_MS: u64 = 4_000;
 /// A key's feedback line (`taking`, `saved`).
 const NOTE_MS: u64 = 3_000;
-/// recorderd's `moment_marked` for a mark made here arrives later (stockbridge polls every 5 s).
+/// The `moment_marked` for a mark made here arrives later. stockbridge gives no id and polls
+/// every 5 s: one this soon is the key's own. recorderd names the moment in its reply
+/// ([`Shell::pending_marks`]).
 const MARK_ECHO_MS: u64 = 10_000;
+/// How many clip ids of saved moments are remembered ([`Shell::moment_clips`]).
+const MOMENT_CLIPS: usize = 32;
 /// An event clip this soon after a saved moment is that moment's clip (30 s after the mark).
 const EVENT_ECHO_S: i64 = 90;
 
@@ -420,17 +431,30 @@ pub struct Shell {
     display: Box<dyn Display>,
     ctl: Box<dyn Ctl>,
     now: Now,
+    /// The second [`Shell::on_second`] last ran for; only [`Shell::on_timer`] writes it.
+    last_second: Option<u64>,
     shown_speed: Option<f64>,
     moving: bool,
     slow_since: Option<u64>,
     start_until: Option<u64>,
     signal: Option<(Signal, u64)>,
     saved: Vec<(i64, Saved)>,
+    /// When a key last marked a moment, if the recorder gave no id for it (stockbridge).
     last_mark_ms: Option<u64>,
+    /// Moments marked here whose `moment_marked` has not come: recorderd sends it once the 30 s
+    /// after the mark are written.
+    pending_marks: Vec<u64>,
+    /// Clips of moments already shown as saved: their `clip_saved` is not another one.
+    moment_clips: Vec<String>,
     heat_step: u8,
+    /// Why nothing was being recorded at the last status ([`Shell::not_recording`]).
+    fault: Option<&'static str>,
+    /// The hazard screen a key closed; it comes back for a new `fault`.
     dismissed: Option<&'static str>,
     photo_note: Option<(&'static str, u64)>,
     hold_s: Option<u32>,
+    /// This hold of the power key has sent `shutdown`.
+    power_off_sent: bool,
     last_input: u64,
     swallow: Option<Key>,
     force_off: bool,
@@ -517,6 +541,7 @@ impl Shell {
             display,
             ctl,
             now: Now::default(),
+            last_second: None,
             shown_speed: None,
             moving: false,
             slow_since: None,
@@ -524,13 +549,17 @@ impl Shell {
             signal: None,
             saved: Vec::new(),
             last_mark_ms: None,
+            pending_marks: Vec::new(),
+            moment_clips: Vec::new(),
             heat_step: 0,
+            fault: None,
             dismissed: None,
             photo_note: None,
             rear_note: None,
             rear_unsupported: false,
             inset_unsupported: false,
             hold_s: None,
+            power_off_sent: false,
             last_input: 0,
             swallow: None,
             force_off: false,
@@ -775,6 +804,13 @@ impl Shell {
 
     /// A key went down (`pressed`) or up.
     pub fn on_key(&mut self, key: Key, pressed: bool, now: Now) {
+        self.on_key_at(key, pressed, now.mono_ms, now);
+    }
+
+    /// [`Shell::on_key`] for an event read late: the key moved at `at_ms`, not after `now`. How
+    /// long it was held goes by that time, everything else by `now`. Else a tap during a slow
+    /// control call becomes a long press, and a power tap the hold that switches off.
+    pub fn on_key_at(&mut self, key: Key, pressed: bool, at_ms: u64, now: Now) {
         self.now = now;
         // While moving every key saves the moment, even with the panel off (the Off view).
         let saves = self.overlay().is_none()
@@ -793,7 +829,7 @@ impl Shell {
             return;
         }
         self.last_input = now.mono_ms;
-        for g in self.gestures.key(key, pressed, now.mono_ms) {
+        for g in self.gestures.key(key, pressed, at_ms.min(now.mono_ms)) {
             self.on_gesture(g);
         }
         self.render();
@@ -826,8 +862,18 @@ impl Shell {
             self.signal(Signal::Heat, HEAT_MS);
         }
         self.heat_step = step;
-        if self.not_recording().is_none() {
+        let fault = self.not_recording();
+        // recorderd says `slow` in place of `error` while both hold: not the end of the fault.
+        let slow = fault.is_none()
+            && self.fault == Some(CARD_ERROR)
+            && self.status.sd.as_ref().is_some_and(|s| s.state == "slow");
+        if fault != self.fault && !slow {
+            self.fault = fault;
             self.dismissed = None;
+            if fault.is_some() {
+                // A new fault lights a dark panel.
+                self.wake();
+            }
         }
         if !was_parked && self.mode() == Mode::Parked {
             self.refresh_powerd_settings();
@@ -895,7 +941,7 @@ impl Shell {
         }
         // Only recorderd's own refusal counts: a slow or lost reply (socket timeout) is tried
         // again at the next poll rather than taking the picture away for the rest of the boot.
-        if let Ok(r) = self.ctl.send(Service::Recorderd, v.cmd())
+        if let Ok(r) = self.ctl.ask(Service::Recorderd, v.cmd())
             && r["ok"] != true
         {
             // recorderd answers `{"error": {"code", "message"}}`.
@@ -970,10 +1016,23 @@ impl Shell {
         let echo = self
             .last_mark_ms
             .is_some_and(|t| now.mono_ms.saturating_sub(t) < MARK_ECHO_MS);
-        match ev["kind"].as_str().unwrap_or("") {
+        let kind = ev["kind"].as_str().unwrap_or("");
+        if matches!(kind, "gsensor" | "moment_marked") {
+            self.remember_clips(&ev["clip_ids"]);
+        }
+        match kind {
             "gsensor" => self.saved_signal(Saved::Impact),
             // A mark made here comes back from the recorder; a mark from the app is new.
-            "moment_marked" if !echo => self.saved_signal(Saved::Mark),
+            "moment_marked" => {
+                let own = ev["moment_id"]
+                    .as_u64()
+                    .and_then(|id| self.pending_marks.iter().position(|p| *p == id));
+                if let Some(i) = own {
+                    self.pending_marks.remove(i);
+                } else if !echo {
+                    self.saved_signal(Saved::Mark);
+                }
+            }
             "clip_saved" if ev["category"] == "Photo" => {
                 self.photo_note = Some(("saved", now.mono_ms + NOTE_MS));
             }
@@ -982,7 +1041,8 @@ impl Shell {
                     .saved
                     .last()
                     .is_some_and(|(t, _)| now.unix_s - t < EVENT_ECHO_S);
-                if !recent {
+                let known = self.moment_clips.iter().any(|c| ev["clip_id"] == **c);
+                if !recent && !known {
                     self.saved_signal(Saved::Event);
                 }
             }
@@ -994,7 +1054,8 @@ impl Shell {
                     Some(RESULT_MS),
                 );
             }
-            "heat" | "storage" => self.wake(),
+            // `heat` and `storage` have nothing of their own to show, so they do not light the
+            // panel: a heat step up and a card fault do, from the status (`on_status`).
             _ => {}
         }
         self.render();
@@ -1127,12 +1188,16 @@ impl Shell {
 
     /// Advances timers (gestures, signals, messages); call at [`Shell::next_deadline`].
     pub fn on_timer(&mut self, now: Now) {
-        let second = now.mono_ms / 1000 != self.now.mono_ms / 1000 || self.now == Now::default();
+        // Not judged by `self.now`: a key, a feed line or the supervisor's reply handled in the
+        // same pass has moved it into this second already.
+        let second = Some(now.mono_ms / 1000);
+        let new_second = second != self.last_second;
+        self.last_second = second;
         self.now = now;
         for g in self.gestures.tick(now.mono_ms) {
             self.on_gesture(g);
         }
-        if second {
+        if new_second {
             self.on_second();
         }
         if self.signal.is_some_and(|(_, t)| now.mono_ms >= t) {
@@ -1354,7 +1419,7 @@ impl Shell {
         }
         match self.status.sd.as_ref().map(|s| s.state.as_str()) {
             Some("missing") => return Some("No card"),
-            Some("error") => return Some("Card error"),
+            Some("error") => return Some(CARD_ERROR),
             Some("full") => return Some("Card full"),
             Some("needs_format") => return Some("Card needs formatting"),
             _ => {}
@@ -1413,9 +1478,15 @@ impl Shell {
         self.note(format!("gesture {g:?}"));
         // Holding the power key switches the camera off through powerd, on any screen (the stock
         // UI switched off on a press of it; a short press here only turns the screen off).
-        if g == Gesture::Holding(Key::Power, POWER_OFF_HOLD_S) {
-            let _ = self.call(Service::Powerd, "shutdown");
-            return;
+        // The first report at or past 3 s counts: a slow control call can skip the third second.
+        match g {
+            Gesture::Holding(Key::Power, s) if s >= POWER_OFF_HOLD_S && !self.power_off_sent => {
+                self.power_off_sent = true;
+                let _ = self.call(Service::Powerd, "shutdown");
+                return;
+            }
+            Gesture::Released(Key::Power) => self.power_off_sent = false,
+            _ => {}
         }
         match self.overlay() {
             Some(Overlay::Shutdown) => return,
@@ -1447,11 +1518,16 @@ impl Shell {
             }
             Some(Overlay::NotRecording(r)) => {
                 // Until a key press (`Dots-NotRecording`); it comes back for a new reason.
-                if let Gesture::Short(k) = g
-                    && k != Key::Power
-                {
+                if let Gesture::Short(k) = g {
                     self.dismissed = Some(r);
-                    return;
+                    if k != Key::Power {
+                        return;
+                    }
+                    // The power key also puts the panel out (below), now: not after a banner
+                    // that waited under the hazard. The recorder may still record (`error`), so
+                    // the hazard is closed, not hidden: on the dark panel the next key while
+                    // moving saves the moment.
+                    self.signal = None;
                 }
             }
             Some(Overlay::Hold(_)) | None => {}
@@ -1700,8 +1776,11 @@ impl Shell {
     /// Mark this moment: the white SAVED banner when the recorder took it.
     fn save_moment(&mut self) {
         match self.call(Service::Recorderd, "mark") {
-            Ok(_) => {
-                self.last_mark_ms = Some(self.now.mono_ms);
+            Ok(v) => {
+                match v["moment_id"].as_u64() {
+                    Some(id) => self.pending_marks.push(id),
+                    None => self.last_mark_ms = Some(self.now.mono_ms),
+                }
                 self.saved_signal(Saved::Mark);
             }
             Err(_) => self.message(
@@ -1711,6 +1790,18 @@ impl Shell {
                 Some(RESULT_MS),
             ),
         }
+    }
+
+    /// Keeps the clip ids of a saved moment, the newest [`MOMENT_CLIPS`] of them: the last of
+    /// its clips can close minutes after it.
+    fn remember_clips(&mut self, ids: &Value) {
+        for id in ids.as_array().into_iter().flatten() {
+            if let Some(id) = id.as_str() {
+                self.moment_clips.push(id.to_owned());
+            }
+        }
+        let old = self.moment_clips.len().saturating_sub(MOMENT_CLIPS);
+        self.moment_clips.drain(..old);
     }
 
     fn saved_signal(&mut self, what: Saved) {
@@ -2121,7 +2212,20 @@ impl Shell {
     // ------------------------------------------------------------ output
 
     fn wanted_on(&self) -> bool {
-        if self.overlay().is_some() || self.banner().is_some() {
+        let idle = self.now.mono_ms.saturating_sub(self.last_input);
+        match self.overlay() {
+            // States that may last: the power key puts them out, and a parked camera does not
+            // light the car for one. A new fault wakes the panel (`on_status`).
+            Some(Overlay::NotRecording(_) | Overlay::Paused) if self.force_off => return false,
+            Some(Overlay::NotRecording(_))
+                if self.mode() == Mode::Parked && idle >= PARK_WAKE_MS =>
+            {
+                return false;
+            }
+            Some(_) => return true,
+            None => {}
+        }
+        if self.banner().is_some() {
             return true;
         }
         if self.force_off {
@@ -2130,7 +2234,6 @@ impl Shell {
         if *self.screen() != Screen::Home {
             return true;
         }
-        let idle = self.now.mono_ms.saturating_sub(self.last_input);
         match self.mode() {
             Mode::Moving if self.settings.driving_view == DrivingView::Off => return false,
             Mode::Parked if idle >= PARK_WAKE_MS => return false,

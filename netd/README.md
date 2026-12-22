@@ -144,6 +144,7 @@ The integration tests cover:
 - fallback to 2.4 GHz with the same BSSID;
 - all channels failing: down, never open, and the 60 s retry;
 - a crash-looping hostapd moves to the next channel;
+- a dead udhcpd, and a dead udhcpc while wpa_supplicant runs, is started again: at once, then after 5 s doubling to 60 s while it keeps dying (the hotspot still counts as `up`);
 - rotation: saved first, applied later, never in events or logs, and a rotation that cannot be saved changes nothing;
 - the firewall applied against a fake kernel table;
 - single-interface home mode;

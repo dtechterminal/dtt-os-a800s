@@ -177,6 +177,21 @@ struct Follow {
     moved_to: Option<u32>,
 }
 
+/// udhcpd or udhcpc. Neither ends by itself; if one dies (killed for memory), phones join the
+/// hotspot and get no address, or home Wi-Fi loses its own at the next lease. [`Netd::keep`]
+/// starts it again.
+#[derive(Debug, Default)]
+struct Dhcp {
+    pid: Option<u32>,
+    /// The next start, not before this; a process that lives until then has recovered.
+    next: u64,
+    /// The wait after the last start by [`Netd::keep`]; 0 while it runs as it should.
+    wait_s: u64,
+}
+
+/// A DHCP process that dies again is started after 5 s, doubling to a minute.
+const DHCP_WAIT_S: (u64, u64) = (5, 60);
+
 struct Inner {
     /// The state netd runs with. Saved as is, except a home network set with `persist: false`
     /// ([`Inner::kept_home`]).
@@ -195,7 +210,7 @@ struct Inner {
     plan_idx: usize,
     hotspot: HotspotState,
     hostapd: Option<u32>,
-    udhcpd: Option<u32>,
+    udhcpd: Dhcp,
     failures: u32,
     /// Unix time a rotation is applied at.
     pending: Option<u64>,
@@ -204,7 +219,7 @@ struct Inner {
     supplicant: Option<u32>,
     /// The `freq_list` and `scan_freq` wpa_supplicant was started with.
     supplicant_freq: Option<u32>,
-    udhcpc: Option<u32>,
+    udhcpc: Dhcp,
     follow: Follow,
     home_ip: Option<(Ipv4Addr, u8)>,
     mdns: Option<mdns::Responder>,
@@ -275,13 +290,13 @@ impl Netd {
                 plan_idx: 0,
                 hotspot: HotspotState::Down,
                 hostapd: None,
-                udhcpd: None,
+                udhcpd: Dhcp::default(),
                 failures: 0,
                 pending: None,
                 retry_at: None,
                 supplicant: None,
                 supplicant_freq: None,
-                udhcpc: None,
+                udhcpc: Dhcp::default(),
                 follow: Follow::default(),
                 home_ip: None,
                 mdns: None,
@@ -392,8 +407,50 @@ impl Netd {
         }
     }
 
+    fn udhcpd_conf(&self) -> PathBuf {
+        self.cfg.run_dir.join("udhcpd.conf")
+    }
+
+    fn udhcpd_cmd(&self) -> Cmd {
+        Cmd::new(self.cfg.bins.udhcpd.display().to_string())
+            .arg("-f")
+            .arg(self.udhcpd_conf().display().to_string())
+    }
+
+    fn udhcpc_cmd(&self) -> Cmd {
+        Cmd::new(self.cfg.bins.udhcpc.display().to_string()).args([
+            "-f",
+            "-i",
+            self.cfg.home_iface.as_str(),
+            "-s",
+            &self.cfg.bins.udhcpc_script.display().to_string(),
+        ])
+    }
+
+    /// Starts a DHCP process that died again; logs the first death and the recovery only.
+    fn keep(&self, name: &str, cmd: Cmd, d: &mut Dhcp, log: &mut Vec<String>, now: u64) {
+        if d.pid.is_some_and(|p| self.sys().alive(p)) {
+            if d.wait_s > 0 && now >= d.next {
+                log.push(format!("{name}: running again"));
+                d.wait_s = 0;
+            }
+            return;
+        }
+        d.pid = None;
+        if d.wait_s > 0 && now < d.next {
+            return;
+        }
+        if d.wait_s == 0 {
+            log.push(format!("{name}: died; starting it again"));
+        }
+        d.wait_s = (d.wait_s * 2).clamp(DHCP_WAIT_S.0, DHCP_WAIT_S.1);
+        d.next = now + d.wait_s;
+        d.pid = self.sys().spawn(&cmd).ok();
+    }
+
     fn stop_hotspot(&self, g: &mut Inner) {
-        for pid in [g.hostapd.take(), g.udhcpd.take()].into_iter().flatten() {
+        let dhcp = std::mem::take(&mut g.udhcpd).pid;
+        for pid in [g.hostapd.take(), dhcp].into_iter().flatten() {
             self.sys().terminate(pid);
         }
         g.hotspot = HotspotState::Down;
@@ -407,7 +464,7 @@ impl Netd {
         self.sys()
             .write_atomic(&conf, text.as_bytes(), 0o600)
             .map_err(|e| format!("{}: {e}", conf.display()))?;
-        let dconf = self.cfg.run_dir.join("udhcpd.conf");
+        let dconf = self.udhcpd_conf();
         let leases = self.cfg.run_dir.join("udhcpd.leases");
         let d = DhcpParams::hotspot(
             &self.cfg.hotspot_iface,
@@ -453,13 +510,9 @@ impl Netd {
         g.hostapd = Some(pid);
         let dpid = self
             .sys()
-            .spawn(
-                &Cmd::new(self.cfg.bins.udhcpd.display().to_string())
-                    .arg("-f")
-                    .arg(dconf.display().to_string()),
-            )
+            .spawn(&self.udhcpd_cmd())
             .map_err(|e| format!("udhcpd: {e}"))?;
-        g.udhcpd = Some(dpid);
+        g.udhcpd.pid = Some(dpid);
         g.hotspot = HotspotState::Up;
         Ok(())
     }
@@ -620,16 +673,9 @@ impl Netd {
             "-c",
             &conf.display().to_string(),
         ]);
-        let dh = Cmd::new(self.cfg.bins.udhcpc.display().to_string()).args([
-            "-f",
-            "-i",
-            ifc.as_str(),
-            "-s",
-            &self.cfg.bins.udhcpc_script.display().to_string(),
-        ]);
         g.supplicant = self.sys().spawn(&sup).ok();
         g.supplicant_freq = freq;
-        g.udhcpc = self.sys().spawn(&dh).ok();
+        g.udhcpc.pid = self.sys().spawn(&self.udhcpc_cmd()).ok();
         match freq {
             Some(f) => g.log.push(format!(
                 "home: joining {:?} on {ifc} (only at {f} MHz, the hotspot's channel)",
@@ -644,7 +690,8 @@ impl Netd {
     fn stop_home(&self, g: &mut Inner) {
         g.mdns = None;
         let was = g.supplicant.is_some();
-        for pid in [g.supplicant.take(), g.udhcpc.take()].into_iter().flatten() {
+        let dhcp = std::mem::take(&mut g.udhcpc).pid;
+        for pid in [g.supplicant.take(), dhcp].into_iter().flatten() {
             self.sys().terminate(pid);
         }
         if was {
@@ -1246,6 +1293,16 @@ impl Netd {
             self.sync_home_freq(&mut g);
         }
         self.follow_home(&mut g, now);
+        {
+            // hostapd and wpa_supplicant know nothing of these: the links stay up without them.
+            let g = &mut *g;
+            if g.hotspot == HotspotState::Up {
+                self.keep("udhcpd", self.udhcpd_cmd(), &mut g.udhcpd, &mut g.log, now);
+            }
+            if g.supplicant.is_some_and(|p| self.sys().alive(p)) {
+                self.keep("udhcpc", self.udhcpc_cmd(), &mut g.udhcpc, &mut g.log, now);
+            }
+        }
         if g.supplicant.is_some() {
             let addr = self.home_addr();
             if addr != g.home_ip {

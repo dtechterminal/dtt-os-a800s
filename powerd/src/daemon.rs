@@ -109,6 +109,9 @@ struct Shutdown {
     prepared: bool,
 }
 
+/// How many restarts one parked marker serves ([`Daemon::parked_marker`]).
+pub const MARKER_USES: u8 = 3;
+
 /// The decision core.
 pub struct Daemon {
     /// User settings.
@@ -116,7 +119,19 @@ pub struct Daemon {
     cfg: PowerConfig,
     heat: Heat,
     mode: Mode,
+    /// The ignition was on at some time since this start.
     acc_seen: bool,
+    /// The ignition level already acted on; `None` until ACC was read. The driver's file is not
+    /// there for the first seconds after boot, and not read is not off.
+    acc_was: Option<bool>,
+    /// `acc_off` was sent for this stop.
+    acc_off_sent: bool,
+    /// See [`Daemon::parked_marker`].
+    marker: Option<u8>,
+    /// The marker was there at start and the ignition is still off or not read yet.
+    resume: bool,
+    /// The marker was used in this run: the wire is there although ACC may not have been seen on.
+    resumed: bool,
     dc: bool,
     acc: bool,
     vbat_mv: u32,
@@ -127,7 +142,6 @@ pub struct Daemon {
     last_thermal_ms: u64,
     last_power: Option<Value>,
     battery_low_sent: bool,
-    started: bool,
 }
 
 impl Daemon {
@@ -139,6 +153,11 @@ impl Daemon {
             heat: Heat::new(heat_cfg),
             mode: Mode::Driving,
             acc_seen: false,
+            acc_was: None,
+            acc_off_sent: false,
+            marker: None,
+            resume: false,
+            resumed: false,
             dc: true,
             acc: false,
             vbat_mv: 0,
@@ -149,8 +168,26 @@ impl Daemon {
             last_thermal_ms: 0,
             last_power: None,
             battery_low_sent: false,
-            started: false,
         }
+    }
+
+    /// The marker of an earlier run was found: that run ended while the car stood with the
+    /// ignition off, after `used` restarts that found it so before ([`Daemon::parked_marker`]).
+    pub fn resume_parked(&mut self, used: u8) {
+        self.marker = Some(used);
+        self.resume = true;
+    }
+
+    /// The "parked" marker the I/O layer should keep (`run::MARKER_EXT`): how many restarts have
+    /// used it, or none. A restart while parked (recorderd ended, a panic, the watchdog) finds
+    /// the ignition off and, under `auto`, no sign of a wire: the camera would record at full
+    /// rate off the car's battery without a time limit. The marker is written when parking starts in a run that saw the
+    /// ignition on, goes with the next ignition on, and serves [`MARKER_USES`] restarts of one
+    /// stop. "ACC seen" itself is never stored: a camera moved to a USB cable would then park
+    /// during every drive. The marker costs it one, as an orderly switch-off of a run that used
+    /// it (the cable's power gone) ends it too, and with a dead battery [`MARKER_USES`].
+    pub fn parked_marker(&self) -> Option<u8> {
+        self.marker
     }
 
     /// Heat step.
@@ -168,7 +205,7 @@ impl Daemon {
         match self.settings.acc_wired.as_str() {
             "yes" => true,
             "no" => false,
-            _ => self.acc_seen,
+            _ => self.acc_seen || self.resumed,
         }
     }
 
@@ -259,15 +296,88 @@ impl Daemon {
         out
     }
 
+    /// Follows the ignition's level, with external power on and ACC read. The level and not its
+    /// change: a change can fall into a power dip, and the settings can change while it is off.
+    fn ignition(&mut self, now_ms: u64, out: &mut Vec<Out>) {
+        let was = self.acc_was.replace(self.acc);
+        if self.acc {
+            self.acc_seen = true;
+            self.acc_off_sent = false;
+            if was == Some(false) {
+                out.push(Out::Event(json!({"kind": "power", "change": "acc_on"})));
+            }
+            self.end_parking(out);
+            self.cancel(&["acc_off", "parking_timeout"]);
+            return;
+        }
+        if std::mem::take(&mut self.resume) {
+            self.marker = self.marker.map(|n| n + 1).filter(|n| *n < MARKER_USES);
+            self.resumed = true;
+        }
+        if !self.acc_wired() {
+            // Set to `no` while it stood: there is no ignition to go by after all.
+            self.marker = None;
+            self.end_parking(out);
+            self.cancel(&["acc_off", "parking_timeout"]);
+            return;
+        }
+        let guard = self.settings.parking_enabled && !self.cfg.stock_recorder;
+        if guard {
+            // Switched on again before the camera went off.
+            self.cancel(&["acc_off"]);
+        } else {
+            self.end_parking(out);
+            // Off by choice: a start by the power key is not a restart while parked.
+            self.marker = None;
+        }
+        // With a shutdown pending there is nothing to add.
+        if self.mode != Mode::Driving || self.shutdown.is_some() {
+            return;
+        }
+        let off_ms = self.cfg.acc_off_shutdown_ms;
+        let mut event = json!({"kind": "power", "change": "acc_off"});
+        if guard {
+            let d = self.settings.parking_delay_s;
+            event["parking_in_s"] = json!(d);
+            self.mode = Mode::ParkingPending {
+                at_ms: now_ms + d * 1000,
+            };
+            if self.acc_seen {
+                self.marker = Some(0);
+            }
+        } else {
+            event["shutdown_in_s"] = json!(off_ms.div_ceil(1000));
+        }
+        if !std::mem::replace(&mut self.acc_off_sent, true) {
+            out.push(Out::Event(event));
+        }
+        if !guard {
+            self.schedule(now_ms, "acc_off", off_ms, out);
+        }
+    }
+
+    /// Back to driving mode, from parking or from the wait for it.
+    fn end_parking(&mut self, out: &mut Vec<Out>) {
+        if self.parking() {
+            out.push(Out::Event(
+                json!({"kind": "power", "change": "parking_end"}),
+            ));
+        }
+        self.mode = Mode::Driving;
+    }
+
     /// Applies a sample (or just time passing, with `Sample::default()`).
     pub fn sample(&mut self, now_ms: u64, s: Sample) -> Vec<Out> {
         let mut out = Vec::new();
-        let prev_acc = self.acc;
         if let Some(v) = s.dc {
             self.dc = v;
         }
         if let Some(v) = s.acc {
             self.acc = v;
+            if v {
+                self.marker = None;
+                self.resume = false;
+            }
         }
         if let Some(v) = s.vbat_mv {
             self.vbat_mv = v;
@@ -323,38 +433,8 @@ impl Daemon {
         } else {
             self.cancel(&["power_loss"]);
             self.battery_low_sent = false;
-            if self.acc {
-                self.acc_seen = true;
-            }
-            if self.acc && (!prev_acc || self.mode != Mode::Driving) {
-                if self.started {
-                    out.push(Out::Event(json!({"kind": "power", "change": "acc_on"})));
-                }
-                if self.parking() {
-                    out.push(Out::Event(
-                        json!({"kind": "power", "change": "parking_end"}),
-                    ));
-                }
-                self.mode = Mode::Driving;
-                self.cancel(&["acc_off", "parking_timeout"]);
-            } else if !self.acc
-                && self.acc_wired()
-                && self.mode == Mode::Driving
-                && (prev_acc || !self.started)
-            {
-                if self.settings.parking_enabled && !self.cfg.stock_recorder {
-                    let d = self.settings.parking_delay_s;
-                    self.mode = Mode::ParkingPending {
-                        at_ms: now_ms + d * 1000,
-                    };
-                    out.push(Out::Event(
-                        json!({"kind": "power", "change": "acc_off", "parking_in_s": d}),
-                    ));
-                } else {
-                    let d = self.cfg.acc_off_shutdown_ms;
-                    out.push(Out::Event(json!({"kind": "power", "change": "acc_off", "shutdown_in_s": d.div_ceil(1000)})));
-                    self.schedule(now_ms, "acc_off", d, &mut out);
-                }
+            if s.acc.is_some() || self.acc_was.is_some() {
+                self.ignition(now_ms, &mut out);
             }
         }
         match self.mode {
@@ -382,12 +462,14 @@ impl Daemon {
             && now_ms >= sd.at_ms
         {
             sd.prepared = true;
+            if self.resumed && !self.acc_seen {
+                self.marker = None;
+            }
             out.push(Out::Prepare {
                 reason: sd.reason,
                 deadline_ms: self.cfg.prepare_deadline_ms,
             });
         }
-        self.started = true;
 
         // ------------------------------------------------ publish
         let mut data = serde_json::Map::new();
@@ -478,12 +560,186 @@ mod tests {
         assert!(!d.parking());
     }
 
+    /// The first real ACC reading starts the logic; until then nothing is known, whatever the
+    /// wire setting says (the driver appears seconds after powerd).
+    #[test]
+    fn an_unread_ignition_is_not_off() {
+        let unread = Sample {
+            acc: None,
+            ..power(true, false)
+        };
+        for guard in [true, false] {
+            let mut d = d();
+            d.settings.acc_wired = "yes".into();
+            d.settings.parking_enabled = guard;
+            let out = run(&mut d, 0, 12_000, unread);
+            assert!(events(&out).is_empty(), "{:?}", events(&out));
+            let out = run(&mut d, 12_000, 30_000, power(true, true));
+            assert!(
+                events(&out).is_empty(),
+                "on from the start: {:?}",
+                events(&out)
+            );
+            assert!(d.power(30_000).get("shutdown_in_s").is_none());
+        }
+        // Off from the first reading: that is off.
+        let mut d = d();
+        d.settings.acc_wired = "yes".into();
+        run(&mut d, 0, 12_000, unread);
+        let out = d.sample(12_000, power(true, false));
+        assert_eq!(events(&out), vec!["power:acc_off"]);
+    }
+
+    /// Ignition off and a power dip in one sample: the dip is forgiven, the ignition is not
+    /// forgotten.
+    #[test]
+    fn ignition_off_during_a_power_dip_still_parks() {
+        let mut d = d();
+        run(&mut d, 0, 5_000, power(true, true));
+        d.sample(5_000, power(false, false));
+        let out = d.sample(5_250, power(true, false));
+        assert_eq!(events(&out), vec!["power:acc_off"]);
+        run(&mut d, 6_000, 307_000, power(true, false));
+        assert!(d.parking());
+        // And on again in a dip (the engine starting): the switch-off is called off.
+        let mut d = self::d();
+        d.settings.parking_enabled = false;
+        run(&mut d, 0, 5_000, power(true, true));
+        run(&mut d, 5_000, 8_000, power(true, false));
+        d.sample(8_000, power(false, true));
+        d.sample(8_250, power(true, true));
+        assert!(d.power(8_250).get("shutdown_in_s").is_none());
+    }
+
+    #[test]
+    fn the_guard_switched_off_ends_parking_and_the_camera_goes_off() {
+        // While parked.
+        let mut d = d();
+        run(&mut d, 0, 5_000, power(true, true));
+        run(&mut d, 5_000, 600_000, power(true, false));
+        assert_eq!((d.parking(), d.parked_marker()), (true, Some(0)));
+        d.settings.parking_enabled = false;
+        let out = d.sample(600_000, power(true, false));
+        assert_eq!(
+            events(&out),
+            vec!["power:parking_end", "power:shutdown_pending"]
+        );
+        assert_eq!(d.power(600_000)["shutdown_reason"], "acc_off");
+        assert_eq!(d.parked_marker(), None);
+        // On again within the 10 s: called off, and the wait for parking starts over.
+        let out = run(&mut d, 601_000, 605_000, power(true, false));
+        assert!(events(&out).is_empty(), "{:?}", events(&out));
+        d.settings.parking_enabled = true;
+        let out = run(&mut d, 605_000, 904_000, power(true, false));
+        assert!(events(&out).is_empty(), "{:?}", events(&out));
+        assert!(d.power(904_000).get("shutdown_in_s").is_none() && !d.parking());
+        let out = run(&mut d, 904_000, 907_000, power(true, false));
+        assert_eq!(events(&out), vec!["power:parking_start"]);
+        // During the delay.
+        let mut d = self::d();
+        run(&mut d, 0, 5_000, power(true, true));
+        run(&mut d, 5_000, 60_000, power(true, false));
+        d.settings.parking_enabled = false;
+        let out = run(&mut d, 60_000, 71_000, power(true, false));
+        assert_eq!(events(&out), vec!["power:shutdown_pending"]);
+        assert!(out.contains(&Out::Prepare {
+            reason: "acc_off",
+            deadline_ms: 3_000
+        }));
+    }
+
+    #[test]
+    fn the_wire_setting_applies_at_once() {
+        let mut d = d();
+        run(&mut d, 0, 60_000, power(true, false));
+        d.settings.acc_wired = "yes".into();
+        let out = d.sample(60_000, power(true, false));
+        assert_eq!(events(&out), vec!["power:acc_off"]);
+        run(&mut d, 61_000, 361_000, power(true, false));
+        assert!(d.parking());
+        d.settings.acc_wired = "no".into();
+        let out = run(&mut d, 361_000, 400_000, power(true, false));
+        assert_eq!(events(&out), vec!["power:parking_end"]);
+    }
+
+    /// A restart while parked parks again, with the time limit.
+    #[test]
+    fn a_restart_while_parked_parks_again() {
+        let unread = Sample {
+            acc: None,
+            ..power(true, false)
+        };
+        let mut a = d();
+        run(&mut a, 0, 5_000, power(true, true));
+        assert_eq!(a.parked_marker(), None);
+        a.sample(5_000, power(true, false));
+        assert_eq!(a.parked_marker(), Some(0), "from the start of the wait");
+        let mut b = d();
+        b.resume_parked(0);
+        run(&mut b, 0, 8_000, unread);
+        assert_eq!(b.parked_marker(), Some(0), "not used before ACC was read");
+        let out = run(&mut b, 8_000, 310_000, power(true, false));
+        assert_eq!(events(&out), vec!["power:acc_off", "power:parking_start"]);
+        assert_eq!(b.parked_marker(), Some(1), "used once");
+        // The time limit holds.
+        let out = b.sample(310_000 + 24 * 3_600_000, power(true, false));
+        assert_eq!(events(&out), vec!["power:shutdown_pending"]);
+        // The ignition is on after the restart: no marker, and the next stop writes it again.
+        let mut c = d();
+        c.resume_parked(1);
+        c.sample(0, unread);
+        c.sample(250, power(true, true));
+        assert_eq!(c.parked_marker(), None);
+        c.sample(500, power(true, false));
+        assert_eq!(c.parked_marker(), Some(0));
+    }
+
+    /// Each of several restarts in one stop parks again, up to `MARKER_USES`. A camera moved to
+    /// a USB cable parks in its first drive only, its power going at the end of it.
+    #[test]
+    fn the_marker_serves_a_few_restarts_but_one_drive_on_a_cable() {
+        let mut marker = Some(0);
+        for n in 1..=MARKER_USES {
+            let mut d = d();
+            d.resume_parked(marker.expect("still there"));
+            run(&mut d, 0, 310_000, power(true, false));
+            assert!(d.parking(), "restart {n}");
+            marker = d.parked_marker();
+        }
+        assert_eq!(marker, None, "not without an end");
+
+        let mut d = d();
+        d.resume_parked(0);
+        run(&mut d, 0, 310_000, power(true, false));
+        d.sample(310_000, power(false, false));
+        d.sample(311_000, power(true, false));
+        assert_eq!(d.parked_marker(), Some(1), "a dip is not the end");
+        run(&mut d, 312_000, 316_000, power(false, false));
+        assert_eq!(d.parked_marker(), None, "switched off");
+
+        // The run that saw the ignition keeps it over a power cut: the kit's low-voltage
+        // cut-off, with the power back later and the ignition still off.
+        let mut d = self::d();
+        run(&mut d, 0, 5_000, power(true, true));
+        run(&mut d, 5_000, 310_000, power(true, false));
+        run(&mut d, 310_000, 314_000, power(false, false));
+        assert_eq!(d.parked_marker(), Some(0));
+
+        // `no` says that there is no wire: nothing to come back to.
+        let mut d = self::d();
+        d.resume_parked(0);
+        d.settings.acc_wired = "no".into();
+        d.sample(0, power(true, false));
+        assert_eq!(d.parked_marker(), None);
+    }
+
     #[test]
     fn usb_power_never_parks() {
         let mut d = d();
         let out = run(&mut d, 0, 600_000, power(true, false));
         assert!(events(&out).is_empty(), "{:?}", events(&out));
         assert_eq!(d.power(600_000)["source"], "usb");
+        assert_eq!(d.parked_marker(), None);
     }
 
     #[test]

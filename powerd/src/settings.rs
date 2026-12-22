@@ -17,7 +17,8 @@ pub struct Settings {
     /// `parking.max_h`: switch off after this many hours in parking mode.
     #[serde(rename = "parking.max_h")]
     pub parking_max_h: u64,
-    /// `power.acc_wired`: `auto` (ACC seen on since boot), `yes` (hardwire kit) or `no` (USB).
+    /// `power.acc_wired`: `auto` (ACC seen on since boot, or the camera restarted while parked:
+    /// `Daemon::parked_marker`), `yes` (hardwire kit) or `no` (USB).
     #[serde(rename = "power.acc_wired")]
     pub acc_wired: String,
 }
