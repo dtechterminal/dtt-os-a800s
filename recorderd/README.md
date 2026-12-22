@@ -1420,7 +1420,9 @@ argument). If there is no pipe, or it cannot be polled, the log says so once
 
 `feed_batch_ms=N` does the same one step earlier: a video feed takes all the frames the encoder's
 ring holds, then sleeps N ms instead of waking for each (`venc.rs` `take`, `runner.rs`
-`feed_batch`). The ring holds several times 100 ms of the stream. Each frame is still taken by
+`feed_batch`). The ring holds several times 100 ms of the stream, and the driver may keep 24 frames
+in it (`venc.rs` `FRAMES_HELD`; its own limit is 3, exactly 100 ms, and cost 6,378 frames in the
+load test of 22 Dec). Each frame is still taken by
 itself (query, get, copy, release), so what is saved is the wake-ups. A feed wakes for each frame
 for its first 300, after an error of its source, and while somebody watches its stream live; a
 viewer who comes during the sleep gets the cached GOP at once and the next frames up to N ms

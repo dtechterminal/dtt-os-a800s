@@ -88,6 +88,12 @@ const EMPTY_WAKE_MS: u64 = 5;
 /// every time) is read at most 20 times a second, and the feed still notices a closed queue.
 const REPEATS_WAITED: u32 = 2;
 
+/// Frames the encoder may hold for a feed before it leaves the next one out. The driver's own
+/// limit is 3 (`MI_VENC_CreateChn`): 100 ms at 30 fps, however much of the ring is free, so
+/// every longer wait of a feed cost frames. The ring's records end at 32. At 45 Mbit/s the
+/// 4K ring is full first, after some 0.5 s; the driver leaves a frame out then as well.
+const FRAMES_HELD: u32 = 24;
+
 /// Whether an Annex-B access unit contains a key NAL unit. The first slice decides: every slice
 /// of a picture has the same type, and the parameter sets come before it, so the scan stops
 /// there instead of reading the whole frame (29 of 30 frames have no key NAL unit).
@@ -120,6 +126,8 @@ struct Calls {
     query: unsafe extern "C" fn(u32, *mut VencStat) -> i32,
     get_stream: unsafe extern "C" fn(u32, *mut VencStream, i32) -> i32,
     release_stream: unsafe extern "C" fn(u32, *mut VencStream) -> i32,
+    get_max: unsafe extern "C" fn(u32, *mut u32) -> i32,
+    set_max: unsafe extern "C" fn(u32, u32) -> i32,
 }
 
 impl Calls {
@@ -130,6 +138,8 @@ impl Calls {
             query: a.MI_VENC_Query,
             get_stream: a.MI_VENC_GetStream,
             release_stream: a.MI_VENC_ReleaseStream,
+            get_max: a.MI_VENC_GetMaxStreamCnt,
+            set_max: a.MI_VENC_SetMaxStreamCnt,
         }
     }
 }
@@ -200,6 +210,8 @@ pub struct VencSource {
     map: Option<RingMap>,
     /// Where the chip's copy engine puts the access units, if it does ([`crate::stage`]).
     stage: Option<(Arc<Stage>, Fill)>,
+    /// The channel behind the descriptor has been told [`FRAMES_HELD`].
+    held: bool,
     /// How long access units may collect in the ring ([`VideoSource::batch`]).
     batch: Duration,
     /// The last [`VencSource::take`] brought one: there may be more behind it.
@@ -308,6 +320,7 @@ impl VencSource {
             repeats: 0,
             map: None,
             stage: None,
+            held: false,
             batch: Duration::ZERO,
             more: false,
         }
@@ -334,11 +347,45 @@ impl VencSource {
         self.fd
     }
 
+    /// Lets the channel hold [`FRAMES_HELD`] frames. Only once a frame has come: the driver
+    /// makes the ring at the channel's start and divides it by this number for the largest
+    /// frame it takes, so a higher one before that would refuse the key frames. An error is
+    /// logged and leaves the driver's own limit. Asked for once per channel, a restart's new
+    /// one included.
+    fn hold_more(&mut self) {
+        if std::mem::replace(&mut self.held, true) {
+            return;
+        }
+        let mut was = 0;
+        // SAFETY: a getter with a valid out pointer and a plain call, on a channel that has
+        // just handed out a frame.
+        let set = unsafe {
+            check(
+                "MI_VENC_GetMaxStreamCnt",
+                (self.calls.get_max)(self.chn, &mut was),
+            )
+            .and_then(|()| {
+                check(
+                    "MI_VENC_SetMaxStreamCnt",
+                    (self.calls.set_max)(self.chn, FRAMES_HELD),
+                )
+            })
+        };
+        match set {
+            Ok(()) => eprintln!(
+                "recorderd: VENC channel {} holds up to {FRAMES_HELD} frames (was {was})",
+                self.chn
+            ),
+            Err(e) => eprintln!("recorderd: VENC channel {}: {e}", self.chn),
+        }
+    }
+
     /// Gives the descriptor up, and with it the cached windows: the ring they show may be
     /// destroyed next (a restart), and the next channel's may lie elsewhere. The next pack
     /// maps what it needs again.
     fn close(&mut self) {
         self.held_since = None;
+        self.held = false;
         if self.fd.take().is_some() {
             // SAFETY: closes the descriptor obtained from GetFd.
             unsafe { (self.calls.close_fd)(self.chn) };
@@ -599,6 +646,9 @@ impl VideoSource for VencSource {
             let Some(((pts_us, data), released)) = self.take(POLL_MS)? else {
                 continue;
             };
+            if released.is_ok() {
+                self.hold_more();
+            }
             let id = (pts_us, data.len());
             if self.last != Some(id) {
                 self.last = Some(id);
@@ -698,6 +748,8 @@ mod tests {
         query: u32,
         get_stream: u32,
         release: u32,
+        /// The limit set, with the frames handed out before it, each time.
+        max: Vec<(u32, u32)>,
     }
 
     static CHANS: Mutex<BTreeMap<u32, Chan>> = Mutex::new(BTreeMap::new());
@@ -814,12 +866,25 @@ mod tests {
         })
     }
 
+    unsafe extern "C" fn get_max(_chn: u32, n: *mut u32) -> i32 {
+        // SAFETY: the source passes a valid u32.
+        unsafe { *n = 3 };
+        0
+    }
+
+    unsafe extern "C" fn set_max(chn: u32, n: u32) -> i32 {
+        chan(chn, |c| c.max.push((n, c.release)));
+        0
+    }
+
     const STUBS: Calls = Calls {
         get_fd,
         close_fd,
         query,
         get_stream,
         release_stream,
+        get_max,
+        set_max,
     };
 
     fn source(chn: u32) -> VencSource {
@@ -1192,6 +1257,31 @@ mod tests {
         let ring = src.ring().unwrap();
         assert_eq!((ring.mismatches, ring.fallbacks), (2, 0));
         assert!(ring.cached, "a mismatch is reported, not acted on");
+    }
+
+    /// A feed raises the driver's limit of three frames once per channel, and only after a
+    /// frame has come (the ring is made with the driver's own number). A still leaves it.
+    #[test]
+    fn a_feed_lets_the_encoder_hold_more_frames_after_the_first() {
+        const CHN: u32 = 978;
+        let pipe = readable();
+        chan(CHN, |c| {
+            c.fd = Some(pipe.0.as_raw_fd());
+            c.frames = (0..5).map(|n| frame(1000 + n, 1, 40)).collect();
+        });
+        let mut src = source(CHN);
+        src.read(100).unwrap().expect("a still");
+        assert!(chan(CHN, |c| c.max.is_empty()));
+        src.next_au().unwrap().unwrap();
+        src.next_au().unwrap().unwrap();
+        assert_eq!(chan(CHN, |c| c.max.clone()), [(FRAMES_HELD, 2)]);
+        // A restart's channel starts with the driver's limit again.
+        src.lose();
+        src.next_au().unwrap().unwrap();
+        assert_eq!(
+            chan(CHN, |c| c.max.clone()),
+            [(FRAMES_HELD, 2), (FRAMES_HELD, 4)]
+        );
     }
 
     /// A failed `MI_VENC_GetStream` stays an error for every reader (a still ends its wait
