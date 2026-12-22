@@ -49,6 +49,11 @@ enum class HapticEvent {
  * permission and honours the system's touch-feedback setting. Each event maps to a
  * [HapticFeedbackConstants] effect, with a fallback below the API level that added it, and a
  * minimum interval so fast repeats (a fling through a list, a held key) do not buzz.
+ *
+ * The shared components (`ui/common`: BoardRow, GroupButton, BigButton, PictureIconButton, Segmented,
+ * the back button, PressTextButton) give their own touch, so their callers don't. AppNav's `go` and
+ * `back` press too, for what is clickable without such a component; the interval makes one touch of
+ * both. An outcome (Success, Warning, Error) comes from [HapticOutcomes] or [HapticChanges].
  */
 class Haptics internal constructor(private val view: View) {
     fun perform(event: HapticEvent) {
@@ -56,6 +61,12 @@ class Haptics internal constructor(private val view: View) {
         view.performHapticFeedback(effectFor(event))
     }
 }
+
+/** A switch the user moved to [on]. */
+fun Haptics.toggle(on: Boolean) = perform(if (on) HapticEvent.ToggleOn else HapticEvent.ToggleOff)
+
+/** [action] for an onClick, with [event] first. */
+fun Haptics.onClick(event: HapticEvent = HapticEvent.Press, action: () -> Unit): () -> Unit = { perform(event); action() }
 
 /** A [Haptics] bound to the current window's view. */
 @Composable

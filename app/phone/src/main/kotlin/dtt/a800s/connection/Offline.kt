@@ -40,7 +40,7 @@ object Offline {
 
     /** A failed join with Android's reason (A53): a refused passphrase once retries stop asks to pair again. */
     private fun joinNote(f: JoinFailure, retrying: Boolean) = OfflineNote(
-        JoinFailureWords.title(f), JoinFailureWords.detail(f, retrying),
+        JoinFailureWords.title(f, retrying), JoinFailureWords.detail(f, retrying),
         if (f == JoinFailure.AUTHENTICATION && !retrying) OfflineNote.Action.PAIR_AGAIN else OfflineNote.Action.RECONNECT,
     )
 

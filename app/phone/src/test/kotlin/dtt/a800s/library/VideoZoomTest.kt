@@ -24,6 +24,19 @@ class VideoZoomTest {
     }
 
     @Test
+    fun aPinchSaysOnceThatItReachedALimit() {
+        val z = zoom()
+        val at = Offset(800f, 450f)
+        fun reached(vararg by: Float) = by.map { z.change(at, Offset.Zero, it) }
+        assertEquals(listOf(false, false), reached(0.9f, 1.01f), "it was whole already")
+        assertEquals(listOf(false, true, false), reached(2f, 0.4f, 0.9f))
+        assertEquals(listOf(false, true, false, false, false), reached(4f, 3f, 1.1f, 0.99f, 1.1f), "trembling at the closest zoom")
+        assertEquals(listOf(false, true), reached(0.5f, 3f))
+        z.toggle(at)
+        assertEquals(listOf(false), reached(0.9f), "the double tap was felt by itself")
+    }
+
+    @Test
     fun theEdgesStayAtTheEdgesAndTheZoomHasLimits() {
         val z = zoom()
         z.change(Offset(800f, 450f), Offset(300f, 0f), 1f)

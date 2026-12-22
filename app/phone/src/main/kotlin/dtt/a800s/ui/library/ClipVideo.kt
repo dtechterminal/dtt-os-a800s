@@ -76,6 +76,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import dtt.a800s.diag.AppLog
 import dtt.a800s.ui.common.BoardIcons
 import dtt.a800s.ui.common.JpegImage
+import dtt.a800s.ui.haptics.HapticEvent
+import dtt.a800s.ui.haptics.SeekDetents
+import dtt.a800s.ui.haptics.onClick
+import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.LocalFixedColors
 import dtt.a800s.ui.theme.Txt
@@ -96,7 +100,8 @@ import java.util.Locale
  * where the player itself is. A [file] that gives way to a [stream] (preview, then full quality)
  * goes on in the same player at the new [startMs], so its last picture stays until the new one is
  * there; [picture] covers the video until the first one is. [downloaded] is drawn under the seek
- * bar, and [onWaiting] hears when the player stops to wait for the camera. Audio follows the media
+ * bar, [marks] (ms into the clip) are felt on it besides its regular detents ([SeekDetents]), and
+ * [onWaiting] hears when the player stops to wait for the camera. Audio follows the media
  * rules: it asks for audio focus, so music pauses while a clip plays.
  */
 @OptIn(UnstableApi::class)
@@ -105,9 +110,11 @@ fun ClipVideo(
     file: File?, startMs: Long, height: Dp, label: String, onError: (String) -> Unit, modifier: Modifier = Modifier, full: Boolean = false, onFull: (Boolean) -> Unit = {}, controls: MutableState<Boolean> = remember { mutableStateOf(true) },
     onPosition: (Long) -> Unit = {}, onPlayed: (Long) -> Unit = {},
     stream: ClipStream? = null, picture: ByteArray? = null, downloaded: List<ClosedFloatingPointRange<Float>> = emptyList(), onWaiting: (Boolean) -> Unit = {},
+    marks: List<Long> = emptyList(),
     over: @Composable BoxScope.(positionMs: Long) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val haptics = rememberHaptics()
     val player = remember {
         // Waiting for a camera that is out of reach is no error, however long it takes.
         ExoPlayer.Builder(context).setLoadControl(ClipDataSource.loadControl()).setStuckBufferingDetectionTimeoutMs(Int.MAX_VALUE).build().apply {
@@ -190,8 +197,8 @@ fun ClipVideo(
             (if (full) Modifier.fillMaxSize() else Modifier.fillMaxWidth().height(height).background(Color.Black))
                 .clipToBounds()
                 .onSizeChanged { zoom.resize(it.toSize(), aspect) }
-                .pointerInput(zoom) { zoomGestures(zoom) }
-                .pointerInput(full) { detectTapGestures(onDoubleTap = zoom::toggle, onTap = { if (full) controls.value = !controls.value }) }
+                .pointerInput(zoom, haptics) { zoomGestures(zoom, onLimit = { haptics.perform(HapticEvent.Tick) }) }
+                .pointerInput(full, haptics) { detectTapGestures(onDoubleTap = { haptics.perform(HapticEvent.Tick); zoom.toggle(it) }, onTap = { if (full) controls.value = !controls.value }) }
                 .semantics { if (full) onClick(if (controls.value) "Hide the controls" else "Show the controls") { controls.value = !controls.value; true } },
         ) {
             AndroidView(
@@ -206,7 +213,7 @@ fun ClipVideo(
             Box(Modifier.fillMaxSize().then(if (full) Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = if (controls.value) CONTROLS_HEIGHT else 0.dp) else Modifier)) { over(shown) }
             if (zoom.zoomed) PicturePill(
                 String.format(LocalConfiguration.current.locales[0], "%.1f×", zoom.scale),
-                Modifier.align(Alignment.TopCenter).padding(top = 12.dp).clickable(role = Role.Button, onClickLabel = "Show the whole picture") { zoom.reset() },
+                Modifier.align(Alignment.TopCenter).padding(top = 12.dp).clickable(role = Role.Button, onClickLabel = "Show the whole picture") { haptics.perform(HapticEvent.Press); zoom.reset() },
             )
         }
         if (!full || controls.value) {
@@ -222,14 +229,19 @@ fun ClipVideo(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 IconButton(
-                    onClick = { Util.handlePlayPauseButtonAction(player) },
+                    onClick = { haptics.perform(HapticEvent.Press); Util.handlePlayPauseButtonAction(player) },
                     modifier = Modifier.size(48.dp),
                 ) { Icon(if (playing) BoardIcons.Pause else BoardIcons.Play, if (playing) "Pause" else "Play", Modifier.size(24.dp), tint = if (full) ink else LocalContentColor.current) }
                 val total = duration.coerceAtLeast(1)
                 val here = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                val detents = remember(duration, marks) { SeekDetents(duration, marks) }
                 Slider(
                     value = dragging ?: (position.toFloat() / total).coerceIn(0f, 1f),
-                    onValueChange = { dragging = it },
+                    onValueChange = {
+                        if (dragging == null) detents.start(position)
+                        if (detents.moveTo((it * total).toLong())) haptics.perform(HapticEvent.Tick)
+                        dragging = it
+                    },
                     onValueChangeFinished = {
                         dragging?.let { player.seekTo((it * total).toLong()) ; position = (it * total).toLong() }
                         dragging = null
@@ -244,7 +256,7 @@ fun ClipVideo(
                     }.semantics { stateDescription = "${clock(position)} of ${clock(duration)}" },
                 )
                 Txt("${clock(position)} / ${clock(duration)}", style = Dt.style(12f, 600, tabular = true), color = ink)
-                IconButton(onClick = { onFull(!full) }, modifier = Modifier.size(48.dp)) {
+                IconButton(onClick = haptics.onClick { onFull(!full) }, modifier = Modifier.size(48.dp)) {
                     Icon(
                         if (full) DttIcons.ExitFullScreen else DttIcons.FullScreen, if (full) "Leave full screen" else "Full screen",
                         Modifier.size(20.dp), tint = if (full) ink else LocalContentColor.current,

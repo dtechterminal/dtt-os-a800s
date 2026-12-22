@@ -91,7 +91,9 @@ import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.common.BlobIcon
 import dtt.a800s.ui.common.groupShape
 import dtt.a800s.ui.common.rememberLocalNetworkGate
+import dtt.a800s.ui.haptics.HapticChanges
 import dtt.a800s.ui.haptics.HapticEvent
+import dtt.a800s.ui.haptics.onClick
 import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.LocalFixedColors
@@ -111,17 +113,7 @@ fun PairScreen(vm: PairingViewModel, ui: PendingAssociationUi, fake: FakeCameraR
     var lanDenied by remember { mutableStateOf(false) }
     val lan = rememberLocalNetworkGate { lanDenied = true }
     AssociationUiHost(ui)
-    // Wrong code, denied, timed out or an unusable QR code: one Error each time the step says so.
-    // Paired is AppNav's Success (onDone), not repeated here.
-    LaunchedEffect(step) {
-        val failed = when (val s = step) {
-            is PairStep.Failed -> true
-            is PairStep.EnterCode -> s.error != null
-            is PairStep.Scan -> s.error != null
-            else -> false
-        }
-        if (failed) haptics.perform(HapticEvent.Error)
-    }
+    HapticChanges(vm.step, eventFor = ::pairHaptic)
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         when (val s = step) {
             is PairStep.Intro -> Intro(s, fake, lanDenied, vm.keepsOtherWifi, onScan = { lan(vm::scan) }, onCode = { lan(vm::enterCodeInstead) })
@@ -144,6 +136,21 @@ fun PairScreen(vm: PairingViewModel, ui: PendingAssociationUi, fake: FakeCameraR
 }
 
 /**
+ * What a step of pairing feels like: Error each time one says that something is wrong (wrong code,
+ * denied, timed out, an unusable QR code), a tick when the camera waits for Approve, Success when
+ * paired. A recognised QR code has its Success where it is scanned.
+ */
+internal fun pairHaptic(before: PairStep, now: PairStep): HapticEvent? = when (now) {
+    is PairStep.Failed -> HapticEvent.Error
+    is PairStep.EnterCode -> if (now.error != null) HapticEvent.Error else null
+    is PairStep.Scan -> if (now.error != null) HapticEvent.Error else null
+    // This step comes again each second with the time left.
+    is PairStep.Approval -> if (before !is PairStep.Approval) HapticEvent.Tick else null
+    is PairStep.Done -> HapticEvent.Success
+    is PairStep.Intro, is PairStep.Finding, is PairStep.Joining -> null
+}
+
+/**
  * A pairing page: [top] dp below the status bar (the boards' padding minus their 28 dp bar),
  * 22 dp sides, 14 dp gaps, and [bottom] pinned to the foot when the content is short.
  */
@@ -158,7 +165,7 @@ private fun Page(top: androidx.compose.ui.unit.Dp, onBack: (() -> Unit)? = null,
             Column {
                 if (onBack != null) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) { Icon(BoardIcons.Back, contentDescription = "Back", modifier = Modifier.size(22.dp)) }
+                        IconButton(onClick = rememberHaptics().onClick(action = onBack), modifier = Modifier.size(48.dp)) { Icon(BoardIcons.Back, contentDescription = "Back", modifier = Modifier.size(22.dp)) }
                     }
                 }
                 Column(Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = top), verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
@@ -218,8 +225,9 @@ private fun Note(text: String, error: Boolean = false) = Txt(
 /** The quiet link under the main button (board: 14 sp 600, primary, 44 dp). */
 @Composable
 private fun TextLink(text: String, onClick: () -> Unit) {
+    val press = rememberHaptics().onClick(action = onClick)
     Box(
-        Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp)).clickable(role = Role.Button, onClick = onClick),
+        Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp)).clickable(role = Role.Button, onClick = press),
         contentAlignment = Alignment.Center,
     ) { Txt(text, Dt.style(14f, 600), color = MaterialTheme.colorScheme.primary, textAlign = TextAlign.Center) }
 }

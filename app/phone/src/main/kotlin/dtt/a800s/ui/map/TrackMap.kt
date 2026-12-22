@@ -41,6 +41,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dtt.a800s.camera.logic.GpsLines
 import dtt.a800s.camera.logic.TrackGeo
+import dtt.a800s.ui.haptics.HapticEvent
+import dtt.a800s.ui.haptics.rememberHaptics
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.maplibre.android.camera.CameraUpdateFactory
@@ -288,6 +290,7 @@ fun TrackMap(
     }
 
     val uri = LocalUriHandler.current
+    val haptics = rememberHaptics()
     Box(modifier.semantics { this.contentDescription = contentDescription }.onSizeChanged { size = it }) {
         AndroidView(factory = { mapView }, modifier = Modifier.matchParentSize())
         if (!interactive) {
@@ -299,7 +302,7 @@ fun TrackMap(
                 color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.align(Alignment.BottomEnd).padding(attributionPadding)
-                    .clickable(onClickLabel = "OpenStreetMap copyright") { uri.openUri(MapBases.COPYRIGHT_URL) },
+                    .clickable(onClickLabel = "OpenStreetMap copyright") { haptics.perform(HapticEvent.Press); uri.openUri(MapBases.COPYRIGHT_URL) },
             ) {
                 Text(
                     text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface,

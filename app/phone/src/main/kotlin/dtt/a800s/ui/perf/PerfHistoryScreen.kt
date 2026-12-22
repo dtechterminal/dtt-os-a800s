@@ -44,6 +44,8 @@ import dtt.a800s.ui.common.LazySubScreen
 import dtt.a800s.ui.common.OfflineCard
 import dtt.a800s.ui.common.Segmented
 import dtt.a800s.ui.common.groupShape
+import dtt.a800s.ui.haptics.HapticEvent
+import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.Txt
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -202,13 +204,14 @@ private fun TrendCard(ui: HistoryUi, t: Trend, vm: PerfHistoryViewModel) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (ui.trends.size > 1) {
+            val haptics = rememberHaptics()
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ui.trends.forEach { tr ->
                     val on = tr.label == t.label
                     Txt(
                         "${tr.label} · ${tr.runs.size}", Dt.style(12.5f, 600), color = if (on) s.onPrimary else s.onSecondaryContainer, maxLines = 1,
                         modifier = Modifier.clip(RoundedCornerShape(18.dp)).background(if (on) s.primary else s.secondaryContainer)
-                            .selectable(on, role = Role.RadioButton) { vm.setTrend(tr.label) }.padding(horizontal = 14.dp, vertical = 8.dp),
+                            .selectable(on, role = Role.RadioButton) { if (!on) haptics.perform(HapticEvent.Tick); vm.setTrend(tr.label) }.padding(horizontal = 14.dp, vertical = 8.dp),
                     )
                 }
             }

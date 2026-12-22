@@ -10,7 +10,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -26,6 +25,7 @@ import dtt.a800s.ui.common.CardGroup
 import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.common.InfoRow
+import dtt.a800s.ui.common.PressTextButton
 import dtt.a800s.ui.common.SectionTitle
 import dtt.a800s.ui.common.SubScreen
 import dtt.a800s.ui.common.rememberUserGate
@@ -48,7 +48,7 @@ fun PairedPhonesScreen(vm: PairedPhonesViewModel, back: () -> Unit) {
         ui.message?.let { m ->
             Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(m, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton(onClick = vm::messageShown) { Text("OK") }
+                PressTextButton(onClick = vm::messageShown) { Text("OK") }
             }
         }
         val clients = ui.clients
@@ -71,8 +71,8 @@ fun PairedPhonesScreen(vm: PairedPhonesViewModel, back: () -> Unit) {
                                 if (c.kid in ui.removing) {
                                     CircularWavyProgressIndicator()
                                 } else {
-                                    TextButton(
-                                        onClick = { haptics.perform(HapticEvent.Press); confirmRemove = c },
+                                    PressTextButton(
+                                        onClick = { confirmRemove = c },
                                         enabled = ui.connected && !ui.forgettingAll,
                                         modifier = Modifier.heightIn(min = 48.dp),
                                     ) { Text("Remove") }
@@ -110,9 +110,9 @@ fun PairedPhonesScreen(vm: PairedPhonesViewModel, back: () -> Unit) {
             title = { Text("Remove ${c.name}?") },
             text = { Text("The camera stops accepting it at once. It needs the camera's QR code and Approve button to pair again.") },
             confirmButton = {
-                TextButton(onClick = { confirmRemove = null; gate.check("Remove ${c.name} from the camera") { vm.revoke(c) } }) { Text("Remove") }
+                PressTextButton(onClick = { confirmRemove = null; gate.check("Remove ${c.name} from the camera") { vm.revoke(c) } }) { Text("Remove") }
             },
-            dismissButton = { TextButton(onClick = { confirmRemove = null }) { Text("Cancel") } },
+            dismissButton = { PressTextButton(onClick = { confirmRemove = null }) { Text("Cancel") } },
         )
     }
     if (confirmAll) {
@@ -126,9 +126,9 @@ fun PairedPhonesScreen(vm: PairedPhonesViewModel, back: () -> Unit) {
                 )
             },
             confirmButton = {
-                TextButton(onClick = { confirmAll = false; gate.check("Forget all other phones") { vm.forgetAll() } }) { Text("Forget all") }
+                PressTextButton(onClick = { confirmAll = false; gate.check("Forget all other phones") { vm.forgetAll() } }) { Text("Forget all") }
             },
-            dismissButton = { TextButton(onClick = { confirmAll = false }) { Text("Cancel") } },
+            dismissButton = { PressTextButton(onClick = { confirmAll = false }) { Text("Cancel") } },
         )
     }
 }

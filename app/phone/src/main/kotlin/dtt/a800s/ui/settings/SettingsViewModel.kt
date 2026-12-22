@@ -28,10 +28,14 @@ import dtt.a800s.data.PairedCamera
 import dtt.a800s.data.PairingStore
 import dtt.a800s.data.Prefs
 import dtt.a800s.diag.AppLog
+import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.pair.PendingAssociationUi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -119,6 +123,10 @@ class SettingsViewModel(
     private val _ui = MutableStateFlow(SettingsUi(carChoiceSupported = carPresence.supported))
     val ui: StateFlow<SettingsUi> = _ui.asStateFlow()
 
+    private val _outcomes = MutableSharedFlow<HapticEvent>(extraBufferCapacity = 4)
+    /** What the camera or Android made of the user's request, to be felt. A setting that was saved is silent: its switch or slider was felt. */
+    val outcomes: SharedFlow<HapticEvent> = _outcomes.asSharedFlow()
+
     /** The CDM chooser bridge for "Let the car start the connection"; survives rotation here. */
     val associationUi = PendingAssociationUi()
 
@@ -157,6 +165,7 @@ class SettingsViewModel(
             } catch (e: CameraApiException) {
                 // Only this setting goes back: others may have been changed meanwhile.
                 _ui.update { it.copy(doc = it.doc?.with(id, before[id]), pending = it.pending - id, message = e.message ?: "Not saved (${e.code})") }
+                _outcomes.tryEmit(HapticEvent.Error)
                 return@launch
             }
             // A change can move others: recorderd's picture preset becomes Custom with a picture value.
@@ -179,8 +188,10 @@ class SettingsViewModel(
             try {
                 repo.action(a)
                 _ui.update { it.copy(message = "Sent: ${a.wire.replace('_', ' ')}") }
+                _outcomes.tryEmit(HapticEvent.Success)
             } catch (e: CameraApiException) {
                 _ui.update { it.copy(message = "Failed (${e.code})") }
+                _outcomes.tryEmit(HapticEvent.Error)
             }
         }
     }
@@ -195,6 +206,7 @@ class SettingsViewModel(
         if (_ui.value.reset == ResetStep.Working) return
         if (session.connection.value !is ConnectionState.Connected) {
             _ui.update { it.copy(message = "The camera isn't connected, so it wasn't reset.") }
+            _outcomes.tryEmit(HapticEvent.Error)
             return
         }
         _ui.update { it.copy(reset = ResetStep.Working, message = null) }
@@ -205,6 +217,7 @@ class SettingsViewModel(
                 if (e.httpStatus != 0) {
                     val why = if (e.code == ErrorCodes.PAIRING_MODE) "It is pairing a phone. Try again in a moment." else "(${e.code})"
                     _ui.update { it.copy(reset = ResetStep.Idle, message = "The camera wasn't reset. $why") }
+                    _outcomes.tryEmit(HapticEvent.Error)
                     return@launch
                 }
                 withTimeoutOrNull(REVOKED_WAIT_MS) {
@@ -213,8 +226,10 @@ class SettingsViewModel(
             }
             if (done == null) {
                 _ui.update { it.copy(reset = ResetStep.Unconfirmed) }
+                _outcomes.tryEmit(HapticEvent.Warning)
                 return@launch
             }
+            _outcomes.tryEmit(HapticEvent.Success)
             pairNote.value = resetNote(done)
             forgetOnPhone()
             _ui.update { it.copy(reset = ResetStep.Idle) }
@@ -254,6 +269,7 @@ class SettingsViewModel(
                     }
                 }
             }
+            _outcomes.tryEmit(if (problem == null) HapticEvent.Success else HapticEvent.Error)
             if (problem == null) {
                 forgetOnPhone()
                 _ui.update { it.copy(unpair = UnpairStep.Idle, message = "Unpaired. The camera no longer accepts this phone.") }
@@ -299,16 +315,19 @@ class SettingsViewModel(
         viewModelScope.launch {
             val message = try {
                 val c = carPresence.choose(associationUi)
+                _outcomes.tryEmit(HapticEvent.Success)
                 "Done. The connection starts when ${c.name} connects."
             } catch (e: CancellationException) {
                 throw e
             } catch (e: LinkException) {
+                if (e.reason != LinkException.Reason.CANCELLED) _outcomes.tryEmit(HapticEvent.Error)
                 when (e.reason) {
                     LinkException.Reason.CANCELLED -> "No car chosen."
                     LinkException.Reason.NOT_FOUND -> "No Bluetooth device found. Turn Bluetooth and the car on, then try again."
                     else -> e.message ?: e.reason.name
                 }
             } catch (e: Exception) {
+                _outcomes.tryEmit(HapticEvent.Error)
                 "Android couldn't ask (${e.message ?: e.javaClass.simpleName})."
             }
             _ui.update { it.copy(carChoosing = false, message = message) }
@@ -337,24 +356,30 @@ class SettingsViewModel(
                 val current = store.load()
                 when {
                     current == null -> null // unpaired meanwhile
-                    !PairingRules.bssidMatches(current.bssid, a.bssid) -> "Android chose a different network. Try again."
+                    !PairingRules.bssidMatches(current.bssid, a.bssid) -> {
+                        _outcomes.tryEmit(HapticEvent.Error)
+                        "Android chose a different network. Try again."
+                    }
                     else -> {
                         val kept = current.withAssociation(a.id)
                         store.save(kept)
                         session.reloadPairing()
                         CdmAssociations.stale(link.associations(), kept.associationId, kept.bssid).forEach(link::disassociate)
+                        _outcomes.tryEmit(HapticEvent.Success)
                         "Done. The car can now start the connection."
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: LinkException) {
+                if (e.reason != LinkException.Reason.CANCELLED) _outcomes.tryEmit(HapticEvent.Error)
                 when (e.reason) {
                     LinkException.Reason.CANCELLED -> "Not allowed. Try again when you're ready."
                     LinkException.Reason.NOT_FOUND -> "Camera not found. Turn it on, stay near it and try again."
                     else -> e.message ?: e.reason.name
                 }
             } catch (e: Exception) {
+                _outcomes.tryEmit(HapticEvent.Error)
                 "Android couldn't ask (${e.message ?: e.javaClass.simpleName})."
             }
             _ui.update { it.copy(carStartAsking = false, message = message, carStartMissing = carStartMissing(session.paired.value)) }

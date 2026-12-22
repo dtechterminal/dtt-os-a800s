@@ -38,7 +38,6 @@ import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -87,7 +86,13 @@ import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.common.GroupButton
 import dtt.a800s.ui.common.JpegImage
 import dtt.a800s.ui.common.PictureIconButton
+import dtt.a800s.ui.common.PressTextButton
 import dtt.a800s.ui.common.groupShape
+import dtt.a800s.ui.haptics.HapticChanges
+import dtt.a800s.ui.haptics.HapticEvent
+import dtt.a800s.ui.haptics.HapticOutcomes
+import dtt.a800s.ui.haptics.onClick
+import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.map.MapContent
 import dtt.a800s.ui.map.MapMarker
 import dtt.a800s.ui.map.TrackMap
@@ -117,6 +122,8 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
     val ui by vm.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
     LaunchedEffect(vm) { vm.share.collect { (f, mime) -> context.startActivity(files.share(f, mime)) } }
+    HapticOutcomes(vm.outcomes)
+    HapticChanges(vm.ui) { before, now -> playbackHaptic(before.playback, now.playback) }
     val c = ui.clip
     val density = LocalDensity.current
     val statusTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
@@ -135,7 +142,7 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
     BackHandler(enabled = full) { wantsFull = false }
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            Pictures(ui, c, pictureHeight, statusTop, full, { wantsFull = it }, if (full) ({ wantsFull = false }) else onBack, onPack = vm::incidentPack, onPlay = { side -> vm.play(side) }, onFullQuality = { side, ms -> vm.play(side, fullQuality = true, fromMs = ms) }, onPlayerError = { vm.stopPlayback(it) }, onPosition = { played.longValue = it }, onWaiting = vm::playerWaiting, onPlayed = vm::playerAt)
+            Pictures(ui, c, pictureHeight, statusTop, full, { wantsFull = it }, if (full) ({ wantsFull = false }) else onBack, onPack = vm::incidentPack, onPlay = { side -> vm.play(side) }, onFullQuality = { side, ms -> vm.play(side, fullQuality = true, fromMs = ms) }, onPlayerError = { vm.stopPlayback(it) }, onPosition = { played.longValue = it }, onWaiting = vm::playerWaiting, onPlayed = vm::playerAt, impactS = impact)
             if (full) return@Column
             // The player has its own seek bar in this place; it does not show the impact.
             if (ui.playback?.playing != true || impact != null) c?.durationS?.let { Timeline(it, impact) }
@@ -174,13 +181,13 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
                 ui.playback?.error?.let { e ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Txt(e, style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { vm.stopPlayback() }) { Text("OK") }
+                        PressTextButton(onClick = { vm.stopPlayback() }) { Text("OK") }
                     }
                 }
                 if (c != null) ui.message?.let { m ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Txt(m, style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                        TextButton(onClick = vm::messageShown) { Text("OK") }
+                        PressTextButton(onClick = vm::messageShown) { Text("OK") }
                     }
                 }
                 // Saving, sharing and locking need the camera.
@@ -213,6 +220,7 @@ private fun Pictures(
     onPosition: (Long) -> Unit,
     onWaiting: (Boolean) -> Unit,
     onPlayed: (Long) -> Unit,
+    impactS: Long?,
 ) {
     val pb = ui.playback
     val controls = remember { mutableStateOf(true) }
@@ -227,6 +235,7 @@ private fun Pictures(
                         pb.file, pb.startMs, height, "$which video" + if (pb.lowRes) ", preview quality" else "", onPlayerError,
                         full = full, onFull = onFull, controls = controls, onPosition = onPosition, onPlayed = onPlayed,
                         stream = pb.stream, picture = if (pb.side == CameraSide.FRONT) ui.front else ui.rear, downloaded = pb.downloaded, onWaiting = onWaiting,
+                        marks = listOfNotNull(impactS?.times(1_000)),
                     ) { ms ->
                         // The camera burns its stamp into the full files only; the preview copy is clean.
                         if (pb.lowRes && c != null) {
@@ -261,6 +270,7 @@ private fun Pictures(
 private fun BoxScope.FirstFrames(ui: ViewerUi, c: Clip?, onPlay: (CameraSide) -> Unit) {
     val fixed = LocalFixedColors.current
     val pb = ui.playback
+    val haptics = rememberHaptics()
     JpegImage(ui.front, contentDescription = "Front camera, first frame", modifier = Modifier.fillMaxSize())
     if (ui.rear != null) {
         val rearPlays = CameraSide.REAR in ui.playable
@@ -268,7 +278,7 @@ private fun BoxScope.FirstFrames(ui: ViewerUi, c: Clip?, onPlay: (CameraSide) ->
             ui.rear, contentDescription = if (rearPlays) "Rear camera, first frame. Play the rear camera" else "Rear camera, first frame",
             modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).fillMaxWidth(0.3f).aspectRatio(16f / 9f)
                 .border(2.dp, Color.White, RoundedCornerShape(12.dp)).padding(2.dp).clip(RoundedCornerShape(10.dp))
-                .then(if (rearPlays) Modifier.clickable(role = Role.Button, onClickLabel = "Play the rear camera") { onPlay(CameraSide.REAR) } else Modifier),
+                .then(if (rearPlays) Modifier.clickable(role = Role.Button, onClickLabel = "Play the rear camera") { haptics.perform(HapticEvent.Press); onPlay(CameraSide.REAR) } else Modifier),
         )
     }
     when {
@@ -324,7 +334,7 @@ private val STAMP_DATE = DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.EN
 @Composable
 private fun PreviewPill(pb: PlaybackUi, onClick: () -> Unit, modifier: Modifier) {
     val fixed = LocalFixedColors.current
-    Box(modifier.height(48.dp).clickable(enabled = !pb.upgrading, role = Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
+    Box(modifier.height(48.dp).clickable(enabled = !pb.upgrading, role = Role.Button, onClick = rememberHaptics().onClick(action = onClick)), contentAlignment = Alignment.Center) {
         Txt(
             if (pb.upgrading) "Preview · Getting full quality…" + pb.fraction?.let { " ${(it * 100).roundToInt()} %" }.orEmpty() else "Preview · Play full quality", style = Dt.style(12f, 600), color = fixed.onScrim, maxLines = 1,
             modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(fixed.pictureButton).padding(horizontal = 10.dp, vertical = 6.dp),
@@ -335,6 +345,7 @@ private fun PreviewPill(pb: PlaybackUi, onClick: () -> Unit, modifier: Modifier)
 @Composable
 private fun MoreMenu(c: Clip, ui: ViewerUi, onPack: () -> Unit, modifier: Modifier) {
     var open by remember { mutableStateOf(false) }
+    val haptics = rememberHaptics()
     Box(modifier) {
         PictureIconButton(BoardIcons.More, "More options", { open = true })
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -342,7 +353,7 @@ private fun MoreMenu(c: Clip, ui: ViewerUi, onPack: () -> Unit, modifier: Modifi
                 DropdownMenuItem(
                     text = { Text("Incident pack") },
                     leadingIcon = { Icon(BoardIcons.Shield, contentDescription = null) },
-                    onClick = { open = false; onPack() },
+                    onClick = haptics.onClick { open = false; onPack() },
                 )
             }
             c.files.forEach { f ->
@@ -545,16 +556,17 @@ private fun Actions(c: Clip, ui: ViewerUi, vm: ViewerViewModel) {
             )
             if (both) {
                 var menu by remember { mutableStateOf(false) }
+                val haptics = rememberHaptics()
                 Box {
                     Box(
                         Modifier.size(52.dp).clip(RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 26.dp, bottomEnd = 26.dp))
-                            .background(s.primary).clickable(role = Role.Button) { menu = true }
+                            .background(s.primary).clickable(role = Role.Button) { haptics.perform(HapticEvent.Press); menu = true }
                             .semantics { contentDescription = "More save options" },
                         contentAlignment = Alignment.Center,
                     ) { Icon(BoardIcons.ChevronDown, contentDescription = null, tint = s.onPrimary, modifier = Modifier.size(22.dp)) }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text("Front only") }, onClick = { menu = false; vm.save(CameraSide.FRONT) })
-                        DropdownMenuItem(text = { Text("Rear only") }, onClick = { menu = false; vm.save(CameraSide.REAR) })
+                        DropdownMenuItem(text = { Text("Front only") }, onClick = haptics.onClick { menu = false; vm.save(CameraSide.FRONT) })
+                        DropdownMenuItem(text = { Text("Rear only") }, onClick = haptics.onClick { menu = false; vm.save(CameraSide.REAR) })
                     }
                 }
             }

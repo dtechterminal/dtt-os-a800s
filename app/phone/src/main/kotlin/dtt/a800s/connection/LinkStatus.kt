@@ -122,7 +122,7 @@ object LinkStatus {
             }
             is ConnectionState.Connecting -> LinkContent(
                 LinkContent.Status.CONNECTING, LinkTone.CAUTION, CHIP_CONNECTING,
-                c.lastFailure?.let(JoinFailureWords::short), promote = true,
+                c.lastFailure?.let { JoinFailureWords.short(it, retrying = true) }, promote = true,
                 bar = bar(LinkTone.CAUTION, emptyList(), indeterminate = true), lockClip = false, pairAgain = false,
             )
             is ConnectionState.Disconnected -> {
@@ -130,7 +130,7 @@ object LinkStatus {
                 val detail = when {
                     c.needsPairing -> "Removed from the camera — pair again"
                     c.wifiOff -> WifiOffWords.TITLE
-                    c.joinFailure != null -> JoinFailureWords.short(c.joinFailure)
+                    c.joinFailure != null -> JoinFailureWords.short(c.joinFailure, c.retrying)
                     else -> null
                 }
                 LinkContent(

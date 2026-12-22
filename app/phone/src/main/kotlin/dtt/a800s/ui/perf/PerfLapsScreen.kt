@@ -45,6 +45,8 @@ import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.common.GroupButton
 import dtt.a800s.ui.common.SubScreen
 import dtt.a800s.ui.common.groupShape
+import dtt.a800s.ui.haptics.HapticEvent
+import dtt.a800s.ui.haptics.HapticOutcomes
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.LocalFixedColors
 import dtt.a800s.ui.theme.Txt
@@ -79,6 +81,9 @@ class PerfLapsViewModel(
     private val extras = MutableStateFlow(LapsUi())
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
+    private val _outcomes = MutableSharedFlow<HapticEvent>(extraBufferCapacity = 4)
+    /** The camera took the line, saved the session or refused something, to be felt. */
+    val outcomes: SharedFlow<HapticEvent> = _outcomes.asSharedFlow()
 
     val ui: StateFlow<LapsUi> = combine(session.connection, session.state, store.settings, extras) { c, s, set, x ->
         x.copy(connected = c is ConnectionState.Connected, lap = s?.performance?.lap ?: x.lap, saved = set.lines)
@@ -94,7 +99,7 @@ class PerfLapsViewModel(
     }
 
     /** The line through where the car is now, across its heading (the camera needs a heading). */
-    fun setLineHere() = act { repo.lapLineSet(null, null) }
+    fun setLineHere() = act { repo.lapLineSet(null, null); _outcomes.tryEmit(HapticEvent.Success) }
 
     fun clearLine() = act { repo.lapLineClear() }
 
@@ -102,7 +107,10 @@ class PerfLapsViewModel(
 
     fun stop() = act {
         val id = repo.lapStop()
-        if (id != null) _messages.tryEmit("Session saved to history")
+        if (id != null) {
+            _messages.tryEmit("Session saved to history")
+            _outcomes.tryEmit(HapticEvent.Success)
+        }
     }
 
     fun clearReference() = act { repo.lapReferenceClear() }
@@ -114,7 +122,7 @@ class PerfLapsViewModel(
         _messages.tryEmit("Line saved as $name")
     }
 
-    fun useLine(l: SavedLine) = act { repo.lapLineSet(l.line(), l.widthM) }
+    fun useLine(l: SavedLine) = act { repo.lapLineSet(l.line(), l.widthM); _outcomes.tryEmit(HapticEvent.Success) }
 
     fun forgetLine(l: SavedLine) = store.update { s -> s.copy(lines = s.lines - l) }
 
@@ -125,6 +133,7 @@ class PerfLapsViewModel(
                 block()
             } catch (e: CameraApiException) {
                 _messages.tryEmit(PerfMath.errorText(e.code))
+                _outcomes.tryEmit(HapticEvent.Error)
             } finally {
                 extras.update { it.copy(busy = false) }
             }
@@ -137,6 +146,7 @@ fun PerfLapsScreen(vm: PerfLapsViewModel, onBack: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(vm) { vm.messages.collect { snackbar.showSnackbar(it) } }
+    HapticOutcomes(vm.outcomes)
     val s = MaterialTheme.colorScheme
     val can = ui.connected && !ui.busy
     Box(Modifier.fillMaxSize()) {

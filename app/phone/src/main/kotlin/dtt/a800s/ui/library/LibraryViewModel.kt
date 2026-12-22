@@ -24,6 +24,7 @@ import dtt.a800s.transfer.TransferWords
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.common.SavedFiles
+import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.trips.TripsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -168,6 +169,9 @@ class LibraryViewModel(
     val ui: StateFlow<LibraryUi> = _ui.asStateFlow()
     private val _share = MutableSharedFlow<List<File>>(extraBufferCapacity = 1)
     val share: SharedFlow<List<File>> = _share.asSharedFlow()
+    private val _outcomes = MutableSharedFlow<HapticEvent>(extraBufferCapacity = 4)
+    /** A save, share or delete is done or failed, to be felt. */
+    val outcomes: SharedFlow<HapticEvent> = _outcomes.asSharedFlow()
     /** The list shown, or null: none kept yet. */
     private var shown: ClipListCache.Entry? = null
     private val all: List<Clip> get() = shown?.clips.orEmpty()
@@ -420,10 +424,14 @@ class LibraryViewModel(
     private fun finish(s: TransferStatus?, thenShare: Boolean) {
         when (s) {
             is TransferStatus.Done -> {
+                _outcomes.tryEmit(HapticEvent.Success)
                 _ui.update { it.copy(busy = null, progress = null, selected = emptySet(), selecting = false) }
                 if (thenShare) _share.tryEmit(s.saved.mapNotNull { it.file })
             }
-            is TransferStatus.Failed -> _ui.update { it.copy(busy = null, progress = null, error = "Download failed (${s.code})") }
+            is TransferStatus.Failed -> {
+                _outcomes.tryEmit(HapticEvent.Error)
+                _ui.update { it.copy(busy = null, progress = null, error = "Download failed (${s.code})") }
+            }
             else -> _ui.update { it.copy(busy = null, progress = null) }
         }
     }
@@ -444,6 +452,7 @@ class LibraryViewModel(
                     }
                 }
                 show()
+                _outcomes.tryEmit(if (r.failed.isEmpty()) HapticEvent.Success else HapticEvent.Warning)
                 _ui.update {
                     it.copy(
                         selected = emptySet(),
@@ -455,6 +464,7 @@ class LibraryViewModel(
             } catch (e: CameraApiException) {
                 AppLog.w("DttLibrary", "delete: ${e.message}")
                 _ui.update { it.copy(error = "Delete failed (${e.code})") }
+                _outcomes.tryEmit(HapticEvent.Error)
             }
         }
     }
