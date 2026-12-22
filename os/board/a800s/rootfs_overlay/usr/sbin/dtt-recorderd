@@ -25,7 +25,8 @@
 #
 # Ring read (recorderd/README.md "Cached ring read"): `venc_read=` in the switch file says how
 # recorderd copies the encoded frames out of the encoders' buffers (below). Honoured in every
-# image too.
+# image too. So is `venc_layout=`, how it finds the NAL units in them (recorderd/README.md
+# "NAL units without a scan"), but for its check, `verify`, which only a lab image takes.
 #
 # Boot to recording (recorderd/README.md "Boot to recording"): each step logs the uptime it
 # ended at ("recorderd: [4.31 s] ..."), so a boot log gives the per-stage budget. Nothing that
@@ -204,6 +205,32 @@ case $VENC_READ in
 	;;
 esac
 [ -n "$VENC_READ" ] && echo "recorderd: venc_read=$VENC_READ: how the encoded frames are copied out of the encoders"
+# venc_layout=trust|scan|verify in the switch file: where recorderd's feeds take the NAL units
+# of an access unit from (--venc-layout; recorderd/README.md "NAL units without a scan").
+# trust: from the packs the encoder hands out, checked by a scan now and then; what recorderd
+# does without the key. scan: every byte is searched, as before. verify, lab images only:
+# every byte is searched and compared with what the packs say, and status has the counts
+# (docs/RECORDERD-VALIDATION.md V27). Any other value is said and recorderd's choice stays. A
+# recorderd from before the option ignores it.
+VENC_LAYOUT=
+if [ -f "$SWITCH" ]; then
+	# Blanks go first: a sed that takes \t in brackets as a letter would eat the t of trust.
+	VENC_LAYOUT=$(tr -d ' \t\r' <"$SWITCH" | sed -n 's/^venc_layout=//p' | tail -n 1)
+fi
+case $VENC_LAYOUT in
+'' | trust | scan) ;;
+verify)
+	if [ ! -x "$LAB_MARK" ]; then
+		echo "recorderd: venc_layout=verify is for lab images; recorderd's own choice"
+		VENC_LAYOUT=
+	fi
+	;;
+*)
+	echo "recorderd: venc_layout= in $SWITCH is not trust, scan or verify; recorderd's own choice"
+	VENC_LAYOUT=
+	;;
+esac
+[ -n "$VENC_LAYOUT" ] && echo "recorderd: venc_layout=$VENC_LAYOUT: how the NAL units are found in the encoded frames"
 # writer_mb=N in the switch file: how many MiB of video may wait in recorderd's card writer
 # queue before whole GOPs are dropped from the files (--writer-mb), a whole number from 16 to
 # 64. Without it recorderd takes the budget that goes with its write-back: 64 MiB paced,
@@ -316,4 +343,5 @@ exec "$BIN" run --sd "$SD" --data /data --socket /tmp/recorderd.sock --socket-gr
 	--audio-socket /tmp/recorderd-audio.sock --audio-socket-group dtt-audio ${QUOTA:+--sd-quota-mb "$QUOTA"} \
 	${RESTART_FRONT:+--lab-restart-front "$RESTART_FRONT"} ${RESTART_REAR:+--lab-restart-rear "$RESTART_REAR"} \
 	--writeback "$WRITEBACK" ${WRITER_MB:+--writer-mb "$WRITER_MB"} ${VENC_READ:+--venc-read "$VENC_READ"} \
+	${VENC_LAYOUT:+--venc-layout "$VENC_LAYOUT"} \
 	${STALL:+--lab-card-stall "$STALL"}
