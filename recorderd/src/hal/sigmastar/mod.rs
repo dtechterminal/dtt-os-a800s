@@ -9,6 +9,7 @@
 //! | [`probe`] | `recorderd mi-probe`: read-only check of the declarations against cardv |
 //! | [`pipeline`] | SNR → VIF → VPE/DIVP → VENC bring-up, live rate and orientation changes |
 //! | [`venc`] | `MI_VENC_GetFd` + `poll` → [`VideoSource`] |
+//! | [`pace3a`] | the front's exposure and white balance runs, counted, filtered or paced |
 //!
 //! [`Backend`] owns the pipelines. Its [`VencControl`] is the engine's [`EncoderControl`]:
 //! rate changes are live; there is no way to stop a camera (D18), only to restart a faulted
@@ -26,6 +27,7 @@ use crate::hal::{
     CameraTuning, Clock, EncoderControl, EncoderTuning, OverlayFrame, StreamId, StreamKind,
     VideoSource,
 };
+use crate::tune::TUNE;
 
 pub mod ab;
 pub mod api;
@@ -37,6 +39,7 @@ pub mod isp;
 pub mod jpeg;
 pub mod osd;
 pub mod osdload;
+pub mod pace3a;
 pub mod palette;
 pub mod pipeline;
 pub mod probe;
@@ -122,6 +125,8 @@ pub struct Backend {
     /// The last tuning applied without a failure: what [`plan_tune`] diffs against (`None`
     /// before the first, and after a failure, so the next change applies everything again).
     applied: Mutex<Option<CameraTuning>>,
+    /// The exposure and white balance runs (`ae` of [`crate::tune`]).
+    pace: &'static pace3a::Pace3a,
     /// The burn-in (`None` if MI_RGN could not start: the video is then recorded clean).
     pub osd: Option<rgn::Osd>,
     /// The microphone start: `None` if not asked for, else `Ok` or the error. Started in
@@ -232,6 +237,9 @@ impl Backend {
         } else {
             None
         };
+        let pace = pace3a::Pace3a::new(&TUNE);
+        TUNE.add_counters("ae", move || pace.counters());
+        TUNE.on_change("ae", move || pace.mode_changed());
         let b = Arc::new(Self {
             api: a,
             cfg: Mutex::new(cfg),
@@ -241,6 +249,7 @@ impl Backend {
             pristine: Mutex::new(None),
             tuning: Mutex::new(None),
             applied: Mutex::new(None),
+            pace,
             osd,
             mic,
             display,
@@ -253,20 +262,33 @@ impl Backend {
     /// settings ([`Self::picture_ready`]). At the bring-up and after every front restart:
     /// destroying the VPE channel drops both (CAMERA-ISSUES R14: after a restart without
     /// them the front stayed almost black, mean luma 6/255 instead of 77).
+    ///
+    /// With `ae` switched on the 3A slots go in first ([`pace3a`]): that starts the vendor's
+    /// algorithms anew, so it comes before the settings.
     fn load_picture(self: &Arc<Self>) {
-        let iq_file = self.cfg.lock().expect("config").front.iq_file.clone();
-        if let Some(path) = iq_file {
+        let (iq_file, fps) = {
+            let c = self.cfg.lock().expect("config");
+            (c.front.iq_file.clone(), c.front.fps)
+        };
+        let start = self.pace.begin();
+        if iq_file.is_some() || self.pace.wanted() {
             let b2 = self.clone();
             // Named, so its CPU is not the main thread's in the per-thread table.
             std::thread::Builder::new()
                 .name("iq-load".into())
                 .spawn(move || {
-                    let r = pipeline::load_iq_when_ready(b2.api, &path).map_err(|e| e.to_string());
-                    if let Err(e) = &r {
-                        eprintln!("recorderd: IQ file {}: {e}", path.display());
-                    }
-                    *b2.iq.lock().expect("iq") = Some(r);
-                    b2.picture_ready();
+                    b2.pace.install(start, fps, || pace3a::open(b2.api));
+                    b2.pace.hold(|| {
+                        if let Some(path) = iq_file {
+                            let r = pipeline::load_iq_when_ready(b2.api, &path)
+                                .map_err(|e| e.to_string());
+                            if let Err(e) = &r {
+                                eprintln!("recorderd: IQ file {}: {e}", path.display());
+                            }
+                            *b2.iq.lock().expect("iq") = Some(r);
+                        }
+                        b2.picture_ready();
+                    });
                 })
                 .expect("thread");
         } else {
@@ -275,7 +297,8 @@ impl Backend {
     }
 
     /// Reads the ISP tables the picture settings scale from, then applies the picture part
-    /// of the last tuning. Called once the IQ load has finished (or was skipped).
+    /// of the last tuning. Called once the IQ load has finished (or was skipped), in the same
+    /// [`pace3a::Pace3a::hold`].
     fn picture_ready(&self) {
         match isp::read_pristine(self.api) {
             Ok(p) => {
@@ -388,6 +411,7 @@ impl Backend {
         pipeline::trace("backend stop: rear");
         pipeline::stop_rear(self.api);
         pipeline::trace("backend stop: front");
+        self.pace.stop();
         pipeline::stop_front(self.api);
         // The microphone, if this process started it (a no-op otherwise).
         audio::stop(self.api);
@@ -626,7 +650,7 @@ impl EncoderControl for VencControl {
         if plan.picture
             && let Some(p) = b.pristine.lock().expect("pristine").as_ref()
         {
-            failed.extend(isp::apply(b.api, p, &t.picture));
+            failed.extend(b.pace.hold(|| isp::apply(b.api, p, &t.picture)));
         }
         *b.applied.lock().expect("applied") = failed.is_empty().then_some(*t);
         failed
@@ -643,7 +667,9 @@ impl EncoderControl for VencControl {
                 if let Some(d) = &b.display {
                     d.lock().expect("display").suspend_front();
                 }
+                b.pace.stop();
                 pipeline::stop_front(b.api);
+                b.pace.stopped();
                 let r = pipeline::start_front(b.api, &cfg.front);
                 if r.is_ok() {
                     b.load_picture();
