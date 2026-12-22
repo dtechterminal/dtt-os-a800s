@@ -214,6 +214,12 @@ pub fn kernel_args(stock_bootargs: &str, mtdparts: Option<&str>, extra: &str) ->
     out.join(" ")
 }
 
+/// The media heap argument of a kernel command line (the first; the second is the IPU's).
+fn mma_heap(args: &str) -> Option<&str> {
+    args.split(' ')
+        .find(|t| t.starts_with("mma_heap=mma_heap_name0,"))
+}
+
 /// First switch from the stock `bootcmd` to ours (one environment write).
 /// Slot A is the image that is running now, `slot_a_len` bytes long.
 pub fn arm_changes(
@@ -228,7 +234,15 @@ pub fn arm_changes(
         .map(|(k, v)| (k, Some(v)))
         .collect();
     let stock_args = env.get("bootargs").cloned().unwrap_or_default();
-    let args = kernel_args(&stock_args, mtdparts, extra);
+    let mut args = kernel_args(&stock_args, mtdparts, extra);
+    // An SD install of ours (fwpack `--mma-heap`) may have made the media heap smaller in
+    // `dtt_args` only, `bootargs` stays 70mai's: arming again keeps that size.
+    if env.get("bootcmd").is_some_and(|c| c == BOOTCMD)
+        && let Some(heap) = env.get("dtt_args").and_then(|a| mma_heap(a))
+        && let Some(stock) = mma_heap(&args)
+    {
+        args = args.replace(stock, heap);
+    }
     // Every slot image that fits a slot must also fit the command line: the largest that is
     // not a whole number of KiB (written in hex, the longest form).
     let largest = layout.slot.a.max_bytes.max(layout.slot.b.max_bytes);
