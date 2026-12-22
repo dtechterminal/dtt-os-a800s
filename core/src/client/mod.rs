@@ -267,6 +267,47 @@ impl From<http::Error> for ClientError {
 struct BoundConnector {
     network_handle: Option<u64>,
     closer: Option<SocketCloser>,
+    /// For downloads: read in gulps ([`Gulps`]).
+    bulk: bool,
+}
+
+/// Reads a download in gulps, so that the phone confirms it less often.
+///
+/// Wi-Fi is one lane for both directions. A socket that is read as data comes sends a TCP ACK
+/// for about every 6 packets of the camera's, each a turn on the air of its own (the camera
+/// takes no bundles of them, CAMERA-ISSUES A58), and those turns are a sixth of the air. With a
+/// receive buffer that does not grow, and a short pause after each read, the window does not
+/// move until the next read, so there is one ACK a read, for 25 to 30 packets. Measured with the
+/// owner's camera and phone: 7.8 MB/s before, 8.4 to 8.8 after, and 9.6 is what the camera sends
+/// when nobody answers at all.
+#[derive(Debug, Default)]
+struct Gulps {
+    last: Option<Instant>,
+}
+
+impl Gulps {
+    /// Holds about 60 ms at full speed: ten pauses.
+    const BUFFER: usize = 512 * 1024;
+    /// At full speed about 50 KB come in this time.
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(6);
+    /// A read with less than this is no stream at full speed (a small file, a slow link): no pause.
+    const FULL: usize = 16 * 1024;
+
+    /// Before a read: waits out the rest of the pause.
+    fn wait(&mut self) {
+        if let Some(rest) = self
+            .last
+            .take()
+            .and_then(|t| Self::PAUSE.checked_sub(t.elapsed()))
+        {
+            std::thread::sleep(rest);
+        }
+    }
+
+    /// After a read of `n` bytes.
+    fn read(&mut self, n: usize) {
+        self.last = (n >= Self::FULL).then(Instant::now);
+    }
 }
 
 impl Connector<()> for BoundConnector {
@@ -280,7 +321,8 @@ impl Connector<()> for BoundConnector {
         let timeout = details.timeout.not_zero().map(|d| *d);
         let mut last = None;
         for addr in details.addrs.iter() {
-            match net::connect(*addr, timeout, self.network_handle) {
+            let buffer = self.bulk.then_some(Gulps::BUFFER);
+            match net::connect(*addr, timeout, self.network_handle, buffer) {
                 Ok(stream) => {
                     if let Some(c) = &self.closer {
                         c.register(&stream)?;
@@ -288,6 +330,7 @@ impl Connector<()> for BoundConnector {
                     let config = details.config;
                     return Ok(Some(BoundTransport {
                         stream,
+                        gulps: self.bulk.then(Gulps::default),
                         buffers: LazyBuffers::new(
                             config.input_buffer_size(),
                             config.output_buffer_size(),
@@ -313,6 +356,7 @@ impl Connector<()> for BoundConnector {
 struct BoundTransport {
     stream: TcpStream,
     buffers: LazyBuffers,
+    gulps: Option<Gulps>,
 }
 
 fn io_timeout(t: NextTimeout) -> Result<Option<std::time::Duration>, ureq::Error> {
@@ -345,6 +389,9 @@ impl Transport for BoundTransport {
 
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
         let timeout = timeout.for_read();
+        if let Some(g) = &mut self.gulps {
+            g.wait();
+        }
         self.stream.set_read_timeout(io_timeout(timeout)?)?;
         let input = self.buffers.input_append_buf();
         let n = loop {
@@ -354,6 +401,9 @@ impl Transport for BoundTransport {
             }
         };
         self.buffers.input_appended(n);
+        if let Some(g) = &mut self.gulps {
+            g.read(n);
+        }
         Ok(n > 0)
     }
 
@@ -383,6 +433,8 @@ pub struct ApiClient {
     config: ClientConfig,
     base: String,
     agent: ureq::Agent,
+    /// For downloads of recordings, read in gulps.
+    downloads: ureq::Agent,
     session: Mutex<Session>,
 }
 
@@ -725,18 +777,23 @@ impl ApiClient {
             // Used only by calls with `Expect: 100-continue` (upload_update_chunk).
             .timeout_await_100(Some(config.io_timeout))
             .build();
-        let agent = ureq::Agent::with_parts(
-            agent_config,
-            BoundConnector {
-                network_handle: config.network_handle,
-                closer: None,
-            },
-            DefaultResolver::default(),
-        );
+        let agent = |bulk| {
+            ureq::Agent::with_parts(
+                agent_config.clone(),
+                BoundConnector {
+                    network_handle: config.network_handle,
+                    closer: None,
+                    bulk,
+                },
+                DefaultResolver::default(),
+            )
+        };
+        let (downloads, agent) = (agent(true), agent(false));
         Ok(Self {
             base: format!("http://{}", config.authority()),
             config,
             agent,
+            downloads,
             session: Mutex::new(Session::default()),
         })
     }
@@ -854,12 +911,14 @@ impl ApiClient {
 
     /// An agent of its own for one long-lived stream: same configuration and network binding,
     /// and every socket it opens is registered with `closer`.
-    fn stream_agent(&self, closer: &SocketCloser) -> ureq::Agent {
+    /// `bulk`: for a download ([`Gulps`]), not for live view, which needs each picture at once.
+    fn stream_agent(&self, closer: &SocketCloser, bulk: bool) -> ureq::Agent {
         ureq::Agent::with_parts(
             self.agent.config().clone(),
             BoundConnector {
                 network_handle: self.config.network_handle,
                 closer: Some(closer.clone()),
+                bulk,
             },
             DefaultResolver::default(),
         )
@@ -1134,7 +1193,7 @@ impl ApiClient {
         range: Option<(u64, Option<u64>)>,
         if_range: Option<&str>,
     ) -> Result<Download, ClientError> {
-        self.open_download_on(&self.agent, path, range, if_range)
+        self.open_download_on(&self.downloads, path, range, if_range)
     }
 
     /// [`Self::open_download`] through `agent`.
@@ -1398,7 +1457,7 @@ impl ApiClient {
     /// `camera_unavailable`. Hold one stream at a time; close it when the view goes away.
     pub fn open_live(&self, camera: Camera) -> Result<LiveStream, ClientError> {
         let closer = SocketCloser::new();
-        let agent = self.stream_agent(&closer);
+        let agent = self.stream_agent(&closer, false);
         let r = Req::new("GET", api_path(&["live", camera.api_name()]));
         let resp = self.signed_call_on(&agent, &r)?;
         Ok(LiveStream {
@@ -1553,7 +1612,7 @@ impl ApiClient {
             return Err(ClientError::InvalidInput("range".into()));
         }
         let closer = SocketCloser::new();
-        let agent = self.stream_agent(&closer);
+        let agent = self.stream_agent(&closer, true);
         let (parts_tx, parts) = mpsc::sync_channel(RANGE_BUFFERS);
         let (free_tx, free) = mpsc::channel();
         for _ in 0..RANGE_BUFFERS {
@@ -2065,6 +2124,7 @@ impl ApiClient {
                 addr,
                 Some(self.config.connect_timeout),
                 self.config.network_handle,
+                None,
             )?;
             closer.register(&stream)?;
             stream.set_read_timeout(Some(self.config.io_timeout))?;

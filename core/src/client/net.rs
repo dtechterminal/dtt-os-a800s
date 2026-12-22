@@ -42,12 +42,18 @@ use std::time::Duration;
 use socket2::{Domain, Protocol, Socket, Type};
 
 /// Opens a TCP connection to `addr`, bound to `network_handle` first when one is given.
+/// `receive_buffer`: a fixed one instead of the size the kernel picks and grows.
 pub(crate) fn connect(
     addr: SocketAddr,
     timeout: Option<Duration>,
     network_handle: Option<u64>,
+    receive_buffer: Option<usize>,
 ) -> io::Result<TcpStream> {
     let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+    if let Some(bytes) = receive_buffer {
+        // Before the connection: it decides the window the phone offers. Best effort.
+        let _ = socket.set_recv_buffer_size(bytes);
+    }
     if let Some(handle) = network_handle {
         bind_to_network(&socket, handle)?;
     }
