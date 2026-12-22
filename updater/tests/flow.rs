@@ -859,6 +859,19 @@ fn arm_on_an_armed_camera_checks_and_writes_only_differences() {
         (cam.env.writes, cam.env_vars()["dtt_args"].clone()),
         (1, want)
     );
+    // The media heap an SD image made smaller (fwpack `--mma-heap`) is only in `dtt_args`:
+    // arm keeps it, and gives slot A's command line the same.
+    let mut env = cam.env_vars();
+    let small = |v: &str| v.replace("sz=0x17E9C000", "sz=0x10000000");
+    for k in ["dtt_args", "dtt_a_bootargs"] {
+        let v = small(&env[k]);
+        assert_ne!(v, env[k], "{k}");
+        env.insert(k.into(), v);
+    }
+    cam.env.write_vars(&env).unwrap();
+    cam.env.writes = 0;
+    assert_eq!(arm(&mut cam, &new_a).unwrap(), Vec::<String>::new());
+    assert_eq!((cam.env.writes, cam.env_vars()), (0, env));
     // A trial pending, or running slot B: refused, nothing written.
     let mut env = cam.env_vars();
     env.insert("dtt_try".into(), "b3".into());
