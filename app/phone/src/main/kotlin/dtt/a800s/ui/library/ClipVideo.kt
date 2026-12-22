@@ -4,6 +4,15 @@ import android.net.Uri
 import android.view.SurfaceView
 import androidx.annotation.OptIn
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.unit.toSize
+import dtt.a800s.ui.common.PicturePill
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.heightIn
@@ -74,7 +83,7 @@ import java.util.Locale
  * SurfaceView of [height], and under it, so that nothing covers what the camera burned into the
  * picture: play/pause, a seek bar, the time and the full-screen button. With [full] it fills the
  * screen: the controls lie on the picture then and go after a few seconds; a tap brings them back
- * or sends them away ([controls]). Starts at [startMs] (a Performance result's
+ * or sends them away ([controls]). Two fingers or a double tap zoom into the picture ([VideoZoom]). Starts at [startMs] (a Performance result's
  * run). Pauses when the screen goes to the background and releases the player when it leaves.
  * [over] is drawn on the video, with the position played, ms into the clip.
  * [onPosition] hears that position too. Audio follows the media rules: it asks for audio focus, so music pauses while a clip plays.
@@ -97,6 +106,8 @@ fun ClipVideo(file: File, startMs: Long, height: Dp, label: String, onError: (St
     var duration by remember(file) { mutableLongStateOf(0L) }
     var aspect by remember(file) { mutableFloatStateOf(16f / 9f) }
     var dragging by remember(file) { mutableStateOf<Float?>(null) }
+    // Kept from the preview to full quality: that is when one looks closer.
+    val zoom = remember { VideoZoom() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(player, lifecycle) {
         val listener = object : Player.Listener {
@@ -146,18 +157,25 @@ fun ClipVideo(file: File, startMs: Long, height: Dp, label: String, onError: (St
     Box(modifier.then(if (full) Modifier.fillMaxSize().background(Color.Black) else Modifier.fillMaxWidth())) {
         Box(
             (if (full) Modifier.fillMaxSize() else Modifier.fillMaxWidth().height(height).background(Color.Black))
-                .then(
-                    if (full) Modifier.clickable(interactionSource = null, indication = null, onClickLabel = if (controls.value) "Hide the controls" else "Show the controls") { controls.value = !controls.value }
-                    else Modifier,
-                ),
+                .clipToBounds()
+                .onSizeChanged { zoom.resize(it.toSize(), aspect) }
+                .pointerInput(zoom) { zoomGestures(zoom) }
+                .pointerInput(full) { detectTapGestures(onDoubleTap = zoom::toggle, onTap = { if (full) controls.value = !controls.value }) }
+                .semantics { if (full) onClick(if (controls.value) "Hide the controls" else "Show the controls") { controls.value = !controls.value; true } },
         ) {
             AndroidView(
                 factory = { SurfaceView(it).also { v -> player.setVideoSurfaceView(v) } },
                 modifier = Modifier.align(Alignment.Center).aspectRatio(aspect).semantics { contentDescription = label },
+                // The view's own scale and place: the system moves a SurfaceView's picture with them.
+                update = { v -> v.scaleX = zoom.scale; v.scaleY = zoom.scale; v.translationX = zoom.offset.x; v.translationY = zoom.offset.y },
                 onRelease = { v -> player.clearVideoSurfaceView(v) },
             )
             // Above the controls while they lie on the picture.
             Box(Modifier.fillMaxSize().then(if (full) Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = if (controls.value) CONTROLS_HEIGHT else 0.dp) else Modifier)) { over(shown) }
+            if (zoom.zoomed) PicturePill(
+                String.format(LocalConfiguration.current.locales[0], "%.1f×", zoom.scale),
+                Modifier.align(Alignment.TopCenter).padding(top = 12.dp).clickable(role = Role.Button, onClickLabel = "Show the whole picture") { zoom.reset() },
+            )
         }
         if (!full || controls.value) {
             val fixed = LocalFixedColors.current
