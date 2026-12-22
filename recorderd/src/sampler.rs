@@ -1,11 +1,17 @@
 //! Per-thread CPU and page faults of recorderd, sampled every [`WINDOW_S`] seconds on the
 //! `tick` thread (status with `detail`: `pipeline.threads`).
 //!
-//! One sample reads `stat` and `schedstat` of every thread of the process
-//! ([`crate::sys::threads`]): about 60 small `/proc` reads on the camera, estimated at 2–3 ms
-//! of CPU per sample (0.2–0.3 ms/s; not measured on the camera yet). The table holds the
-//! sampler's own cost: it is the `tick` thread's row, and `sample_ms` is the wall time of the
-//! last sample.
+//! One sample reads the CPU clock and `stat` of every thread of the process
+//! ([`crate::sys::threads`]): a `clock_gettime` and a small `/proc` read each, about 30 threads
+//! on the camera, estimated at 2 ms of CPU per sample (0.2 ms/s; not measured on the camera
+//! yet). The table holds the sampler's own cost: it is the `tick` thread's row, and `sample_ms`
+//! is the wall time of the last sample.
+//!
+//! The CPU clock is the scheduler's own count of a thread's time, in nanoseconds
+//! ([`crate::sys::thread_run_ns`]). The camera's kernel has it without `schedstat`, which is
+//! compiled out there. A kernel that refuses it leaves the reading of before: `schedstat`, else
+//! the 10 ms ticks. The table's `source` says which it was, and the first table that is not
+//! from the CPU clocks says so in the log.
 //!
 //! The camera's CPU clock is not fixed, so each figure is also given at 1.0 GHz: multiplied
 //! by the window's mean clock over 1 GHz. The mean comes from cpufreq's `time_in_state`
@@ -15,7 +21,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use crate::sys::{TaskCpu, TaskDelta, read_small, since, threads};
+use crate::sys::{CpuSource, TaskCpu, TaskDelta, read_small, since, threads};
 
 /// Seconds between two samples.
 pub const WINDOW_S: u32 = 10;
@@ -63,6 +69,8 @@ pub struct Sampler {
     since: Instant,
     seconds: u32,
     freq: Freq,
+    /// Whether the log has it that the threads' CPU clocks cannot be read.
+    said: bool,
 }
 
 impl Default for Sampler {
@@ -81,6 +89,7 @@ impl Sampler {
             since: Instant::now(),
             seconds: 0,
             freq: Freq::None,
+            said: false,
         };
         s.freq = match s.states() {
             Some(v) => Freq::States(v),
@@ -142,10 +151,38 @@ impl Sampler {
         let mut v = table(&since(&self.then, &now), &now, secs, khz);
         v["freq_source"] = json!(source);
         v["uptime_s"] = json!(crate::sys::uptime());
+        if let Some(line) = self.fallback(&now) {
+            eprintln!("{line}");
+        }
         self.then = now;
         self.since = Instant::now();
         v["sample_ms"] = json!(round2(t0.elapsed().as_secs_f64() * 1000.0));
         v
+    }
+
+    /// The log line of the first sample without a single CPU clock; `None` after it.
+    fn fallback(&mut self, now: &[TaskCpu]) -> Option<String> {
+        let source = source(now);
+        if self.said || now.iter().any(|t| t.source == CpuSource::CpuClock) || now.is_empty() {
+            return None;
+        }
+        self.said = true;
+        Some(format!(
+            "recorderd: the threads' CPU clocks cannot be read; pipeline.threads is from {source}"
+        ))
+    }
+}
+
+/// Where the figures of `now` come from: `cpuclock`, `schedstat` or `ticks`; `mixed` when not
+/// all threads were read the same way (one that ended during the sample), `none` without any.
+fn source(now: &[TaskCpu]) -> &'static str {
+    let Some(first) = now.first() else {
+        return "none";
+    };
+    if now.iter().all(|t| t.source == first.source) {
+        first.source.name()
+    } else {
+        "mixed"
     }
 }
 
@@ -156,8 +193,7 @@ fn round2(v: f64) -> f64 {
 /// The table of one window: per thread name (threads of one name are added up, `n` says how
 /// many) the CPU in ms per second, the same at 1.0 GHz, the faults of the window, and the
 /// totals since the threads started, for a check against `/proc` over any span: `total_ms`
-/// from the source the window figures use (`schedstat` where the kernel keeps it, else the
-/// ticks), and `total_stat_ms` always from the ticks (`stat` fields 14 and 15), which is what
+/// from the source the window figures use ([`source`]), and `total_stat_ms` always from the ticks (`stat` fields 14 and 15), which is what
 /// a shell reads. The two differ for a thread that runs in short bursts: the ticks only
 /// sample who is running 100 times a second.
 /// `used`: what each thread used in the window; `now`: the sample that ended it.
@@ -231,7 +267,7 @@ pub fn table(used: &[TaskDelta], now: &[TaskCpu], secs: f64, mean_khz: Option<u6
     json!({
         "window_s": round2(secs),
         "mean_khz": mean_khz,
-        "schedstat": now.iter().any(|t| t.run_ns.is_some()),
+        "source": source(now),
         "total_ms_per_s": round2(total),
         "total_at_1ghz": scale.map(|s| round2(total * s)),
         "threads": list,
@@ -248,6 +284,7 @@ mod tests {
             name: name.into(),
             cpu_ms: run_ms,
             run_ns: Some(run_ms * 1_000_000),
+            source: CpuSource::CpuClock,
             minflt,
             majflt,
         }
@@ -272,7 +309,7 @@ mod tests {
         let v = table(&since(&then, &now), &now, 10.0, Some(1_200_000));
         assert_eq!(v["window_s"], 10.0);
         assert_eq!(v["mean_khz"], 1_200_000);
-        assert_eq!(v["schedstat"], true);
+        assert_eq!(v["source"], "cpuclock");
         let t = v["threads"].as_array().unwrap();
         let names: Vec<&str> = t.iter().map(|r| r["name"].as_str().unwrap()).collect();
         assert_eq!(
@@ -294,6 +331,40 @@ mod tests {
         let v = table(&since(&then, &now), &now, 10.0, None);
         assert_eq!(v["mean_khz"], Value::Null);
         assert_eq!(v["threads"][0]["at_1ghz"], Value::Null);
+    }
+
+    /// The table names the ruler it was read with, and a kernel without the threads' CPU
+    /// clocks is said once.
+    #[test]
+    fn the_table_names_its_source_and_a_fallback_is_said_once() {
+        let from = |source| {
+            let mut t = task(10, "tick", 100, 0, 0);
+            t.source = source;
+            t
+        };
+        let (clock, sched, ticks) = (
+            from(CpuSource::CpuClock),
+            from(CpuSource::Schedstat),
+            from(CpuSource::Ticks),
+        );
+        assert_eq!(source(&[]), "none");
+        assert_eq!(source(&[clock.clone(), clock.clone()]), "cpuclock");
+        assert_eq!(source(std::slice::from_ref(&sched)), "schedstat");
+        assert_eq!(source(std::slice::from_ref(&ticks)), "ticks");
+        assert_eq!(source(&[clock.clone(), ticks.clone()]), "mixed");
+        let mut s = Sampler::new("/no/such/cpufreq");
+        assert_eq!(s.fallback(&[]), None);
+        assert_eq!(s.fallback(std::slice::from_ref(&clock)), None);
+        // One thread that ended during the sample is no refusal.
+        assert_eq!(s.fallback(&[clock, ticks.clone()]), None);
+        assert_eq!(
+            s.fallback(std::slice::from_ref(&ticks)).as_deref(),
+            Some(
+                "recorderd: the threads' CPU clocks cannot be read; pipeline.threads is from ticks"
+            )
+        );
+        assert_eq!(s.fallback(&[ticks]), None);
+        assert_eq!(s.fallback(&[sched]), None);
     }
 
     #[test]

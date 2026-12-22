@@ -292,11 +292,17 @@ camera yet: what it costs there is an estimate (roughly 15 to 20 times the Mac's
   thread, asked for or not). Per
   thread name: `ms_per_s`, the same at 1.0 GHz (`at_1ghz`: times the window's mean clock,
   `mean_khz`, from cpufreq's `time_in_state` or else `scaling_cur_freq` read once a second),
-  the window's minor and major page faults, and totals since the thread started (`total_ms`
-  from `schedstat` where the kernel keeps it; `total_stat_ms` from fields 14 and 15 of
-  `/proc/<pid>/task/<tid>/stat`, the figure a shell reads). The sampler's own cost is the
-  `tick` row, and `sample_ms` is the last sample's wall time (budget 0.5 ms/s; estimated
-  0.2–0.3 ms/s from about 60 small `/proc` reads per sample).
+  the window's minor and major page faults, and totals since the thread started (`total_ms`;
+  `total_stat_ms` from fields 14 and 15 of `/proc/<pid>/task/<tid>/stat`, the figure a shell
+  reads). `source` says what the CPU times are: `cpuclock`, each thread's own CPU clock
+  (`clock_gettime` on the id `pthread_getcpuclockid` gives), the scheduler's count in
+  nanoseconds, which the camera's kernel keeps though `schedstat` is compiled out of it; if
+  the kernel refuses those, `schedstat`, else `ticks`, 10 ms at a time to whoever runs at the
+  tick, and the log says so once (`mixed`: a thread ended during the sample). Only a thread of
+  the same process can read these clocks, so the exact figures of recorderd's threads are
+  here and nowhere else. The sampler's own cost is the `tick` row, and `sample_ms` is the last
+  sample's wall time (budget 0.5 ms/s; estimated 0.2 ms/s from a clock and a small `/proc`
+  read per thread).
 - **Preflight** (`preflight.rs`; detail `pipeline.preflight`). Once at the start, on its
   own thread, what the system is really set to:
   `recorderd: preflight: card /dev/mmcblk0p1 on /mnt/mmc vfat (rw,noatime,…), cluster 32768 B, statvfs at start 3512.4 ms; scheduler mmcblk0 "noop [deadline] cfq"; cpufreq ondemand 400000-1200000 kHz (hardware 400000-1200000, now 1008000); vm dirty_ratio 20 dirty_background_ratio 10 …; schedstat yes; 1000 clock reads 143 us`
@@ -2155,8 +2161,8 @@ and the phone, which draws its own overlay, so a burned-in stamp would show twic
 
   `osd_load` per format: `"under_budget": true` with `"pct_of_one_core"` below 2 proves the
   budget for that format. `pct_of_one_core` is `total_ms_per_s` / 10: the `osd` and
-  `perf-feed` threads' CPU over 60 s of the worst case (from `/proc/self/task/<tid>/stat`,
-  `schedstat` where the kernel keeps it) plus what the kernel threads used beyond a quiet
+  `perf-feed` threads' CPU over 60 s of the worst case (from their CPU clocks, as
+  `pipeline.threads`) plus what the kernel threads used beyond a quiet
   minute without burn-in (`kernel_threads_extra`, which also catches unrelated noise, so it
   errs high). `--osd-load idle` gives the parked case. `rgn_bench` gives MI_RGN's own cost
   per format and region size: CPU µs per canvas update writing nothing, a 4K digit and the
