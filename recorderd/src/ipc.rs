@@ -195,6 +195,9 @@ pub struct Ctx {
     /// Bench runs only (`run --lab-card-stall`): the card stalls `lab_card_stall` asks for.
     /// `None` everywhere else, and the op then answers `unavailable`.
     pub lab_stall: Option<Arc<crate::storage::LabStall>>,
+    /// Bench runs only, as `lab_stall`: the switches `lab_tune` shows and sets
+    /// ([`crate::tune::TUNE`]). `None` everywhere else: `unavailable`.
+    pub lab_tune: Option<&'static crate::tune::Tune>,
 }
 
 /// Opens the socket to a group (`run --socket-group dtt-ctl`): mode 0660 and that group, so
@@ -535,6 +538,7 @@ fn serve_framed(mut conn: UnixStream, ctx: &Ctx, first: u8) -> io::Result<()> {
                 }
             }
             "lab_card_stall" => respond(&mut conn, &lab_card_stall(ctx, &req))?,
+            "lab_tune" => respond(&mut conn, &lab_tune(ctx, &req))?,
             _ => {
                 let reply = match serde_json::from_value::<Command>(req) {
                     Ok(cmd) => engine_call(ctx, cmd),
@@ -572,6 +576,32 @@ fn lab_card_stall(ctx: &Ctx, req: &Value) -> Value {
         }
     }
     ok(stall.status())
+}
+
+/// `lab_tune` (README "Switches for the CPU work"): with `set`, sets the switches of that
+/// `KEY=VALUE[,…]` list, all or none; the reply has every switch and the counters. Answered
+/// here: a switch is an atomic, and the engine is not to be woken for it.
+fn lab_tune(ctx: &Ctx, req: &Value) -> Value {
+    let Some(tune) = ctx.lab_tune else {
+        return err(
+            "unavailable",
+            "Switches are set at run time only in bench runs: recorderd was not started with --lab-card-stall.",
+        );
+    };
+    match req.get("set") {
+        None => {}
+        Some(list) => {
+            let set = list
+                .as_str()
+                .ok_or_else(|| "set must be a string: KEY=VALUE[,KEY=VALUE...]".to_owned())
+                .and_then(|list| tune.set(list));
+            match set {
+                Ok(()) => eprintln!("recorderd: lab tune: {}", tune.text()),
+                Err(e) => return err("invalid_value", &e),
+            }
+        }
+    }
+    ok(tune.status())
 }
 
 fn subscribe(mut conn: UnixStream, ctx: &Ctx) -> io::Result<()> {

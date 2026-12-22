@@ -26,7 +26,8 @@
 # Ring read (recorderd/README.md "Cached ring read"): `venc_read=` in the switch file says how
 # recorderd copies the encoded frames out of the encoders' buffers (below). Honoured in every
 # image too. So is `venc_layout=`, how it finds the NAL units in them (recorderd/README.md
-# "NAL units without a scan"), but for its check, `verify`, which only a lab image takes.
+# "NAL units without a scan"), but for its check, `verify`, which only a lab image takes. And
+# `tune=`, the switches of the CPU work (recorderd/README.md "Switches for the CPU work").
 #
 # Boot to recording (recorderd/README.md "Boot to recording"): each step logs the uptime it
 # ended at ("recorderd: [4.31 s] ..."), so a boot log gives the per-stage budget. Nothing that
@@ -231,6 +232,49 @@ verify)
 	;;
 esac
 [ -n "$VENC_LAYOUT" ] && echo "recorderd: venc_layout=$VENC_LAYOUT: how the NAL units are found in the encoded frames"
+# tune=KEY=VALUE[,KEY=VALUE...] in the switch file: the switches of the CPU work (--tune;
+# recorderd/README.md "Switches for the CPU work"), what recorderd leaves out to save CPU:
+#   ae=off|count|filter|pace   the vendor's exposure and white balance runs
+#   display_fps=5..30          pictures a second on the camera's screen
+#   display_off_fps=5..30      the same under the opaque views
+#   engine_batch_ms=0..100     how long the engine lets inputs collect
+#   mic_idle=0|1               the microphone unread while sound recording is off
+# Honoured in every image: a default can be undone here. A list with anything else in it is
+# said and none of it is passed on: recorderd's own choice. The keys and values are those of
+# recorderd/src/tune.rs, whose test compares the two. A recorderd from before the option
+# ignores it.
+tune_ok() {
+	case $1 in '' | ,* | *, | *,,*) return 1 ;; esac
+	left=$1,
+	seen=,
+	while [ -n "$left" ]; do
+		item=${left%%,*}
+		left=${left#*,}
+		case $item in
+		ae=off | ae=count | ae=filter | ae=pace) ;;
+		display_fps=[5-9] | display_fps=[12][0-9] | display_fps=30) ;;
+		display_off_fps=[5-9] | display_off_fps=[12][0-9] | display_off_fps=30) ;;
+		engine_batch_ms=[0-9] | engine_batch_ms=[1-9][0-9] | engine_batch_ms=100) ;;
+		mic_idle=[01]) ;;
+		*) return 1 ;;
+		esac
+		case $seen in *,"${item%%=*}",*) return 1 ;; esac
+		seen=$seen${item%%=*},
+	done
+}
+TUNE=
+if [ -f "$SWITCH" ]; then
+	# Blanks go first, as for venc_layout=.
+	TUNE=$(tr -d ' \t\r' <"$SWITCH" | sed -n 's/^tune=//p' | tail -n 1)
+fi
+if [ -n "$TUNE" ]; then
+	if tune_ok "$TUNE"; then
+		echo "recorderd: tune=$TUNE: the switches of the CPU work"
+	else
+		echo "recorderd: tune= in $SWITCH is not a list of known switches; recorderd's own choice"
+		TUNE=
+	fi
+fi
 # writer_mb=N in the switch file: how many MiB of video may wait in recorderd's card writer
 # queue before whole GOPs are dropped from the files (--writer-mb), a whole number from 16 to
 # 64. Without it recorderd takes the budget that goes with its write-back: 64 MiB paced,
@@ -343,5 +387,5 @@ exec "$BIN" run --sd "$SD" --data /data --socket /tmp/recorderd.sock --socket-gr
 	--audio-socket /tmp/recorderd-audio.sock --audio-socket-group dtt-audio ${QUOTA:+--sd-quota-mb "$QUOTA"} \
 	${RESTART_FRONT:+--lab-restart-front "$RESTART_FRONT"} ${RESTART_REAR:+--lab-restart-rear "$RESTART_REAR"} \
 	--writeback "$WRITEBACK" ${WRITER_MB:+--writer-mb "$WRITER_MB"} ${VENC_READ:+--venc-read "$VENC_READ"} \
-	${VENC_LAYOUT:+--venc-layout "$VENC_LAYOUT"} \
+	${VENC_LAYOUT:+--venc-layout "$VENC_LAYOUT"} ${TUNE:+--tune "$TUNE"} \
 	${STALL:+--lab-card-stall "$STALL"}

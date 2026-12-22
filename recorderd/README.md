@@ -40,7 +40,7 @@ recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock] [--s
     [--audio-socket /tmp/recorderd-audio.sock [--audio-socket-group G]] [--seconds N] \
     [--gps /dev/ttyS3|none] [--gps-hz 2|5|10] [--gsensor /dev/i2c-2|none] [--sd-quota-mb N] \
     [--no-osd] [--perfd-socket /tmp/perfd.sock|none] [--osd-format argb4444|i8|i4|i4hi] \
-    [--writeback paced|kernel]                            # quota: loop tests in a test folder
+    [--writeback paced|kernel] [--tune KEY=VALUE[,...]]   # quota: loop tests in a test folder
 recorderd hw-test [--seconds N] [--out DIR] [--no-iq] [--no-osd] [--no-jpeg] [--no-mic] \
     [--rear-display N]                                    # bench capture of every stream
 recorderd hw-test --osd-load worst|idle [--osd-format F] [--rgn-bench] [--seconds N]
@@ -73,7 +73,7 @@ The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the
 | `tests/activity_full.rs` | `/data` full (a limit on the size of files, which cuts a write in the middle of a line): the recorder starts and records, the status says why the log has no entry, and the chain goes on whole once there is room. |
 | `tests/card_errors.rs` | A write that really fails (the clip's descriptor is replaced with one that cannot be written): one failure costs the front about a GOP and starts the next clip set early; a front that fails every write starts a clip set every 10 s and records again when the card does. `sd.state` is `error` while the front fails, though the rear is written, and goes back by itself; the activity log has one `fault` entry for all of it. |
 | `tests/loop_storage.rs` | Oldest-first deletion keeps the 64 MB floor and never touches Event clips; a card with only protected clips left stops recording with `loop_ok: false` and a `low_space` event; a slow card shows in `write_latency_ms`, `sd.state: slow` and a `slow_writes` event. A loop pass on 1,400 clip sets and stock and own Parking, Lapse and Event sets beside them lists names and sizes no file (a counter in the one place `storage` sizes a file, and a card that counts how often it is asked for its space: once, and once per deleted set), and opens only the files whose head decides whether the loop may delete them (a second counter: the stock Parking and Lapse sets older than the set that goes, never an Event or a `Normal` one); what it freed is the card's own figure. The reserve: with 5 % of the card above what the recording needs, each pass deletes one clip set until it is reached and the later passes list nothing; with a quota it is 5 % of the quota; when only protected clips keep the card short of it, recording goes on with `loop_ok: true` and no `low_space` event, the card is listed once per clip set and not with each 10 s pass. A deletion for the reserve leaves ten minutes of closed loop clip sets: a full card whose other files leave less than 5 % free keeps every set it has just recorded, and one with 12 old sets gives up two and keeps ten, says so in `pipeline.loop` (`reserve_held`, `keep_sets`, `loop_sets`) and once in the activity log; space the recording itself needs is still taken from the oldest set. `sd.protected_bytes` is sized after a change (a mark, the protected clip's close, its manifest) and otherwise once a minute, not with each status. |
-| `tests/ipc.rs` | The reference client for camweb (framed mode: hello, status with and without `detail`, subscribe, live view of the front and of the rear assembled into fMP4s that ffprobe plays, stills with ETags, settings, mark, delete of an open file, heat) and for shell (line mode). A request over 128 KiB is refused; connections that send nothing, or half a request, are closed after 10 s and give their places back, while one that has asked before may idle. A viewer that joins in the middle of a GOP, while the publishing thread is held, gets meta, init and the 13 access units since the key frame at once for each camera, goes on without a hole, and its fMP4 plays. |
+| `tests/ipc.rs` | The reference client for camweb (framed mode: hello, status with and without `detail`, subscribe, live view of the front and of the rear assembled into fMP4s that ffprobe plays, stills with ETags, settings, mark, delete of an open file, heat) and for shell (line mode). A request over 128 KiB is refused; connections that send nothing, or half a request, are closed after 10 s and give their places back, while one that has asked before may idle. `lab_card_stall` and `lab_tune` are `unavailable` unless the recorder was started for a bench run; then `lab_tune` shows every switch with the counters and sets a list whole or not at all. A viewer that joins in the middle of a GOP, while the publishing thread is held, gets meta, init and the 13 access units since the key frame at once for each camera, goes on without a hole, and its fMP4 plays. |
 | `tests/powerd.rs` | Against a stand-in powerd: heat steps and parking from powerd's `subscribe`, and `prepare_shutdown` answered with `ready` within the deadline, after every file is closed and playable. |
 | `tests/slow_card.rs` | CAMERA-ISSUES R20 regression: marks, a gsensor protect and a card that is slow in two windows, with the card writer thread and a small writer budget. The card is slow in the recording's time (a write is held for 4.8 s of it, and takes 400 ms of real time for the instruments) and keeps up with everything outside the windows, so what is dropped does not depend on the test host. No engine input waits for a held write: the recording's clock goes on between inputs only, so one that waited would stop it; nothing is dropped before the first window, and the clip set that starts after the second has all three files with every frame; drops are whole GOPs, low-resolution first, counted per stream and reported; every file passes a test-side reference-chain check (a frame follows the previous one or starts a later GOP) and decodes without one ffprobe error; the protected sets' manifests verify and the clean-stop mark is written after the writer drained. Every status has the writer's `write` and `fdatasync` times apart and the frame ledger's equation for every stream (fed = written + in flight + not recorded + dropped, nothing unaccounted); with `detail` each term has its reasons, they add up to it, and the ledger's writer drops are the per-stream counters; after the stop nothing is in flight and what the ledger calls written is the number of frames in the files. The card writer's queue carries card work only (S08): with a JPEG encoder that takes 1.5 s per thumbnail, and with a still request holding the encoder for 1.2 s, the writer has the first seconds of video on the card while the encode is still running, its `thumbnail` op is the write of a small file (under 100 ms on the test host against 1500), no engine input waits, nothing is dropped, and both thumbnails are on the card under their clips' names after the stop. With an encoder the test holds until it lets go: a barrier returns with both just-encoded thumbnails whole on the card, Not an event moves them to `Normal` with their clips and leaves nothing in `Event`, and a `prepare_shutdown` stop writes neither. |
 | `tests/feed_gop.rs` | R20: an engine that stalls 250 ms of every 300 ms makes the feed threads drop at the queue; what reaches the engine is whole-GOP prefixes per stream, the low-resolution stream drops first, and the per-stream counters match; the feeds' own counters (`ledger::FEEDS`) hold every frame taken, and the ledger's queue drops are those counters. |
@@ -118,7 +118,7 @@ Modules: `hal` (traits, `sim`, `sigmastar` stub) · `h265` (NAL, parameter sets,
 `incident` · `activity` · `gps` · `gsensor` · `settings` · `policy` (D18 rates) · `identity` ·
 `live` · `ipc` · `powerd` · `presence` (rear camera on the cable) · `runner` · `writer` (card I/O thread) · `thumb` (thumbnail encodes off the card writer) · `pipeline` (GOP-aligned
 drops, stall telemetry) · `ledger` (frame ledger, feed counters) · `sampler` (per-thread CPU) ·
-`preflight` (system settings at the start) · `labrestart` (forced restarts, bench runs) · `simulation` · `sys` (fsync, ioprio, nice, statvfs,
+`preflight` (system settings at the start) · `labrestart` (forced restarts, bench runs) · `tune` (switches for the CPU work) · `simulation` · `sys` (fsync, ioprio, nice, statvfs,
 `/proc` readers) · `crypto` (S7, feature) · `timefmt`.
 
 ### Drops and stalls (CAMERA-ISSUES R20)
@@ -1189,6 +1189,34 @@ the run with 64 MiB recorderd's peak was 51 MB resident, with 167 MB available).
 The plan's third part, a larger buffer for the 4K encoder's ring, is left out of this
 stage.
 
+### Switches for the CPU work
+
+What recorderd may leave out to use less CPU has a switch each (`tune.rs`). Without a switch
+it works as it did before the switch existed, and any switch can be set back to that.
+
+| Key | Values | Default | What it is for |
+|---|---|---|---|
+| `ae` | `off`, `count`, `filter`, `pace` | `off` | the vendor's exposure and white balance runs: left alone, counted, a result equal to the last one not applied again, and fewer runs in steady light |
+| `display_fps` | 5–30 | 30 | pictures a second fed to the panel's preview while a camera picture shows |
+| `display_off_fps` | 5–30 | 30 | the same while opaque views cover it (layout `off`); a sleeping panel keeps its own 5 |
+| `engine_batch_ms` | 0–100 | 0 | how long the engine lets inputs collect before it takes them; 0: it wakes for each |
+| `mic_idle` | 0, 1 | 0 | 1: the microphone is not read while sound recording is off |
+
+**Nothing reads them yet**: they are parsed, checked, shown and settable, and the changes that
+use them follow one by one.
+
+- `recorderd run --tune ae=pace,display_fps=15`, or `tune=ae=pace,display_fps=15` in
+  `/data/recorder`, which `dtt-recorderd` passes on, in every image. A list with an unknown key
+  or a value outside the table is said in the log and none of it is set, by the launcher and by
+  recorderd; recording starts all the same. recorderd logs what holds at the start:
+  `recorderd: tune: ae=pace display_fps=15 display_off_fps=30 engine_batch_ms=0 mic_idle=0`.
+- `{"op":"lab_tune","set":"ae=filter"}` on the socket (framed mode; `recorderd call`) sets
+  switches while recording and leaves the others; the list is taken whole or not at all.
+  Without `set` it only shows. The reply has `values`, every switch, and `counters`, what the
+  changes count (empty so far). Bench runs only, by the rule of `lab_card_stall`: it answers
+  `unavailable` unless recorderd runs with `--lab-card-stall` ("Card stall on request").
+- The status with detail has the same `values` and `counters` as `pipeline.tune`.
+
 ### Forced restarts (bench runs only)
 
 `recorderd run --lab-restart-front S[,EVERY,COUNT]` and `--lab-restart-rear S[,EVERY,COUNT]`
@@ -1719,6 +1747,7 @@ live-stream framing of API.md §7, so camweb forwards live frames unchanged.
 | `heat` | `step` | `step`; normally from powerd, kept for tests and Phase 1 tooling |
 | `video` | `layout` | as in line mode |
 | `prepare_shutdown` | `reason` | `closed`; as powerd's handshake |
+| `lab_tune` | `set`? (`KEY=VALUE[,KEY=VALUE…]`) | bench runs only ("Switches for the CPU work"): `values`, `counters`; `invalid_value` and nothing set if any of the list is wrong; `unavailable` as `lab_card_stall` |
 | `lab_card_stall` | `ms`? (1–10000) | bench runs only ("Card stall on request"): `pending_ms`, `stalls`, `held_ms`; `unavailable` unless recorderd runs with `--lab-card-stall` |
 
 Settings ids: `clip_length_s` (60/120/180), `audio`, `gsensor_sensitivity`,

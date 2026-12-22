@@ -4568,7 +4568,8 @@ impl Engine {
     /// diagnostics bundle's `recorderd.json`, the bench report): the writer's histograms, its
     /// slowest op of each kind and its `writev` counters, the engine's steps each with its
     /// own times, the ledger by reason with the files' continuity, the feeds' counters, what
-    /// the live streams' feeds published, per-thread CPU and the preflight.
+    /// the live streams' feeds published, the switches of the CPU work, per-thread CPU and the
+    /// preflight.
     pub fn pipeline_detail(&self) -> Value {
         self.pipeline_json(true)
     }
@@ -4686,6 +4687,8 @@ impl Engine {
             v["live"] = self.live.status();
             // The thumbnail helper: what it encoded, and its longest encode.
             v["thumbs"] = self.thumbs.status();
+            // The switches of the CPU work as they are now, and what they count.
+            v["tune"] = crate::tune::TUNE.status();
             v["threads"] = json!(*self.shared.threads.lock().expect("threads"));
             v["preflight"] = json!(
                 self.preflight

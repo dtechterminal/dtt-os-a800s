@@ -12,7 +12,7 @@
 //!               [--lab-front-mode 2160p30|1440p30|1080p60]
 //!               [--lab-card-stall on|MS@S[,MS@S…]] [--writeback paced|kernel]
 //!               [--writer-mb 16..64] [--venc-read cached|direct|verify]
-//!               [--venc-layout trust|scan|verify]
+//!               [--venc-layout trust|scan|verify] [--tune KEY=VALUE[,KEY=VALUE…]]
 //!                                                               (feature `sigmastar`)
 //! recorderd sim --sd DIR --data DIR [--media DIR] [--seconds N] [--speed X] [--socket PATH]
 //!               [--powerd PATH] [--audio aac|pcm|none] [--capacity-mb N]
@@ -150,6 +150,26 @@ impl Args {
                 "--venc-layout: `{v}` is not trust, scan or verify"
             ))),
         }
+    }
+
+    /// `--tune KEY=VALUE[,KEY=VALUE…]`: sets the switches of the CPU work (README "Switches for
+    /// the CPU work") and returns the log line with all of them. A list with anything wrong in
+    /// it is said there and sets none: unlike the options above it does not end the start. The
+    /// launcher and a recorderd from the card may differ in the keys they know, and the
+    /// recorder of before the switches is better than no recording.
+    #[cfg(any(test, feature = "sigmastar"))]
+    fn tune(&self, tune: &recorderd::tune::Tune) -> String {
+        let note = match self.value("--tune") {
+            Some(list) => match tune.set(&list) {
+                Ok(()) => String::new(),
+                Err(e) => format!(" (--tune: {e}; none of it is set)"),
+            },
+            None if self.0.iter().any(|a| a == "--tune") => {
+                " (--tune needs KEY=VALUE[,KEY=VALUE...]; nothing is set)".into()
+            }
+            None => " (no --tune)".into(),
+        };
+        format!("recorderd: tune: {}{note}", tune.text())
     }
 }
 
@@ -671,6 +691,7 @@ fn sim(a: &Args) -> std::io::Result<()> {
                     live: env.engine.live.clone(),
                     stills,
                     lab_stall: None,
+                    lab_tune: None,
                 },
             )?)
         }
@@ -858,6 +879,8 @@ mod camera {
                 " (no --venc-layout)"
             }
         );
+        // The switches of the CPU work, before anything reads them.
+        eprintln!("{}", a.tune(&recorderd::tune::TUNE));
         // The preflight line (the card's mount and scheduler, the CPU clock, the write-back
         // limits, a statvfs at the start), read on its own thread while the cameras come up.
         let mut preflight = recorderd::preflight::Preflight::start(&sd, writeback);
@@ -1117,6 +1140,7 @@ mod camera {
                 live: engine.live.clone(),
                 stills,
                 lab_stall: lab_stall.as_ref().map(|(s, _)| s.clone()),
+                lab_tune: lab_stall.is_some().then_some(&recorderd::tune::TUNE),
             },
         )?;
         if let Some(g) = a.value("--socket-group") {
@@ -1368,5 +1392,41 @@ mod tests {
             let e = args(bad).venc_layout().unwrap_err();
             assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{bad:?}");
         }
+    }
+
+    /// `--tune` sets the switches; a list that is wrong sets none of them and does not stop
+    /// the start, and the log line says what holds.
+    #[test]
+    fn the_tune_option_sets_the_switches_or_says_why_not() {
+        use recorderd::tune::{Ae, Tune};
+        const DEFAULTS: &str =
+            "ae=off display_fps=30 display_off_fps=30 engine_batch_ms=0 mic_idle=0";
+        let t = Tune::new();
+        assert_eq!(
+            args(&["run", "--sd", "/mnt/mmc"]).tune(&t),
+            format!("recorderd: tune: {DEFAULTS} (no --tune)")
+        );
+        for (bad, why) in [
+            (
+                &["run", "--tune", "ae=pace,rear_fps=5"][..],
+                "`rear_fps` is not one of",
+            ),
+            (&["run", "--tune", "display_fps=60"], "takes 5 to 30"),
+            (&["run", "--tune", "--sd", "/mnt/mmc"], "is not KEY=VALUE"),
+            (&["run", "--tune", ""], "is not KEY=VALUE"),
+            (&["run", "--tune"], "needs KEY=VALUE"),
+        ] {
+            let line = args(bad).tune(&t);
+            assert!(
+                line.starts_with(&format!("recorderd: tune: {DEFAULTS} (")) && line.contains(why),
+                "{bad:?}: {line}"
+            );
+        }
+        let line = args(&["run", "--tune", "ae=pace,display_fps=15", "--sd", "/x"]).tune(&t);
+        assert_eq!(
+            line,
+            "recorderd: tune: ae=pace display_fps=15 display_off_fps=30 engine_batch_ms=0 mic_idle=0"
+        );
+        assert_eq!((t.ae(), t.display_fps()), (Ae::Pace, 15));
     }
 }

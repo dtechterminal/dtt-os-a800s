@@ -1174,9 +1174,11 @@ fn recorderd_wrapper_takes_the_layout_switch_and_verify_only_in_lab_images() {
     let script =
         std::fs::read_to_string(format!("{os}/rootfs_overlay/usr/sbin/dtt-recorderd")).unwrap();
     let start = script.find("\nVENC_LAYOUT=\n").unwrap() + 1;
-    let end = script.find("# writer_mb=N in the switch file").unwrap();
+    let end = script
+        .find("# tune=KEY=VALUE[,KEY=VALUE...] in the switch file")
+        .unwrap();
     let part = &script[start..end];
-    assert!(script.contains("\t${VENC_LAYOUT:+--venc-layout \"$VENC_LAYOUT\"} \\\n"));
+    assert!(script.contains("\t${VENC_LAYOUT:+--venc-layout \"$VENC_LAYOUT\"} "));
 
     let dir = std::env::temp_dir().join(format!("recorderd-venc-layout-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1246,6 +1248,92 @@ fn recorderd_wrapper_takes_the_layout_switch_and_verify_only_in_lab_images() {
     let lab = std::fs::read_to_string(format!("{os}/debug-sdlog/dtt-lab-recorderd")).unwrap();
     let services = std::fs::read_to_string(format!("{os}/recorder-services")).unwrap();
     assert!(!lab.contains("--venc-layout") && !services.contains("--venc-layout"));
+}
+
+/// dtt-recorderd takes `tune=` from /data/recorder in every image (recorderd/README.md
+/// "Switches for the CPU work") and passes it on as `--tune`: the whole list, or nothing if
+/// any of it is not a switch it knows. Which keys and values it takes is compared with
+/// recorderd's own list in recorderd/src/tune.rs.
+#[test]
+fn recorderd_wrapper_takes_the_cpu_switches_whole_or_not_at_all() {
+    let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
+    let script =
+        std::fs::read_to_string(format!("{os}/rootfs_overlay/usr/sbin/dtt-recorderd")).unwrap();
+    let start = script.find("\ntune_ok() {\n").unwrap() + 1;
+    let end = script.find("# writer_mb=N in the switch file").unwrap();
+    let part = &script[start..end];
+    assert!(script.contains(" ${TUNE:+--tune \"$TUNE\"} \\\n"));
+
+    let dir = std::env::temp_dir().join(format!("recorderd-tune-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sw = dir.join("recorder");
+    let all = "ae=pace,display_fps=15,display_off_fps=10,engine_batch_ms=100,mic_idle=1";
+    let line = format!("recorder=recorderd\ntune={all}\nwriteback=paced\n");
+    let cases = [
+        // Nothing asked: nothing passed on, and nothing said.
+        (None, ""),
+        (Some("recorder=recorderd\nae=pace\n"), ""),
+        (Some("tune=\n"), ""),
+        (Some("tune=ae=pace\n"), "ae=pace"),
+        (Some(line.as_str()), all),
+        (
+            Some("tune = ae = filter, display_fps = 15 \r\n"),
+            "ae=filter,display_fps=15",
+        ),
+        // The last line counts, and an empty one takes the switches back.
+        (Some("tune=ae=pace\ntune=mic_idle=1\n"), "mic_idle=1"),
+        (Some("tune=ae=pace\ntune=\n"), ""),
+        // One wrong item and the list is not passed on.
+        (Some("tune=ae=pace,display_fps=60\n"), "bad"),
+        (Some("tune=ae=pace,rear_fps=5\n"), "bad"),
+        (Some("tune=ae=pace,ae=off\n"), "bad"),
+        (Some("tune=pace\n"), "bad"),
+        (Some("tune=ae=pace;reboot\n"), "bad"),
+        (Some("tune=ae=$(reboot)\n"), "bad"),
+        (Some("tune=*\n"), "bad"),
+        (Some("tune=ae=pace\ntune=on\n"), "bad"),
+    ];
+    for (text, want) in cases {
+        let _ = std::fs::remove_file(&sw);
+        if let Some(t) = text {
+            std::fs::write(&sw, t).unwrap();
+        }
+        let prog = format!(
+            "SWITCH='{}'\n{part}echo \"=${{TUNE:+--tune $TUNE}}\"\n",
+            sw.display()
+        );
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&prog)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let lines: Vec<&str> = stdout.lines().collect();
+        let (said, got) = match want {
+            "" => (None, "=".to_owned()),
+            "bad" => (
+                Some(format!(
+                    "recorderd: tune= in {} is not a list of known switches; recorderd's own choice",
+                    sw.display()
+                )),
+                "=".to_owned(),
+            ),
+            list => (
+                Some(format!(
+                    "recorderd: tune={list}: the switches of the CPU work"
+                )),
+                format!("=--tune {list}"),
+            ),
+        };
+        let want: Vec<&str> = said.as_deref().into_iter().chain([got.as_str()]).collect();
+        assert_eq!(lines, want, "{text:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    // The switch file decides, no launcher or service.
+    let lab = std::fs::read_to_string(format!("{os}/debug-sdlog/dtt-lab-recorderd")).unwrap();
+    let services = std::fs::read_to_string(format!("{os}/recorder-services")).unwrap();
+    assert!(!lab.contains("--tune") && !services.contains("--tune"));
 }
 
 /// dtt-recorderd gives group cardv-ctl (camweb) read-only access to the battery chip's NTC,
