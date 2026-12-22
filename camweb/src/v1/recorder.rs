@@ -352,10 +352,10 @@ pub fn status(r: &Recorder) -> Option<(Value, u8)> {
     Some((st, step))
 }
 
-/// Whether clients see the heat step (`thermal.step`, `step_name`, `actions`). Off until the
-/// owner has seen the real temperatures in the car: a step of 2 ends live view here
-/// ([`super::control::live`]) and in the app, the rear view in Android Auto with it, and live
-/// view goes on in a hot camera today. Updates are refused from step 2 either way.
+/// Whether clients see the heat step (`thermal.step`, `step_name`, `actions`). Off: a
+/// step of 2 would end live view here ([`super::control::live`]) and in the app, the rear view
+/// in Android Auto with it, and live view goes on in a hot camera (owner, DECISIONS D24).
+/// Updates are refused from step 2 either way.
 pub const HEAT_STEP_TO_CLIENTS: bool = false;
 
 /// Adds the heat step to the temperatures: powerd's names and actions (powerd/src/heat.rs).

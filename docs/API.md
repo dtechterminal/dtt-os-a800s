@@ -486,7 +486,7 @@ repeat: [kind u8][length u32 big-endian][payload: length bytes]
 - **Content.** The low-resolution stream only, repackaged and never re-encoded (PLAN §7). For the rear camera, which stream that is remains to be decided (Q7). There is no audio in v1.
 - **Viewers.** At most 2 live viewers in total. A third gets 503 `too_many_viewers` with `Retry-After: 5`.
 - **Server stop rules.** The server ends a stream with a kind 4 frame when:
-  - the heat step reaches 2 or higher (`heat`). Not on the camera yet: live view goes on while it is hot, until the owner has decided (§5.2 `thermal`); mock mode does it;
+  - the heat step reaches 2 or higher (`heat`): in mock mode only. On the camera live view goes on while it is hot (DECISIONS D24);
   - the client stops reading for 5 s (`slow_client`; no frame is sent if writes are blocked);
   - the stream has run for 10 minutes (`session_limit`). The app may reconnect if the view is still visible;
   - the client's key is revoked (`revoked`);
