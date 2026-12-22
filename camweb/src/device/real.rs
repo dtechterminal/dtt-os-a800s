@@ -140,7 +140,12 @@ impl Device for RealDevice {
     }
 
     fn set_clock(&self, unix: i64, _display: &str) -> DevResult<()> {
+        let before = crate::sys::unix_now();
         set_clock(unix).map_err(|e| go_errno(&e))?;
+        // Each RTC write costs the recording a frame or two (CAMERA-ISSUES R21).
+        if !dtt_core::clock::rtc_write(before, unix) {
+            return Ok(());
+        }
         // Best effort: the clock is set; the RTC keeps it for the next boot.
         let rtc = std::path::Path::new("/dev/rtc0");
         if let Err(e) = crate::sys::write_rtc(unix, rtc) {

@@ -3,7 +3,8 @@
 //!
 //! - The system clock holds **UTC** in every boot type, from boot (the RTC, which holds UTC) to
 //!   shutdown. Whoever sets it (camweb for `PUT /api/v1/time`, recorderd from a GPS fix) sets
-//!   UTC and writes the RTC too, so the next boot starts right without a phone.
+//!   UTC, and writes the RTC too when that was far off ([`rtc_write`]), so the next boot starts
+//!   right without a phone. recorderd writes the RTC at each clean stop.
 //! - The time-zone offset is kept in one file, [`ZONE_FILE`] (written by camweb, synced, so it
 //!   survives a reboot or power cut). Everything that shows or names local time adds it: the
 //!   shell's clock and dates, recorderd's clip names and burn-in, and cardv, which gets it as
@@ -29,6 +30,9 @@ pub const VALID_AFTER_S: i64 = 1_704_067_200;
 /// `PUT /time`'s rule for a GPS-disciplined clock (API.md §10.3): NMEA sentences arrive up to
 /// about a second after their fix.
 pub const GPS_STEP_S: i64 = 2;
+
+/// How far the clock may be off when it is set before the RTC is written with it (s).
+pub const RTC_STEP_S: i64 = 10;
 
 /// The offset from the zone file's text: a whole number of seconds within ±14 h.
 pub fn parse_offset(text: &str) -> Option<i64> {
@@ -111,6 +115,17 @@ pub fn gps_step(clock_s: i64, gps_s: i64) -> bool {
     gps_s >= VALID_AFTER_S && (clock_s < VALID_AFTER_S || (gps_s - clock_s).abs() > GPS_STEP_S)
 }
 
+/// Whether setting the clock from `clock_s` to `new_s` should also write the RTC: the clock was
+/// never set, or it was more than [`RTC_STEP_S`] off.
+///
+/// The camera's RTC driver (`ms_rtcpwc`) waits in busy loops with interrupts off for every read
+/// and write, which costs one or two frames of the recording on either core (CAMERA-ISSUES R21).
+/// The clock starts from the RTC, so what it is off by is what the RTC is off by: a few seconds
+/// can wait for the recorder's stop, or for the boot that finds them grown past the margin.
+pub fn rtc_write(clock_s: i64, new_s: i64) -> bool {
+    clock_s < VALID_AFTER_S || (new_s - clock_s).abs() > RTC_STEP_S
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,6 +144,21 @@ mod tests {
         assert_eq!(posix_tz(-36_000), "DTT+10:00");
         assert_eq!(posix_tz(20_700), "DTT-5:45");
         assert_eq!(posix_tz(50_400), "DTT-14:00");
+    }
+
+    /// The RTC is written when it was never set or is far off, not for the second or two a
+    /// phone or GPS corrects at every start (each write costs frames: CAMERA-ISSUES R21).
+    #[test]
+    fn the_rtc_is_written_only_when_it_was_far_off() {
+        let now = 1_797_775_639;
+        assert!(!rtc_write(now, now));
+        assert!(!rtc_write(now - 10, now));
+        assert!(!rtc_write(now + 10, now));
+        assert!(rtc_write(now - 11, now));
+        assert!(rtc_write(now + 11, now));
+        // Lost its time (2000-01-01), also when it is set to a time as old.
+        assert!(rtc_write(946_684_800, now));
+        assert!(rtc_write(946_684_800, 946_684_801));
     }
 
     #[test]

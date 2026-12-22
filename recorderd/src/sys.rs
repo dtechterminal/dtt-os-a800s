@@ -367,9 +367,11 @@ pub fn install_stop_signals() {
 pub const RTC: &str = "/dev/rtc0";
 
 /// Sets the system clock to `utc_us` (UTC, docs/CONTRACTS.md "Camera clock"; needs
-/// CAP_SYS_TIME) and writes the RTC, so the next boot starts from it. The RTC write is best
-/// effort: its error is returned beside the clock's success.
+/// CAP_SYS_TIME) and, if the clock was far off ([`dtt_core::clock::rtc_write`]: a write costs
+/// frames), the RTC, so the next boot starts from it. The RTC write is best effort: its error is
+/// returned beside the clock's success.
 pub fn set_system_utc(utc_us: i64, rtc: &Path) -> io::Result<Option<io::Error>> {
+    let before = dtt_core::time::unix_now();
     let ts = libc::timespec {
         tv_sec: utc_us.div_euclid(1_000_000) as _,
         tv_nsec: (utc_us.rem_euclid(1_000_000) * 1000) as _,
@@ -378,7 +380,21 @@ pub fn set_system_utc(utc_us: i64, rtc: &Path) -> io::Result<Option<io::Error>> 
     if unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &ts) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(write_rtc(utc_us.div_euclid(1_000_000), rtc).err())
+    let utc_s = utc_us.div_euclid(1_000_000);
+    if !dtt_core::clock::rtc_write(before, utc_s) {
+        return Ok(None);
+    }
+    Ok(write_rtc(utc_s, rtc).err())
+}
+
+/// Saves the system clock in the RTC when recording has ended, where the write costs no frames.
+/// A clock that was never set is not saved.
+pub fn save_clock(rtc: &Path) -> io::Result<()> {
+    let now = dtt_core::time::unix_now();
+    if now < dtt_core::clock::VALID_AFTER_S {
+        return Ok(());
+    }
+    write_rtc(now, rtc)
 }
 
 /// Writes UTC `unix_s` to the RTC (`RTC_SET_TIME`; whole seconds, as the RTC keeps them).

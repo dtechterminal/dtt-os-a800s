@@ -237,8 +237,8 @@ below was taken from firmware 2.2.31ww and the official app's DR2800 configurati
   read and the rest are dropped. `format_sd` does the same first, waits up to 2 s for the file to
   be closed, and no clip is opened for 30 s, so that the card can be unmounted. Lengths are kept
   in memory only, by size and date of the file.
-* **Time:** `PUT /api/v1/time` takes UTC plus offset, sets the system clock and the RTC to UTC
-  and writes the zone file `utc_offset_s` in the data directory (CONTRACTS "Camera clock"). In
+* **Time:** `PUT /api/v1/time` takes UTC plus offset, sets the system clock to UTC, the RTC
+  too if the clock was more than 10 s off (a write costs the recording frames), and writes the zone file `utc_offset_s` in the data directory (CONTRACTS "Camera clock"). In
   recorderd boots camweb asks recorderd (`clock`) at start, after each clock jump and every 30 s
   while the clock has no source, whether GPS set the clock or found it right, and then reports
   `time_source: gps`. The epoch rotates on every set, and when the wall-minus-monotonic
