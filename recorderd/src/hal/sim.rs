@@ -23,7 +23,7 @@ use crate::nalus::NalUnits;
 pub fn ffmpeg() -> PathBuf {
     std::env::var_os("FFMPEG")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/opt/homebrew/bin/ffmpeg"))
+        .unwrap_or_else(|| PathBuf::from("ffmpeg"))
 }
 
 /// ffprobe next to ffmpeg (`FFPROBE` overrides).
