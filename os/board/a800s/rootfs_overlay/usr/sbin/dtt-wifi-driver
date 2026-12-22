@@ -4,6 +4,8 @@
 # bringup.sh loads (cardv-wrapper writes the marker after it), and the bring-up
 # turns the Wi-Fi power off before wifi-driver.sh turns it on. Loaded earlier,
 # insmod fails with "unknown symbol in module" (camera boot log, 19 Dec 2026).
+# With `reload` (services.toml `restart_on_kernel`): the driver has died (CAMERA-ISSUES A61);
+# netd stops, the driver goes, the chip loses its power, and all of it starts again.
 MARKER=/run/dtt/vendor-bringup.done
 i=0
 while [ ! -e "$MARKER" ]; do
@@ -44,6 +46,37 @@ if [ -f "$VENDOR_CFG" ] && ! grep -qs " $VENDOR_CFG " /proc/mounts; then
 	else
 		echo "wifi-driver: could not add our settings; vendor config"
 	fi
+fi
+# Unloads the dead driver and cuts the chip's power. netd first: hostapd and wpa_supplicant hold
+# its interfaces. Nothing here waits without a limit: a driver that cannot be unloaded leaves
+# the camera recording without Wi-Fi, as it was.
+unload() {
+	echo "wifi-driver: loading the driver again"
+	dtt-supervisor ctl stop netd > /dev/null
+	i=0
+	while pidof netd hostapd wpa_supplicant > /dev/null && [ $i -lt 15 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	if grep -q '^ssv6x5x ' /proc/modules; then
+		rmmod ssv6x5x &
+		i=0
+		while grep -q '^ssv6x5x ' /proc/modules; do
+			[ $i -ge 20 ] && { echo "wifi-driver: the driver cannot be unloaded"; return 1; }
+			sleep 1
+			i=$((i + 1))
+		done
+	fi
+	# wifi-driver.sh turns it on again after another second.
+	echo 0 > "$CHIP_POWER"
+	sleep 2
+}
+CHIP_POWER=/sys/class/gpio/gpio12/value
+if [ "${1:-}" = reload ]; then
+	# Whatever comes of it: netd without Wi-Fi tries again by itself, and it is a critical
+	# service, so staying down would reset the camera (critical_down_reset_s).
+	trap 'dtt-supervisor ctl start netd > /dev/null' EXIT
+	unload || exit 1
 fi
 /bin/sh /customer/.vendor/wifi-driver.sh || exit 1
 # netd starts after this exits: wait for the USB device to come up as wlan0.

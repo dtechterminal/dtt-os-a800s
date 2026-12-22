@@ -7,14 +7,14 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::caps;
-use crate::config::{Config, ServiceSpec};
+use crate::config::{Config, RestartOnKernel, ServiceSpec};
 use crate::core::{After, Exit, Spawner, Supervisor, System, Watchdog};
-use crate::journal::Journal;
+use crate::journal::{Journal, OnKernel};
 
 /// What one control request may take in all, from accept to its last byte. The main loop waits
 /// for it, and with it restarts and the watchdog. Not shorter: at the camera's load a real client
@@ -269,17 +269,20 @@ pub fn run(config: Config, slot: &str, mut watch: Option<crate::recorder::Watch>
         }
     };
     // The log store first: from here on the supervisor's own messages go to it too.
-    let journal = config
-        .supervisor
-        .log
-        .clone()
-        .and_then(|c| match Journal::start(c, true) {
-            Ok(j) => Some(j),
-            Err(e) => {
-                eprintln!("dtt-supervisor: log store: {e} (services write to the console)");
-                None
-            }
-        });
+    let troubles: Arc<Mutex<Vec<String>>> = Arc::default();
+    let on_kernel = kernel_watch(&config, troubles.clone());
+    let journal =
+        config
+            .supervisor
+            .log
+            .clone()
+            .and_then(|c| match Journal::start(c, true, on_kernel) {
+                Ok(j) => Some(j),
+                Err(e) => {
+                    eprintln!("dtt-supervisor: log store: {e} (services write to the console)");
+                    None
+                }
+            });
     let mut wd = DevWatchdog::open(config.supervisor.watchdog.as_deref());
     let mut sp = RealSpawner::new().with_journal(journal.clone());
     let mut sys = InitSystem;
@@ -307,6 +310,9 @@ pub fn run(config: Config, slot: &str, mut watch: Option<crate::recorder::Watch>
                 watch = None;
             }
             sys.reboot();
+        }
+        for m in std::mem::take(&mut *troubles.lock().unwrap_or_else(|e| e.into_inner())) {
+            sup.on_kernel(&m, now);
         }
         let mut next = sup.tick(now, &mut sp, &mut wd);
         if let Some(w) = &mut watch
@@ -377,6 +383,40 @@ pub fn run(config: Config, slot: &str, mut watch: Option<crate::recorder::Watch>
             }
         }
     }
+}
+
+/// Keeps the kernel messages a `restart_on_kernel` asks for in `out` and wakes the main loop;
+/// `None` when no service asks. The rest of the kernel's log costs the main loop nothing.
+fn kernel_watch(config: &Config, out: Arc<Mutex<Vec<String>>>) -> Option<OnKernel> {
+    /// More between two turns of the main loop say nothing new.
+    const KEEP: usize = 64;
+    let wanted: Vec<RestartOnKernel> = config
+        .services
+        .iter()
+        .filter_map(|s| s.restart_on_kernel.clone())
+        .collect();
+    if wanted.is_empty() {
+        return None;
+    }
+    Some(Box::new(move |text| {
+        if !wanted.iter().any(|k| k.matches(text)) {
+            return;
+        }
+        let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
+        if o.len() < KEEP {
+            o.push(text.to_owned());
+        }
+        drop(o);
+        // SAFETY: one byte (no signal has number 0) to our own non-blocking pipe; a full pipe
+        // already means "wake".
+        unsafe {
+            libc::write(
+                PIPE_W.load(Ordering::Relaxed),
+                [0u8].as_ptr() as *const libc::c_void,
+                1,
+            )
+        };
+    }))
 }
 
 /// The peer of a control connection: `None` when privileged (root or our own
