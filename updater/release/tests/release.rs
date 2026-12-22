@@ -26,11 +26,29 @@ fn data(seed: u8, n: usize) -> Vec<u8> {
         .collect()
 }
 
-fn tmp(tag: &str) -> std::path::PathBuf {
+/// A directory of one test, removed when the test is done with it. Kept after a failed test.
+struct TempDir(std::path::PathBuf);
+
+impl std::ops::Deref for TempDir {
+    type Target = std::path::PathBuf;
+    fn deref(&self) -> &std::path::PathBuf {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn tmp(tag: &str) -> TempDir {
     let d = std::env::temp_dir().join(format!("dtt-release-test-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    d
+    TempDir(d)
 }
 
 #[test]
