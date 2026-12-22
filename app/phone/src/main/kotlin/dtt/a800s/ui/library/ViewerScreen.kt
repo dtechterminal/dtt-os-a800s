@@ -67,6 +67,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
+import dtt.a800s.camera.FileKind
 import dtt.a800s.camera.logic.TrackGeo
 import dtt.a800s.camera.logic.Trips
 import dtt.a800s.ui.common.Badge
@@ -80,6 +81,7 @@ import dtt.a800s.ui.common.BoardText
 import dtt.a800s.transfer.Destination
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.common.OfflineCard
+import dtt.a800s.ui.common.OfflineRow
 import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.common.GroupButton
 import dtt.a800s.ui.common.JpegImage
@@ -146,7 +148,7 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
                 } else {
                     val note = ui.offline
                     if (note != null) OfflineCard(note, extra = "The clip opens once the camera is back.")
-                    else Txt(ui.message ?: "Loading the clip…", style = BoardText.body, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    else Txt(ui.message ?: if (ui.retrying) "The camera isn't answering. Trying again…" else "Loading the clip…", style = BoardText.body, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 val place = ui.place
                 if (c != null && place != null) ClipMap(c, ui, place, { played.longValue }, onTrip, Modifier.fillMaxWidth().weight(1f).heightIn(min = 120.dp))
@@ -179,7 +181,9 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
                         TextButton(onClick = vm::messageShown) { Text("OK") }
                     }
                 }
-                if (c != null) Actions(c, ui, vm)
+                // Saving, sharing and locking need the camera.
+                val offline = ui.offline
+                if (c != null && offline != null) OfflineRow(offline) else if (c != null) Actions(c, ui, vm)
             }
         }
     }
@@ -462,9 +466,9 @@ private fun ClipFacts(c: Clip, noPlace: Boolean, modifier: Modifier) {
     BoardGroup(modifier.verticalScroll(rememberScrollState())) {
         files.forEachIndexed { i, f ->
             BoardRow(
-                if (f.camera == CameraSide.FRONT) "Front video" else "Rear video", groupShape(i, count),
+                (if (f.camera == CameraSide.FRONT) "Front " else "Rear ") + if (f.kind == FileKind.PHOTO) "photo" else "video", groupShape(i, count),
                 subtitle = Format.bytes(f.sizeBytes) + if (f.growing) " · still recording" else "",
-                leading = { BlobIcon(BoardIcons.Videocam, BlobShapes.Cookie, BlobTone.Primary) },
+                leading = { BlobIcon(if (f.kind == FileKind.PHOTO) BoardIcons.Photo else BoardIcons.Videocam, BlobShapes.Cookie, BlobTone.Primary) },
             )
         }
         if (noPlace) BoardRow(
