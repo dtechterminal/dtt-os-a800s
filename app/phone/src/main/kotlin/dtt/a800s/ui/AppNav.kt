@@ -70,6 +70,8 @@ import dtt.a800s.ui.settings.SpeedcamsViewModel
 import dtt.a800s.ui.settings.PairedPhonesScreen
 import dtt.a800s.ui.settings.PairedPhonesViewModel
 import dtt.a800s.ui.settings.SettingsNav
+import dtt.a800s.ui.settings.SettingsPage
+import dtt.a800s.ui.settings.SettingsPageScreen
 import dtt.a800s.ui.settings.SettingsScreen
 import dtt.a800s.ui.settings.SettingsViewModel
 import dtt.a800s.ui.system.DiagnosticsSection
@@ -100,6 +102,8 @@ object Routes {
     @Serializable data class Trip(val startS: Long) : NavKey
     @Serializable data object Health : NavKey
     @Serializable data object Settings : NavKey
+    /** One page of Settings. */
+    @Serializable data class SettingsPart(val page: SettingsPage) : NavKey
     @Serializable data object System : NavKey
     @Serializable data object Report : NavKey
     @Serializable data object Update : NavKey
@@ -156,6 +160,8 @@ fun AppNav(
 
     // Forgetting the camera returns to pairing from anywhere.
     LaunchedEffect(connection is ConnectionState.NotPaired) {
+        // The next camera's settings are its own.
+        if (connection is ConnectionState.NotPaired) c.cameraSettings.value = null
         if (connection is ConnectionState.NotPaired && backStack.lastOrNull() != Routes.Pair) {
             backStack.clear()
             backStack.add(Routes.Pair)
@@ -189,6 +195,13 @@ fun AppNav(
         backStack.add(k)
     }
     fun back() { haptics.perform(HapticEvent.Press); pop() }
+
+    fun settingsVm() =
+        SettingsViewModel(c.repository, session, c.prefs, c.pairingStore, c.link, c.carPresence, c.pairNote, c.library::forget, c.cameraSettings)
+    val settingsNav = SettingsNav(
+        back = ::back, page = { go(Routes.SettingsPart(it)) }, system = { go(Routes.System) }, update = { go(Routes.Update) }, health = { go(Routes.Health) },
+        phones = { go(Routes.PairedPhones) }, voice = { go(Routes.CameraVoice) }, licences = { go(Routes.Licences) },
+    )
 
     val screens = entryProvider<NavKey> {
         entry<Routes.Home> {
@@ -251,15 +264,11 @@ fun AppNav(
         }
         entry<Routes.Garage> { GarageScreen(viewModel { GarageViewModel(c.perf) }, ::back) }
         entry<Routes.Settings> {
-            val vm = viewModel { SettingsViewModel(c.repository, session, c.prefs, c.pairingStore, c.link, c.carPresence, c.pairNote, c.library::forget) }
-            val cams = viewModel { SpeedcamsViewModel(c.speedcams, c.speedcamPush) }
-            SettingsScreen(
-                vm, cams,
-                SettingsNav(
-                    back = ::back, system = { go(Routes.System) }, update = { go(Routes.Update) }, health = { go(Routes.Health) },
-                    phones = { go(Routes.PairedPhones) }, voice = { go(Routes.CameraVoice) }, licences = { go(Routes.Licences) },
-                ),
-            )
+            SettingsScreen(viewModel { settingsVm() }, settingsNav)
+        }
+        entry<Routes.SettingsPart> { k ->
+            val cams = if (k.page == SettingsPage.SPEEDCAMS) viewModel { SpeedcamsViewModel(c.speedcams, c.speedcamPush) } else null
+            SettingsPageScreen(k.page, viewModel { settingsVm() }, cams, settingsNav)
         }
         entry<Routes.Licences> { LicencesScreen(c.speedcams, ::back) }
         entry<Routes.CameraVoice> {

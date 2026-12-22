@@ -158,7 +158,8 @@ class SettingsCameraScreenTest {
         assertNull(restart.gateReason)
         assertEquals("Format the card?" to "Format the camera's card", ActionQuestion.of(CameraAction.FORMAT_SD)?.let { it.title to it.gateReason })
         assertEquals("Reset the camera?" to "Reset the camera", ActionQuestion.of(CameraAction.FACTORY_RESET)?.let { it.title to it.gateReason })
-        val screen = File("src/main/kotlin/dtt/a800s/ui/settings/SettingsScreen.kt").readText()
-        assertEquals(2, Regex("vm\\.action\\(").findAll(screen).count(), "only the dialog sends an action")
+        // In all of Settings' files: a page of its own must not send one past the dialog.
+        val senders = assertNotNull(File("src/main/kotlin/dtt/a800s/ui/settings").listFiles()).associate { it.name to Regex("vm\\.action\\(").findAll(it.readText()).count() }
+        assertEquals(mapOf("SettingsPageScreen.kt" to 2), senders.filterValues { it > 0 }, "only the dialog sends an action")
     }
 }

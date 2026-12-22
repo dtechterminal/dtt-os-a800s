@@ -274,7 +274,7 @@ app/
     unpairing leave it alone.
 
   Car triggers (UI-6): with no car chosen, `CarBluetoothReceiver` (`ACL_CONNECTED`, car audio or
-  hands-free class) and `AndroidAutoTrigger`. Settings › "Choose your car's Bluetooth" (Android
+  hands-free class) and `AndroidAutoTrigger`. Settings › Connecting › "Choose your car's Bluetooth" (Android
   13+, `CarPresence`): Android's chooser for any Bluetooth device, a separate CDM association,
   then `startObservingDevicePresence` (an `ObservingDevicePresenceRequest` by association id on
   16+, the address on 13–15). Android binds `CarPresenceService` (`CompanionDeviceService`,
@@ -692,7 +692,7 @@ default, and dtt-core binds only its own sockets to it (`android_setsocknetwork`
 network has no validated internet (for example the phone joined some other access point by hand)
 the maps go plain instead of failing.
 
-**Privacy.** Settings → "Map tiles from OpenStreetMap", on by default. On, the map tiles that are
+**Privacy.** Settings → Privacy and access → "Map tiles from OpenStreetMap", on by default. On, the map tiles that are
 fetched reveal roughly where the trips were to openstreetmap.org and versatiles.org (as any map
 does); off, nothing is fetched and routes are drawn on a plain background. Requests carry the
 User-Agent `dtt.a800s/<version> (DTT OS app for the A800S dash cam; Android)
@@ -1100,7 +1100,7 @@ setting that chose between the two experiences are gone: both experiences are al
 
   No throttling was seen at 200 ms. A debug counter drawn on the picture exists only in debug
   builds behind `files/media_debug.properties` (`counter=true`); it is off by default.
-- **Picture setting.** Settings › **Android Auto media card picture**: the 16:9 frame in the
+- **Picture setting.** Settings › This app › **Android Auto media card picture**: the 16:9 frame in the
   square artwork as **Fit 16:9** (whole frame, inset, on a blurred and darkened copy of itself),
   **4:3 crop** (default; full width, blurred bands above and below) or **Square fill** (centre
   crop). Artwork is 384 px, larger than any place it is shown, so the host only scales it down:
@@ -1322,8 +1322,14 @@ Where a later decision differs from a board, the decision wins:
   button top right, and stopping a recording asks for the screen lock (S9).
 - **Viewer** keeps the map, the Incident pack (in the ⋮ menu with the file details) and *Not an
   event*.
-- **Settings** is built from the camera's settings schema, so it has rows the board doesn't (and
-  heat copy from the camera, D18: the rear camera never turns off), plus *This phone* and *Device*.
+- **Settings** is one short page with a row for each subject; what is set is on the pages behind it
+  (`ui/settings/SettingsPages.kt`): Recording, Video and picture (with *Advanced video* for bit rates,
+  key frames and the picture values), Sound, Camera screen, Speed cameras; Connecting,
+  Privacy and access, This app; Device health, Software update, System, and *Restart, erase or unpair*,
+  so nothing that erases sits among everyday rows. The camera's settings come from its own schema and
+  go to a page by their group (a few by id, to the advanced page); a group no page is made for shows
+  under *More camera settings*, never nowhere. The pages share the settings as last read
+  (`AppContainer.cameraSettings`), so a page opens with its values.
   The camera's screen comes the same way, with no code of its own here: group *Camera screen*,
   *Screen while driving* (Live, Speed, Clock, Off; a list) and *Buttons while driving* (Hidden ·
   Shown, a segmented choice; owner 20 Dec 2026), both live; camweb hands them to the camera's
@@ -1444,7 +1450,7 @@ All dependencies are Apache-2.0, MIT or BSD, with these notes:
 - Speed-camera data (netbus.in): the OpenStreetMap layer is ODbL 1.0, "© OpenStreetMap
   contributors via Geofabrik"; the government layer is "Public Government / Verified Open Data",
   "Official State Traffic Police, Highway Authorities (RTI / Public Portals) & NetBus Verified".
-  Both credits show in Settings › Speed cameras and Settings › Licences, and travel with the list
+  Both credits show in Settings › Speed cameras and Settings › This app › Licences, and travel with the list
   to the camera (`sources`).
 
 There is no analytics, no crash reporting, no Google Play Services dependency, and no network

@@ -365,7 +365,7 @@ tested (rule).
    agrees — otherwise check the amber "Connecting" chip and bar during step 2.2. Swipe the
    notification away: it comes back on the next change but no longer promoted, until the next
    Connect.
-4. **Chosen car (UI-6, Android 13+), needs the car.** Settings › Connect when the car connects ›
+4. **Chosen car (UI-6, Android 13+), needs the car.** Settings › Connecting › Connect when the car connects ›
    **Choose your car's Bluetooth**: Android's chooser lists the car; pick it. `dumpsys
    companiondevice` lists a second `.e2e` association (the car's MAC) next to the camera's, which
    must be unchanged. Kill the app (`am kill`), connect the car's Bluetooth: logcat `DttCar:
