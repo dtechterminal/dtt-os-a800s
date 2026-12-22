@@ -77,9 +77,9 @@ class MotionHapticsTest {
 
     @Test
     fun departingScreenMovesAwayFromTheSwipeEdge() {
-        assertEquals(1, NavMotion.shiftSign(NavigationEvent.EDGE_LEFT))
-        assertEquals(-1, NavMotion.shiftSign(NavigationEvent.EDGE_RIGHT))
-        assertEquals(1, NavMotion.shiftSign(NavigationEvent.EDGE_NONE))
+        assertEquals(1, ScreenMotion.shiftSign(NavigationEvent.EDGE_LEFT))
+        assertEquals(-1, ScreenMotion.shiftSign(NavigationEvent.EDGE_RIGHT))
+        assertEquals(1, ScreenMotion.shiftSign(NavigationEvent.EDGE_NONE))
     }
 
     private companion object {
