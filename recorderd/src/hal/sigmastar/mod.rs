@@ -222,12 +222,14 @@ impl Backend {
         };
         // The screen after the pipelines: the preview reads VPE port 1.
         let display = if cfg.display {
-            match display::start(a, (cfg.rear.width, cfg.rear.height)) {
+            match display::start(a, (cfg.rear.width, cfg.rear.height), cfg.rear.fps) {
                 Ok(mut d) => {
                     if cfg.display_rear {
                         d.enable_rear(rear_error.is_none());
                     }
-                    Some(Arc::new(Mutex::new(d)))
+                    let d = Arc::new(Mutex::new(d));
+                    crate::hal::panel::follow(&crate::tune::TUNE, &d);
+                    Some(d)
                 }
                 Err(e) => {
                     eprintln!("recorderd: display unavailable: {e}");
