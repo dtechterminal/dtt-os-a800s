@@ -47,6 +47,8 @@ const MARK_EVERY: Duration = Duration::from_secs(600);
 const TICK: Duration = Duration::from_secs(2);
 /// How long after a failure the writer waits for its last lines before writing them.
 const URGENT_SETTLE: Duration = Duration::from_secs(1);
+/// How long the writer waits at shutdown for the reader to take what the services wrote last.
+const DRAIN: Duration = Duration::from_millis(500);
 /// Secrets are learned again this often.
 const LEARN_EVERY: Duration = Duration::from_secs(60);
 /// The largest file secrets are learned from (netd's are a few KiB).
@@ -393,7 +395,7 @@ impl Journal {
             .name("log-writer".into())
             .stack_size(256 << 10)
             .spawn(move || {
-                w.run();
+                w.run(DRAIN);
                 let _ = tx.send(());
             })?;
         Ok(j)
@@ -826,7 +828,9 @@ struct Writer {
     started: Instant,
     last_mark: Option<Instant>,
     ram_len: u64,
+    /// The failure an early write is due for, and the newest one.
     urgent_since: Option<Instant>,
+    urgent_last: Option<Instant>,
 }
 
 impl Writer {
@@ -864,6 +868,7 @@ impl Writer {
             started: Instant::now(),
             last_mark: None,
             urgent_since: None,
+            urgent_last: None,
             red: Redactor::new(),
             learned: None,
             ram_len,
@@ -874,7 +879,8 @@ impl Writer {
         }
     }
 
-    fn run(&mut self) {
+    /// Runs until a stop; then waits at most `drain` for the reader.
+    fn run(&mut self, drain: Duration) {
         self.write_versions();
         loop {
             let (chunk, dropped, urgent, stop) = {
@@ -887,12 +893,13 @@ impl Writer {
                         .map(|(g, _)| g)
                         .unwrap_or_else(|e| e.into_inner().0);
                 }
-                if b.stop && !b.reader_drained {
-                    // Give the reader a moment to drain what the services wrote last.
+                if b.stop {
+                    // Give the reader a moment to drain what the services wrote last. Until it
+                    // has: it also signals after the round it was in when the stop came.
                     b = self
                         .shared
                         .cv
-                        .wait_timeout(b, Duration::from_millis(500))
+                        .wait_timeout_while(b, drain, |b| !b.reader_drained)
                         .map(|(g, _)| g)
                         .unwrap_or_else(|e| e.into_inner().0);
                 }
@@ -932,8 +939,9 @@ impl Writer {
             self.ram_append(text.as_bytes());
             self.unstored.extend(text.as_bytes());
             self.cap_unstored();
-            if urgent && self.urgent_since.is_none() {
-                self.urgent_since = Some(Instant::now());
+            if urgent {
+                self.urgent_last = Some(Instant::now());
+                self.urgent_since = self.urgent_since.or(self.urgent_last);
             }
             let due = Instant::now() >= self.next_flush;
             // A failure: its last lines and the supervisor's note come a moment after the exit.
@@ -945,7 +953,9 @@ impl Writer {
                         .is_none_or(|t| t.elapsed() >= Duration::from_secs(s.urgent_s))
                 });
             if due || urgent_due || stop {
-                self.urgent_since = None;
+                // A failure a moment ago keeps its own early write: this one may be without
+                // its last lines, and the next regular one is up to `flush_s` away.
+                self.urgent_since = self.urgent_last.filter(|t| t.elapsed() < URGENT_SETTLE);
                 self.flush(stop);
             }
             self.save_state();
@@ -1338,13 +1348,97 @@ mod tests {
         assert_eq!(b.available(100.0), 10.0);
     }
 
-    #[test]
-    fn pending_drops_oldest_lines() {
-        let s = Shared {
-            buf: Mutex::new(Buf::default()),
+    fn shared(buf: Buf) -> Arc<Shared> {
+        Arc::new(Shared {
+            buf: Mutex::new(buf),
             cv: Condvar::new(),
             kmsg_seq: AtomicU64::new(0),
-        };
+        })
+    }
+
+    /// A failure's last lines are written soon also when a regular write came between the
+    /// failure and them (always so for a service that fails as the supervisor starts). It
+    /// used to count as the failure's write, and the lines waited for the next one.
+    #[test]
+    fn a_regular_write_does_not_take_the_place_of_a_failures() {
+        let dir = std::env::temp_dir().join(format!("journal-urgent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (ram, store) = (dir.join("ram"), dir.join("store"));
+        std::fs::create_dir_all(&ram).unwrap();
+        let cfg: LogConfig = serde_json::from_value(json!({
+            "ram_dir": ram,
+            "fallback_after_s": 0,
+            "store": [{
+                "dir": store, "boot_kb": 64, "total_kb": 256, "hour_kb": 64,
+                "flush_s": 3600, "urgent_s": 0,
+            }],
+        }))
+        .unwrap();
+        let shared = shared(Buf {
+            urgent: true,
+            ..Buf::default()
+        });
+        let mut w = Writer::new(cfg, None, "test".into(), None, shared.clone());
+        let writer = std::thread::spawn(move || w.run(DRAIN));
+        let file = store.join(part_name(1, 0));
+        let stored = |what: &str| std::fs::read_to_string(&file).is_ok_and(|t| t.contains(what));
+        let end = Instant::now() + Duration::from_secs(20);
+        // The first regular write comes at once; the failure's last lines only after it.
+        while !stored("wall clock") && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!stored("last words"));
+        while !stored("last words") {
+            assert!(
+                Instant::now() < end,
+                "not stored before the next regular write"
+            );
+            shared.push("last words\n");
+            shared.cv.notify_all();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        {
+            let mut b = shared.lock();
+            (b.stop, b.reader_drained) = (true, true);
+        }
+        shared.cv.notify_all();
+        writer.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// At a stop the writer waits for the reader's last lines, also when it is woken before
+    /// they are there (the reader signals after every round, `finish` when it asks for the
+    /// stop). It used to take the first signal for the last lines and stop without them.
+    #[test]
+    fn a_stop_waits_for_the_last_lines() {
+        let ram = std::env::temp_dir().join(format!("journal-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ram);
+        std::fs::create_dir_all(&ram).unwrap();
+        let cfg: LogConfig = serde_json::from_value(json!({ "ram_dir": ram })).unwrap();
+        let shared = shared(Buf {
+            stop: true,
+            ..Buf::default()
+        });
+        let mut w = Writer::new(cfg, None, "test".into(), None, shared.clone());
+        let writer = std::thread::spawn(move || w.run(Duration::from_secs(60)));
+        // Signals with nothing drained yet: it stays.
+        for _ in 0..50 {
+            shared.cv.notify_all();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!writer.is_finished());
+        shared.push("the last line\n");
+        shared.lock().reader_drained = true;
+        shared.cv.notify_all();
+        writer.join().unwrap();
+        let log = std::fs::read_to_string(ram.join("current.log")).unwrap();
+        assert!(log.contains("the last line"), "{log}");
+        let _ = std::fs::remove_dir_all(&ram);
+    }
+
+    #[test]
+    fn pending_drops_oldest_lines() {
+        let s = shared(Buf::default());
         let line = format!("{}\n", "x".repeat(999));
         for _ in 0..300 {
             s.push(&line);

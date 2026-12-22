@@ -194,7 +194,8 @@ without a UART. docs/DIAGNOSTICS.md describes the whole report.
 - **Write budget** (`hour_kb`, a token bucket that starts full; what does not fit waits in RAM up
   to `boot_kb`). Card: 1 MiB an hour at most, one append + `fdatasync` every 30 s (120 a
   hour), within 10 s of a failure. /data (UBI on NAND): 128 KiB an hour at most, every 5 minutes
-  (12 a hour), within 60 s of a failure. Files are opened, appended, synced and closed each time:
+  (12 a hour), within 60 s of a failure. A regular write in the second after a failure does
+  not count as the failure's: the service's last lines may only come after it. Files are opened, appended, synced and closed each time:
   an open file would keep cardv from unmounting the card (format, `Card_Other_Files`). The card
   store holds at most 4 MB, far below the ~500 MB of other files cardv tolerates.
 - **Shutdown** (`ctl shutdown`/`reboot`, SIGTERM from init): after the last service stopped the

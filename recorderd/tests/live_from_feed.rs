@@ -10,7 +10,7 @@
 mod common;
 
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -37,7 +37,9 @@ fn pts(n: u64) -> u64 {
 
 /// A simulated stream delivered like an encoder's: each access unit when its time comes.
 /// Before frame `hold_at` it waits for `go`, like an encoder that stopped for a while. `out`
-/// gets the moment each access unit was handed to the feed.
+/// gets the moment each access unit was handed to the feed. With a `viewer` (how many access
+/// units it has got) frame `n` is not handed out before the viewer has the `n` before it;
+/// `missed` gets the first that did not reach it by itself.
 struct Paced {
     inner: Box<dyn VideoSource>,
     t0: Instant,
@@ -45,6 +47,8 @@ struct Paced {
     hold_at: Option<u64>,
     go: Arc<AtomicBool>,
     out: Arc<Mutex<Vec<Instant>>>,
+    viewer: Option<Arc<AtomicU64>>,
+    missed: Arc<Mutex<Option<u64>>>,
 }
 
 impl Paced {
@@ -56,6 +60,8 @@ impl Paced {
             hold_at: None,
             go: Arc::default(),
             out: Arc::default(),
+            viewer: None,
+            missed: Arc::default(),
         }
     }
 }
@@ -71,6 +77,12 @@ impl VideoSource for Paced {
                 std::thread::sleep(Duration::from_millis(2));
             }
         }
+        if let Some(v) = &self.viewer
+            && self.missed.lock().unwrap().is_none()
+            && !reached(v, self.n)
+        {
+            *self.missed.lock().unwrap() = Some(self.n);
+        }
         let Some(au) = self.inner.next_au()? else {
             return Ok(None);
         };
@@ -79,6 +91,19 @@ impl VideoSource for Paced {
         self.out.lock().unwrap().push(Instant::now());
         Ok(Some(au))
     }
+}
+
+/// Waits until `viewer` has got `n` access units. False if it has not after 5 s: far more than
+/// a busy test host needs.
+fn reached(viewer: &AtomicU64, n: u64) -> bool {
+    let end = Instant::now() + Duration::from_secs(5);
+    while viewer.load(Ordering::SeqCst) < n {
+        if Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    true
 }
 
 /// What loads the queue, as in `feed_gop.rs`: 48 kB frames every 500 µs on the front main
@@ -119,18 +144,25 @@ impl VideoSource for Load {
 /// One access unit a viewer got: its time, whether it is a key frame, and when it came.
 type Seen = (u64, bool, Instant);
 
-/// A viewer: reads its subscription until the stream ends.
-fn watch(mut sub: LiveSub) -> JoinHandle<Vec<Seen>> {
-    std::thread::spawn(move || {
+/// A viewer: reads its subscription until the stream ends. Also how many access units it has
+/// so far.
+fn watch(mut sub: LiveSub) -> (JoinHandle<Vec<Seen>>, Arc<AtomicU64>) {
+    let count: Arc<AtomicU64> = Arc::default();
+    let n = count.clone();
+    let thread = std::thread::spawn(move || {
         let mut got = Vec::new();
         loop {
             match sub.recv_timeout(Duration::from_secs(10)) {
-                Ok(LiveMsg::Au(a)) => got.push((a.pts_us, a.key, Instant::now())),
+                Ok(LiveMsg::Au(a)) => {
+                    got.push((a.pts_us, a.key, Instant::now()));
+                    n.fetch_add(1, Ordering::SeqCst);
+                }
                 Ok(LiveMsg::Init(..)) => {}
                 Ok(LiveMsg::End(_)) | Err(_) => return got,
             }
         }
-    })
+    });
+    (thread, count)
 }
 
 /// The simulation's video sources (640×360 front, 320×180 front low, 640×360 rear) and a hub.
@@ -157,10 +189,13 @@ fn wait_ended(streams: &[StreamId]) {
 /// The `feed_gop.rs` set-up: an engine that stalls 250 ms of every 300 ms, and a front main
 /// stream that fills the queue meanwhile, so the queue drops GOPs of the front low stream
 /// (first) and of the rear. A live viewer of each camera still gets every access unit, in
-/// order, as the feed takes it: none later than 50 ms after the source handed it out, and no
-/// two more than two frame periods apart. (The simulated encoder's own pace is a sleep: on a
-/// Mac it hands frames out up to 10 ms late, so a frame period of 33 ms is up to 43 ms here
-/// before the feed has done anything.)
+/// order, as the feed takes it: each one before the source hands out the next, and a stall
+/// does not end before both viewers have got the seven frames that 250 ms bring. Live view
+/// that went through the engine or the queue would get none of them.
+///
+/// (There were limits in time here, 50 ms from the source to the viewer and two frame periods
+/// between two arrivals. A busy test host stops a thread for longer: one access unit was
+/// 69 ms late. The time is judged by the median now.)
 #[test]
 fn a_stalled_engine_and_a_full_queue_do_not_reach_a_live_viewer() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
@@ -169,8 +204,9 @@ fn a_stalled_engine_and_a_full_queue_do_not_reach_a_live_viewer() {
     let (video, hub) = sources(SECONDS, "live-from-feed");
     let drops_before = QUEUE_DROPS.snapshot();
     // Both viewers are there before the first frame: they must get all of them.
-    let front = watch(hub.subscribe(Camera::Front).unwrap());
-    let rear = watch(hub.subscribe(Camera::Rear).unwrap());
+    let (front, front_got) = watch(hub.subscribe(Camera::Front).unwrap());
+    let (rear, rear_got) = watch(hub.subscribe(Camera::Rear).unwrap());
+    let viewers = [front_got.clone(), rear_got.clone()];
 
     let t0 = Instant::now() + Duration::from_millis(50);
     let mut feeds: Vec<Box<dyn VideoSource>> = vec![Box::new(Load {
@@ -182,8 +218,12 @@ fn a_stalled_engine_and_a_full_queue_do_not_reach_a_live_viewer() {
     for v in video {
         let stream = v.info().stream;
         if stream != StreamId::FRONT_MAIN {
-            let src = Paced::new(v, t0);
-            handed_out.push((stream.camera, src.out.clone()));
+            let mut src = Paced::new(v, t0);
+            src.viewer = Some(match stream.camera {
+                Camera::Front => front_got.clone(),
+                Camera::Rear => rear_got.clone(),
+            });
+            handed_out.push((stream.camera, src.out.clone(), src.missed.clone()));
             feeds.push(Box::new(src));
         }
     }
@@ -192,12 +232,24 @@ fn a_stalled_engine_and_a_full_queue_do_not_reach_a_live_viewer() {
     start_media_feeds(feeds, None, &tx, Some(&hub));
     drop(tx);
 
-    // An engine that stalls 250 ms out of every 300 ms.
+    // An engine that stalls 250 ms out of every 300 ms, and longer on a host too busy to
+    // bring the viewers what comes in 250 ms.
+    const IN_A_STALL: u64 = 7;
     let mut low_received = 0;
+    let mut stalls = 0;
     let mut next_stall = Instant::now();
     loop {
         if Instant::now() >= next_stall {
+            let before = viewers.each_ref().map(|v| v.load(Ordering::SeqCst));
             std::thread::sleep(Duration::from_millis(250));
+            for (v, had) in viewers.iter().zip(before) {
+                assert!(
+                    reached(v, (had + IN_A_STALL).min(FRAMES)),
+                    "the viewers waited for the engine: {had} access units before the stall, {} in it",
+                    v.load(Ordering::SeqCst) - had
+                );
+            }
+            stalls += 1;
             next_stall = Instant::now() + Duration::from_millis(50);
         }
         match rx.recv_timeout(Duration::from_secs(5)) {
@@ -238,32 +290,34 @@ fn a_stalled_engine_and_a_full_queue_do_not_reach_a_live_viewer() {
             let n = n as u64;
             assert_eq!((*t, *key), (pts(n), n.is_multiple_of(GOP)), "{name} {n}");
         }
-        // As the feed takes it: the engine's 250 ms stalls are in neither figure.
-        let out = handed_out.iter().find(|h| h.0 == camera).unwrap();
-        let out = out.1.lock().unwrap();
+        // As the feed takes it: the next frame was not handed out before.
+        let (_, out, missed) = handed_out.iter().find(|h| h.0 == camera).unwrap();
+        assert_eq!(*missed.lock().unwrap(), None, "{name}: not there by itself");
+        let out = out.lock().unwrap();
         assert_eq!(out.len(), got.len(), "{name}");
-        let delay = got
+        let mut delays: Vec<f64> = got
             .iter()
             .zip(out.iter())
             .map(|(g, o)| ms(*o, g.2))
-            .fold(0.0, f64::max);
+            .collect();
+        delays.sort_by(f64::total_cmp);
+        let (median, delay) = (delays[delays.len() / 2], delays[delays.len() - 1]);
         let gap = got
             .windows(2)
             .map(|w| ms(w[0].2, w[1].2))
             .fold(0.0, f64::max);
         let source_gap = out.windows(2).map(|w| ms(w[0], w[1])).fold(0.0, f64::max);
         eprintln!(
-            "{name}: {FRAMES} access units; longest from the source to the viewer {delay:.2} ms; longest arrival gap {gap:.1} ms (the source's own longest gap {source_gap:.1} ms)"
+            "{name}: {FRAMES} access units; longest from the source to the viewer {delay:.2} ms, median {median:.2} ms; longest arrival gap {gap:.1} ms (the source's own longest gap {source_gap:.1} ms)"
         );
         assert!(
-            delay < 50.0,
-            "{name}: a viewer got an access unit {delay:.1} ms late"
-        );
-        assert!(
-            gap <= 2000.0 / FPS as f64,
-            "{name}: a viewer waited {gap:.1} ms between two access units"
+            median < 500.0 / FPS as f64,
+            "{name}: a viewer got its access units {median:.1} ms late"
         );
     }
+
+    // About one stall every 300 ms of the 5 s; fewer when the host made them longer.
+    assert!(stalls >= 5, "{stalls} stalls");
 
     // What the feeds counted: every access unit converted and published, nobody dropped.
     let st = hub.status();
