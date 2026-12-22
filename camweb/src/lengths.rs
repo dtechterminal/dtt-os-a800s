@@ -173,9 +173,10 @@ impl Lengths {
         g.card() == Card::Free && !g.closed()
     }
 
-    /// The recorder's writes are slow.
-    pub fn slow(&self) -> bool {
-        self.lock().card() == Card::Slow
+    /// Whether a clip a phone waits for may be read: the card is there and no format is due.
+    pub fn usable(&self) -> bool {
+        let g = self.lock();
+        matches!(g.card(), Card::Free | Card::Slow) && !g.closed()
     }
 
     /// Announces a clip about to be opened; `None` when none may be.
@@ -552,9 +553,9 @@ pub(crate) mod tests {
         let l = Lengths::default();
         let said = |ago| l.lock().said = Some((Card::Slow, Instant::now() - ago));
         said(SLOW_KEPT / 2);
-        assert!(l.slow() && !l.reading());
+        assert!(l.usable() && !l.reading());
         said(SLOW_KEPT);
-        assert!(!l.slow() && l.reading());
+        assert!(l.usable() && l.reading());
     }
 
     #[test]

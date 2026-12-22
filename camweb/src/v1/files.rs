@@ -325,10 +325,12 @@ async fn wait_for_slot(s: &Arc<AppState>) -> Result<DownloadSlot, ApiError> {
     }
 }
 
-/// The recorder's writes are slow: by the status's `sd.state` (recorderd's own word, sampled
-/// every 2 s; with cardv nothing says it), or the mock's latency.
+/// The card holds the downloads up: the mock's latency only. recorderd's `sd.state` `slow` says
+/// that its writes take long, not that it falls behind, and a download at full speed makes them
+/// take longer: a player that went by it would stop again and again on a healthy card. What a
+/// download may take from the recorder is bounded by its I/O class and what it reads ahead.
 pub(crate) fn sd_slow(v1: &V1) -> bool {
-    v1.sd_latency_ms.load(Ordering::Relaxed) > super::SD_LATENCY_LIMIT_MS || v1.lengths.slow()
+    v1.sd_latency_ms.load(Ordering::Relaxed) > super::SD_LATENCY_LIMIT_MS
 }
 
 /// Idle I/O class for the calling thread while reading (Linux; no-op elsewhere).
@@ -604,7 +606,7 @@ fn walk(v1: &V1, mp: &MediaPath, stop: &AtomicBool) -> HResult {
     let _io = IdleIo::enter();
     let mut stopped = false;
     let go = || {
-        stopped = stop.load(Ordering::Relaxed) || sd_slow(v1) || !v1.lengths.reading();
+        stopped = stop.load(Ordering::Relaxed) || sd_slow(v1) || !v1.lengths.usable();
         !stopped
     };
     match crate::files::clip_index(&f, md.len(), go) {

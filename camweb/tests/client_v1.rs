@@ -1003,7 +1003,7 @@ fn a_stopped_part_makes_room_for_the_next() {
 
     // The status says so within 2 s.
     let t0 = Instant::now();
-    while ts.state.v1.lengths.slow() {
+    while !ts.state.v1.lengths.reading() {
         assert!(t0.elapsed() < Duration::from_secs(10), "still slow");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -1107,15 +1107,12 @@ fn an_index_is_refused_as_a_download_is() {
     });
 
     // recorderd's word for it, as the status has it.
-    for state in ["slow", "formatting"] {
-        ts.state.v1.lengths.card_state(state);
-        assert_eq!(refused(path), (503, "sd_busy".into()), "{state}");
-    }
+    ts.state.v1.lengths.card_state("formatting");
+    assert_eq!(refused(path), (503, "sd_busy".into()));
+    // Slow writes are no reason to refuse a clip: every download makes them slower.
     ts.state.v1.lengths.card_state("slow");
-    let e = c
-        .download(path, None, None, &mut Vec::new())
-        .expect_err("slow");
-    assert_eq!(api_err(&e), (503, "sd_busy"));
+    assert_eq!(c.clip_index(path).expect("index").fragments.len(), 3);
+    c.download(path, None, None, &mut Vec::new()).expect("slow");
     ts.state.v1.lengths.card_state("ok");
     ts.state
         .v1

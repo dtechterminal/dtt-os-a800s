@@ -953,7 +953,8 @@ fn a_card_that_was_slow_is_free_once_the_recording_has_stopped() {
         *f.recording.lock().unwrap() = state;
         let (st, _) = camweb::v1::events::sample(&ts.state.v1, &mut sm);
         assert_eq!(st.sd.unwrap().state.as_deref(), Some("slow"));
-        assert_eq!(ts.state.v1.lengths.slow(), slow, "{state}");
+        assert_eq!(ts.state.v1.lengths.reading(), !slow, "{state}");
+        assert!(ts.state.v1.lengths.usable());
     }
 }
 

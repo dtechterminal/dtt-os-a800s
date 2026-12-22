@@ -558,8 +558,7 @@ Parsing rules (core and camweb share them; vectors in `clip_names.json`):
   - The server reads in chunks of at most 256 KiB, at idle I/O class.
   - It reads a few chunks ahead of the network (camweb: 6 of 128 KiB, its memory for a download).
   - It serves at most 2 downloads at once (503 `busy`, `Retry-After`). A download has ended when its client closes the connection, whatever the server is waiting for then. A third request waits up to 1 s for one to end before it is refused, so a player can close one connection and open the next at once.
-  - If the recorder's SD write latency is above its threshold (`sd.state` is `slow`, §5.2, sampled every 2 s, while `recorderd` records: it is about its last writes, and forgotten after 30 s without an answer) before any bytes are sent: 503 `sd_busy` with `Retry-After`.
-  - If that happens during a transfer, the server **pauses** sending and keeps the connection open for up to 30 s. If the pause would last longer, it closes the connection.
+  - A camera MAY hold downloads up while its recorder cannot keep up: 503 `sd_busy` with `Retry-After` before any bytes are sent; during a transfer it **pauses** sending and keeps the connection open for up to 30 s, then closes it. `sd.state` `slow` (§5.2) alone is no reason: it says that writes take long, and a download makes them take longer. camweb does it in mock mode only.
   - The client MUST tolerate stalls, and MUST resume with `Range` and `If-Range` rather than starting over.
   - `activity.downloads_throttled` is true while at least one download is paused.
 - Phones add the signature headers to every request (also range requests from the media player). Browsers rely on the cookie.
@@ -631,8 +630,8 @@ Feature `clip_index`. `recorderd`'s clips are fragmented MP4 (`ftyp`, `moov`, th
 - `size` is the file's size and `etag` the strong `ETag` its download has (§8.4). Use it as `If-Range` for every part. It is `null` while the file may still grow; `size` and `fragments` are then those of this moment.
 - `init_size`: bytes before the first fragment. `track_id` and `timescale` (ticks a second) are the video track's.
 - A fragment is `[offset, size, start_ticks, duration_ticks, key]`. It goes from its `moof` to the next one. `key` is 1 when it starts with a key frame of the video track, 0 otherwise. A fragment that is cut off at the end of the file is left out.
-- The camera reads the head of each fragment and never the media (one read of 1 KB a fragment), at idle I/O class, and gives up when the card is slow. It keeps nothing, so ask once for a clip. It looks up one clip at a time: another request waits up to 3 s for its turn, then gets 503 `sd_busy` with `Retry-After: 1`. When the client closes the connection it stops.
-- Errors: 404 `not_found` (also for paths that are no recording), 422 `not_fragmented` (a clip of the stock recorder, a damaged file, or a clip without a whole fragment yet: download all of it), 503 `sd_missing`, 503 `sd_busy` with `Retry-After` (the card is slow or being formatted).
+- The camera reads the head of each fragment and never the media (one read of 1 KB a fragment), at idle I/O class. It keeps nothing, so ask once for a clip. It looks up one clip at a time: another request waits up to 3 s for its turn, then gets 503 `sd_busy` with `Retry-After: 1`. When the client closes the connection it stops.
+- Errors: 404 `not_found` (also for paths that are no recording), 422 `not_fragmented` (a clip of the stock recorder, a damaged file, or a clip without a whole fragment yet: download all of it), 503 `sd_missing`, 503 `sd_busy` with `Retry-After` (the card is being formatted, or other lookups hold the turn).
 
 ---
 

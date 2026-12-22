@@ -211,14 +211,15 @@ below was taken from firmware 2.2.31ww and the official app's DR2800 configurati
 * **Files:** `/mnt/mmc/{Normal,Event,Parking,Lapse,Photo}/{Front,Back}`, with low-res previews in
   `.s_Front`. Only these folders and `GPSData*.txt` are reachable (`dtt_core::media`). Files
   modified in the last 90 s are `growing` while recording and cannot be deleted. Downloads: 128 KiB
-  reads at idle I/O priority, at most 2 at once, paused (up to 30 s) while the SD card is slow (the
-  status's `sd.state`, as for the clip listing below). Each has a thread that reads up to 6 chunks
+  reads at idle I/O priority, at most 2 at once. recorderd's `sd.state` `slow` does not hold them up: a
+  download makes the recorder's writes take longer by itself, and a player would keep stopping
+  (only the mock's latency pauses them, up to 30 s). Each has a thread that reads up to 6 chunks
   ahead of the network into the same 6 buffers, so nothing is allocated, cleared or handed between
   threads for a chunk but the chunk itself. Its place is free as soon as the client closes the
   connection, and a third download waits up to 1 s for one.
 * **Fragment index:** `GET /api/v1/index/{path}` walks a recorderd clip with the reader the clip
   lengths use (`src/files.rs`): one 1 KB read a fragment on the blocking pool, at idle I/O
-  priority, stopped (503 `sd_busy`) when the card is slow or about to be formatted, and as soon as
+  priority, stopped (503 `sd_busy`) when the card is about to be formatted, and as soon as
   the client closes the connection. One clip at a time; the next waits up to 3 s.
 * **Status:** sampled every 2 s (recording, SD with the 64 MB rule, new Event and Photo files,
   activity, temperatures: SoC from `/sys/class/mstar/msys/TEMP_R`, battery from the ip6303 `NTC`;
