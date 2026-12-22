@@ -236,18 +236,41 @@ fn a_clip_with_two_names_is_a_protected_one_by_either() {
             assert_eq!(r["failed"][key]["code"], "protected", "{r}");
             assert_eq!(there(), [true, true], "{key}");
         }
+        // What only Event has of the clip goes too, whichever name is given: left alone it
+        // would be a protected clip without its video. A path is for one camera's files.
+        let front = [
+            format!("Event/.s_Front/{code}20261217-090000-000001F.mp4"),
+            format!("Event/.t_Front/{code}20261217-090000-000001F.jpg"),
+            format!("Event/.h_Front/{code}20261217-090000-000001F.mp4.manifest.json"),
+            format!("Event/.h_Front/{code}20261217-090000-000001F.mp4.manifest.sig"),
+        ];
+        let rear = format!("Event/Back/{code}20261217-090000-000001B.mp4");
         for (paths, ids) in [
             (&[&event][..], &[][..]),
             (&[&normal], &[]),
             (&[], &[&ids[0]]),
             (&[], &[&ids[1]]),
         ] {
-            let r = delete(paths, ids, true);
-            assert_eq!(r["deleted"].as_array().unwrap().len(), 1, "{r}");
-            assert!(!sd.join(&event).exists() && !sd.join(&normal).exists());
-            for f in [&event, &normal] {
+            for f in front.iter().chain([&event, &normal, &rear]) {
+                std::fs::create_dir_all(sd.join(f).parent().unwrap()).unwrap();
                 std::fs::write(sd.join(f), &clip).unwrap();
             }
+            let r = delete(paths, ids, true);
+            assert_eq!(r["deleted"].as_array().unwrap().len(), 1, "{r}");
+            let mut left = Vec::new();
+            walk(&sd, &mut left);
+            left.retain(|f| f.to_string_lossy().contains("20261217"));
+            let (kept, clips) = if ids.is_empty() {
+                (vec![sd.join(&rear)], 5)
+            } else {
+                (vec![], 6)
+            };
+            assert_eq!(left, kept, "{paths:?} {ids:?}");
+            // The two names have the same bytes, which count once.
+            let log = std::fs::read_to_string(dir.join("data/activity.jsonl")).unwrap();
+            let line = log.lines().last().unwrap();
+            let bytes = format!(r#""bytes":{},"#, clips * clip.len());
+            assert!(line.contains(&bytes), "{bytes} {line}");
         }
         engine.shutdown();
         let _ = std::fs::remove_dir_all(&dir);

@@ -550,8 +550,6 @@ struct CardClip {
     key: String,
     /// Files, relative to the card's root.
     files: Vec<String>,
-    /// Their other names after a power cut ([`crate::storage::second_names`]).
-    twins: Vec<String>,
     protected: bool,
 }
 
@@ -1151,9 +1149,9 @@ fn split_rel(rel: &str) -> Option<(&str, &str, &str)> {
     Some((cat, dir, name))
 }
 
-/// Deletes `clip` on the card writer; its other names after a power cut go with it, those in
-/// Event last. Returns the bytes its files had. A clip that was protected since it was looked
-/// up is not deleted: it has another name by then.
+/// Deletes `clip` on the card writer, its files in Event last: after a power cut it may be
+/// there and in a loop folder. Returns the bytes its files had. A clip that was protected since
+/// it was looked up is not deleted: it has another name by then.
 fn delete_on_card(
     w: &Worker,
     root: &Path,
@@ -1170,9 +1168,12 @@ fn delete_on_card(
             }
         }
     }
+    // Two names of one file have the same bytes, which count once.
+    let mut seen = HashSet::new();
     let sizes: Vec<u64> = files
         .iter()
-        .filter_map(|f| Some(std::fs::metadata(root.join(f)).ok()?.len()))
+        .filter_map(|f| Some((in_normal(f), std::fs::metadata(root.join(f)).ok()?.len())))
+        .filter_map(|(name, len)| seen.insert(name).then_some(len))
         .collect();
     // Not there: deleted with an entry before this one, or moved since it was looked up.
     let moved = |f: &String| {
@@ -1193,7 +1194,6 @@ fn delete_on_card(
     if clip.protected {
         drop_hashes(w, root, files, before_job);
     }
-    files.append(&mut clip.twins);
     let (event, mut first): (Vec<String>, Vec<String>) =
         files.drain(..).partition(|f| f.starts_with("Event/"));
     first.extend(event);
@@ -5400,20 +5400,37 @@ impl Engine {
             let sets = crate::storage::scan_names(&root);
             let mut clips = VecDeque::new();
             let mut failed = serde_json::Map::new();
+            // Of all cameras, or of the one with the letter `camera`.
             let mut add =
-                |key: String, set: Result<(&crate::storage::ClipSet, Vec<String>), &str>| {
-                    let (set, files) = match set {
+                |key: String, set: Result<&crate::storage::ClipSet, &str>, camera: Option<char>| {
+                    let set = match set {
                         Ok(s) => s,
                         Err(why) => {
                             failed.insert(key, failure("not_found", why));
                             return;
                         }
                     };
+                    let of_camera = |s: &crate::storage::ClipSet| {
+                        let of = |f: &&String| {
+                            let name = f.rsplit('/').next().and_then(|n| n.get(s.base.len()..));
+                            name.is_some_and(|n| camera.is_none_or(|c| n.starts_with(c)))
+                        };
+                        s.files.iter().filter(of).cloned().collect::<Vec<_>>()
+                    };
+                    let mut files = of_camera(set);
                     // A clip with a second name in Event is the protected one, whichever of its
-                    // names it was asked for by: deleting either frees the clusters of both.
-                    let twins = crate::storage::second_names(&sets, &files);
-                    let protected = !set.loopable() || !twins.is_empty();
-                    if files.iter().chain(&twins).any(|f| open.contains(f)) {
+                    // names it was asked for by: deleting either frees the clusters of both. All
+                    // of it goes: what only Event has would list as a clip without its video.
+                    let twins = !crate::storage::second_names(&sets, &files).is_empty();
+                    if twins {
+                        let same = |s: &&crate::storage::ClipSet| {
+                            s.base.get(2..) == set.base.get(2..)
+                                && (s.category == Category::Event || s.loopable())
+                        };
+                        files = sets.iter().filter(same).flat_map(of_camera).collect();
+                    }
+                    let protected = twins || !set.loopable();
+                    if files.iter().any(|f| open.contains(f)) {
                         failed.insert(key, in_use.clone());
                     } else if protected && !include_protected {
                         failed.insert(key, failure("protected", "Protected clip."));
@@ -5421,29 +5438,22 @@ impl Engine {
                         clips.push_back(CardClip {
                             key,
                             files,
-                            twins,
                             protected,
                         });
                     }
                 };
             for p in paths {
                 let Some(name) = p.rsplit('/').next().and_then(|n| ClipName::parse(n).ok()) else {
-                    add(p, Err("Not a recording."));
+                    add(p, Err("Not a recording."), None);
                     continue;
                 };
                 // The file and its companions for the same camera.
-                let stem = format!("{}{}", name.base(), name.camera.letter());
                 let set = sets.iter().find(|s| s.files.contains(&p));
-                let of_camera =
-                    |f: &&String| f.rsplit('/').next().is_some_and(|n| n.starts_with(&stem));
-                let set = set
-                    .map(|s| (s, s.files.iter().filter(of_camera).cloned().collect()))
-                    .ok_or("No such file.");
-                add(p, set);
+                add(p, set.ok_or("No such file."), Some(name.camera.letter()));
             }
             for id in ids {
                 let set = sets.iter().find(|s| s.is(&id));
-                add(id, set.map(|s| (s, s.files.clone())).ok_or("No such clip."));
+                add(id, set.ok_or("No such clip."), None);
             }
             found_on_card(&found).push(CardFound::Clips {
                 request,
