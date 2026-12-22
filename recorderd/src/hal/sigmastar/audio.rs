@@ -11,6 +11,10 @@
 //! variant; a frame that matches neither stops audio with a dump of its first bytes, and the
 //! video records on. cardv's own frame reader takes the length at offset 84 (`ApkAudioTestGetFrame`,
 //! `ldr r2, [r4, #84]`), the divinus layout, which is tried first.
+//!
+//! With `mic_idle` ([`crate::tune`]) the feed does not call this source while sound recording
+//! is off ([`crate::runner`]). The device stays on: MI_AI calls on a disabled one crashed the
+//! library. So up to [`BUF_DEPTH`] old frames wait when it is read again ([`Resume`]).
 
 use std::ffi::c_void;
 use std::io;
@@ -150,9 +154,58 @@ pub fn stop(a: &Api) {
     }
 }
 
+/// How long the microphone may take to deliver after a pause before `mic_idle` is given up.
+const RESUME_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Reading again after a pause (`mic_idle`): what the device kept from the time nobody read
+/// is taken and dropped, by its timestamp, so that no old sound lands beside new pictures and
+/// no frame from after the pause is lost.
+#[derive(Debug)]
+struct Resume {
+    /// When the pause ended, on the clock the timestamps are on.
+    at_us: u64,
+    since: std::time::Instant,
+    /// Frames that may still be waiting from before.
+    left: u32,
+    dropped: u32,
+    /// The missing sound was reported.
+    said: bool,
+}
+
+impl Resume {
+    fn new(at_us: u64) -> Self {
+        Self {
+            at_us,
+            since: std::time::Instant::now(),
+            left: BUF_DEPTH,
+            dropped: 0,
+            said: false,
+        }
+    }
+
+    /// Whether the frame stamped `ts`, taken at `now` and `dur` µs long, is one that waited. A
+    /// stamp that is not near now is no reason to keep one: a frame that is older than the 2 s
+    /// this source trusts has it too.
+    fn old(&mut self, ts: u64, now: u64, dur: u64) -> bool {
+        if self.left == 0 || (ts.abs_diff(now) < 2_000_000 && ts + dur > self.at_us) {
+            return false;
+        }
+        self.left -= 1;
+        self.dropped += 1;
+        true
+    }
+}
+
+/// The two MI_AI calls a source makes, apart from [`Api`] so that the tests can stand in.
+#[derive(Clone, Copy)]
+struct Calls {
+    get: unsafe extern "C" fn(u32, u32, *mut c_void, *mut c_void, i32) -> i32,
+    release: unsafe extern "C" fn(u32, u32, *mut c_void, *mut c_void) -> i32,
+}
+
 /// PCM frames from MI_AI.
 pub struct AiSource {
-    api: &'static Api,
+    calls: Calls,
     clock: std::sync::Arc<dyn Clock>,
     layout: Option<Layout>,
     stop: &'static std::sync::atomic::AtomicBool,
@@ -162,6 +215,8 @@ pub struct AiSource {
     layout_logged: bool,
     /// Since when this source waits for its first frame (logged when it comes: R9).
     waiting_since: Option<std::time::Instant>,
+    /// Set by the end of a pause until the first new frame.
+    resume: Option<Resume>,
 }
 
 impl AiSource {
@@ -171,14 +226,27 @@ impl AiSource {
         clock: std::sync::Arc<dyn Clock>,
         stop: &'static std::sync::atomic::AtomicBool,
     ) -> Self {
+        let calls = Calls {
+            get: api.MI_AI_GetFrame,
+            release: api.MI_AI_ReleaseFrame,
+        };
+        Self::with_calls(calls, clock, stop)
+    }
+
+    fn with_calls(
+        calls: Calls,
+        clock: std::sync::Arc<dyn Clock>,
+        stop: &'static std::sync::atomic::AtomicBool,
+    ) -> Self {
         Self {
-            api,
+            calls,
             clock,
             layout: None,
             stop,
             last_err: 0,
             layout_logged: false,
             waiting_since: Some(std::time::Instant::now()),
+            resume: None,
         }
     }
 }
@@ -196,6 +264,14 @@ impl AudioSource for AiSource {
         }
     }
 
+    fn resumed(&mut self) {
+        self.resume = Some(Resume::new(self.clock.mono_us()));
+        // Not read before its first frame came: it is waited for from here.
+        if let Some(t) = &mut self.waiting_since {
+            *t = std::time::Instant::now();
+        }
+    }
+
     fn next_frame(&mut self) -> io::Result<Option<AudioFrame>> {
         let bytes = SAMPLES * 2;
         while !self.stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -204,9 +280,26 @@ impl AudioSource for AiSource {
             // No echo-cancellation reference: AEC is not enabled (run21–run24 passed a buffer
             // here and never got a frame).
             let ap = std::ptr::null_mut::<c_void>();
+            // After a pause without waiting, as long as old frames may be there.
+            let draining = self.resume.as_ref().is_some_and(|r| r.left > 0);
+            let wait_ms = if draining { 0 } else { 200 };
             // SAFETY: the buffer is far larger than the structure the call fills; NULL AEC.
-            let r = unsafe { (self.api.MI_AI_GetFrame)(DEV, CHN, fp, ap, 200) };
+            let r = unsafe { (self.calls.get)(DEV, CHN, fp, ap, wait_ms) };
             if r != 0 {
+                if let Some(resume) = &mut self.resume {
+                    if std::mem::take(&mut resume.left) > 0 {
+                        // No old frame waits any more.
+                        continue;
+                    }
+                    if !resume.said && resume.since.elapsed() >= RESUME_WAIT {
+                        resume.said = true;
+                        crate::runner::keep_mic_read();
+                        eprintln!(
+                            "recorderd: microphone: no sound {} ms after a pause (MI_AI_GetFrame {r:#x}); mic_idle is given up, it stays read from now on",
+                            resume.since.elapsed().as_millis()
+                        );
+                    }
+                }
                 // A timeout (no frame yet) or a transient error: log each new code once, then
                 // try again without spinning if the call failed at once.
                 if r != self.last_err {
@@ -220,7 +313,7 @@ impl AudioSource for AiSource {
                 Some(l) => l,
                 None => {
                     // SAFETY: release what the call handed out before giving up.
-                    unsafe { (self.api.MI_AI_ReleaseFrame)(DEV, CHN, fp, ap) };
+                    unsafe { (self.calls.release)(DEV, CHN, fp, ap) };
                     // The feed counts the error and calls again 50 ms later (the next
                     // frame may be one this recognises): the frame's words go to the log
                     // once, not at every call.
@@ -249,18 +342,31 @@ impl AudioSource for AiSource {
                     t.elapsed().as_millis()
                 );
             }
+            // The frame's timestamp is on the MI_SYS PTS base, which the backend synced to
+            // the monotonic clock; a value far from now is not trusted.
+            let now = self.clock.mono_us();
+            let dur = u64::from(SAMPLES) * 1_000_000 / u64::from(RATE);
+            let ts = u64_at(&f.0, layout.pts);
+            if let Some(resume) = &mut self.resume {
+                if resume.old(ts, now, dur) {
+                    // SAFETY: the frame this call got.
+                    unsafe { (self.calls.release)(DEV, CHN, fp, ap) };
+                    continue;
+                }
+                eprintln!(
+                    "recorderd: microphone: read again after a pause: {} old frames dropped, the first new one after {} ms",
+                    resume.dropped,
+                    resume.since.elapsed().as_millis()
+                );
+                self.resume = None;
+            }
             let addr = u32_at(&f.0, layout.addr) as usize as *const u8;
             let len = u32_at(&f.0, layout.len).min(bytes) as usize;
             // SAFETY: the library hands out `len` readable bytes at `addr` until the frame
             // is released; copied before the release.
             let data = unsafe { std::slice::from_raw_parts(addr, len) }.to_vec();
             // SAFETY: the frame this call got.
-            unsafe { (self.api.MI_AI_ReleaseFrame)(DEV, CHN, fp, ap) };
-            // The frame's timestamp is on the MI_SYS PTS base, which the backend synced to
-            // the monotonic clock; a value far from now is not trusted.
-            let now = self.clock.mono_us();
-            let dur = u64::from(SAMPLES) * 1_000_000 / u64::from(RATE);
-            let ts = u64_at(&f.0, layout.pts);
+            unsafe { (self.calls.release)(DEV, CHN, fp, ap) };
             let pts_us = if ts.abs_diff(now) < 2_000_000 {
                 ts
             } else {
@@ -287,5 +393,124 @@ mod tests {
         g[28..32].copy_from_slice(&2048u32.to_ne_bytes());
         assert_eq!(pick_layout(&g, 2048), Some(LAYOUTS[1]));
         assert_eq!(pick_layout(&[0u8; FRAME_BUF], 2048), None);
+    }
+
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    /// The stand-in device: what waits in it (timestamps; `None`: the call fails), the waits
+    /// it was asked with, and the frames given back. One test uses it.
+    #[derive(Default)]
+    struct Device {
+        frames: VecDeque<Option<u64>>,
+        waits: Vec<i32>,
+        out: i32,
+        released: u32,
+    }
+
+    static DEVICE: Mutex<Option<Device>> = Mutex::new(None);
+
+    unsafe extern "C" fn get(_: u32, _: u32, f: *mut c_void, _: *mut c_void, ms: i32) -> i32 {
+        let mut d = DEVICE.lock().unwrap();
+        let d = d.as_mut().unwrap();
+        d.waits.push(ms);
+        let Some(Some(ts)) = d.frames.pop_front() else {
+            return -1;
+        };
+        d.out += 1;
+        // A length of 0 once the layout is known: the pointer is 32 bits wide, so a host has
+        // no samples to point at.
+        let len = if d.released == 0 { SAMPLES * 2 } else { 0u32 };
+        // SAFETY: the source passes FRAME_BUF bytes.
+        let b = unsafe { std::slice::from_raw_parts_mut(f.cast::<u8>(), FRAME_BUF) };
+        b[8..12].copy_from_slice(&0x1000u32.to_ne_bytes());
+        b[72..80].copy_from_slice(&ts.to_ne_bytes());
+        b[84..88].copy_from_slice(&len.to_ne_bytes());
+        0
+    }
+
+    unsafe extern "C" fn release(_: u32, _: u32, _: *mut c_void, _: *mut c_void) -> i32 {
+        let mut d = DEVICE.lock().unwrap();
+        let d = d.as_mut().unwrap();
+        d.out -= 1;
+        d.released += 1;
+        0
+    }
+
+    struct At(AtomicU64);
+
+    impl Clock for At {
+        fn mono_us(&self) -> u64 {
+            self.0.load(Ordering::Relaxed)
+        }
+        fn utc_us_at(&self, mono_us: u64) -> i64 {
+            mono_us as i64
+        }
+        fn valid(&self) -> bool {
+            true
+        }
+        fn set_utc_us(&self, _: u64, _: i64) -> bool {
+            false
+        }
+    }
+
+    /// `mic_idle`: after a pause the frames that waited in the device are given back unread,
+    /// those too old for their timestamp to be trusted as well, without waiting for any; the
+    /// frame being filled when the pause ended is the first that is handed out, and nothing
+    /// after it is dropped.
+    #[test]
+    fn after_a_pause_only_what_waited_is_dropped() {
+        const S: u64 = 1_000_000;
+        static STOP: AtomicBool = AtomicBool::new(false);
+        let clock = Arc::new(At(AtomicU64::new(100 * S)));
+        let mut src = AiSource::with_calls(Calls { get, release }, clock.clone(), &STOP);
+        let fill = |frames: &[Option<u64>]| {
+            *DEVICE.lock().unwrap() = Some(Device {
+                frames: frames.iter().copied().collect(),
+                ..Device::default()
+            });
+        };
+        let new = 100 * S - 40_000;
+        fill(&[
+            Some(3 * S),
+            Some(3 * S + 64_000),
+            Some(100 * S - 128_000),
+            Some(new),
+            Some(new + 64_000),
+        ]);
+        src.resumed();
+        let first = src.next_frame().unwrap().expect("a frame");
+        assert_eq!(first.pts_us, new);
+        clock.0.store(100 * S + 30_000, Ordering::Relaxed);
+        let next = src.next_frame().unwrap().expect("a frame");
+        assert_eq!(next.pts_us, new + 64_000);
+        {
+            let d = DEVICE.lock().unwrap();
+            let d = d.as_ref().unwrap();
+            assert_eq!(d.waits, [0, 0, 0, 0, 200]);
+            assert_eq!((d.out, d.released), (0, 5));
+        }
+        // Nothing waits: the source waits for the next frame as it does without a pause. And
+        // it never drops more than the device holds.
+        let mut old = Resume::new(100 * S);
+        assert!((0..BUF_DEPTH).all(|_| old.old(1, 100 * S, 64_000)));
+        assert!(!old.old(1, 100 * S, 64_000));
+        assert_eq!(old.dropped, BUF_DEPTH);
+        fill(&[None, None]);
+        DEVICE.lock().unwrap().as_mut().unwrap().released = 1;
+        src.resumed();
+        std::thread::scope(|s| {
+            let got = s.spawn(|| src.next_frame().unwrap());
+            while DEVICE.lock().unwrap().as_ref().unwrap().waits.len() < 3 {
+                std::thread::yield_now();
+            }
+            STOP.store(true, Ordering::Relaxed);
+            assert!(got.join().unwrap().is_none());
+        });
+        assert_eq!(
+            DEVICE.lock().unwrap().as_ref().unwrap().waits[..3],
+            [0, 200, 200]
+        );
     }
 }

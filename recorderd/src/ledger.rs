@@ -393,6 +393,9 @@ pub enum FeedState {
     Retrying = 3,
     /// The engine queue is gone.
     Closed = 4,
+    /// The source is left unread on purpose: the microphone while sound recording is off
+    /// (`mic_idle`). `Running` again with the next frame.
+    Idle = 5,
 }
 
 impl FeedState {
@@ -404,6 +407,7 @@ impl FeedState {
             Self::Ended => "ended",
             Self::Retrying => "retrying",
             Self::Closed => "closed",
+            Self::Idle => "idle",
         }
     }
 
@@ -413,6 +417,7 @@ impl FeedState {
             2 => Self::Ended,
             3 => Self::Retrying,
             4 => Self::Closed,
+            5 => Self::Idle,
             _ => Self::None,
         }
     }
@@ -855,6 +860,8 @@ pub struct FeedProbe {
     pts: PtsSteps,
     /// The source's last call failed ([`FeedState::Retrying`]).
     retrying: bool,
+    /// The source is not being read ([`FeedState::Idle`]).
+    idle: bool,
 }
 
 impl FeedProbe {
@@ -870,6 +877,7 @@ impl FeedProbe {
             seq: SeqTrack::default(),
             pts: PtsSteps::new(fps),
             retrying: false,
+            idle: false,
         }
     }
 
@@ -893,7 +901,7 @@ impl FeedProbe {
     /// decoder's no-signal picture).
     pub fn took(&mut self, pts_us: u64, bytes: usize, ring: Option<RingStat>, judged: bool) {
         let c = self.c;
-        if std::mem::take(&mut self.retrying) {
+        if std::mem::take(&mut self.retrying) | std::mem::take(&mut self.idle) {
             c.state.store(FeedState::Running as u8, Ordering::Relaxed);
         }
         c.fed.fetch_add(1, Ordering::Relaxed);
@@ -944,6 +952,14 @@ impl FeedProbe {
         if let Some(r) = ring {
             self.ring(&r);
         }
+    }
+
+    /// The source is not read from here until its next frame, on purpose: that frame follows no
+    /// other, so the pause is no gap.
+    pub fn paused(&mut self) {
+        self.pts.reset();
+        self.idle = true;
+        self.c.state.store(FeedState::Idle as u8, Ordering::Relaxed);
     }
 
     /// The thread leaves.
@@ -1371,6 +1387,7 @@ mod tests {
             seq: SeqTrack::default(),
             pts: PtsSteps::new(30.0),
             retrying: false,
+            idle: false,
         };
         // A source that says nothing about its ring (the simulation): the direct read.
         probe.took(1000, 100, None, true);
@@ -1444,6 +1461,39 @@ mod tests {
         );
     }
 
+    /// The microphone left unread (`mic_idle`): the state says so until the next frame, and
+    /// the pause is neither a gap nor a new frame rate.
+    #[test]
+    fn a_pause_of_the_source_is_no_gap() {
+        let c: &'static FeedCounters = Box::leak(Box::default());
+        let mut probe = FeedProbe {
+            slot: 0,
+            c,
+            clock: None,
+            seq: SeqTrack::default(),
+            pts: PtsSteps::new(0.0),
+            retrying: false,
+            idle: false,
+        };
+        let mut t = 0;
+        for _ in 0..3 {
+            for _ in 0..20 {
+                t += 64_000;
+                probe.took(t, 2048, None, true);
+            }
+            // (This probe did not come from `new`, which says `Running` at first.)
+            assert_ne!(c.snapshot().state, FeedState::Idle);
+            probe.paused();
+            assert_eq!(c.snapshot().json()["state"], "idle");
+            t += 60_000_000;
+        }
+        probe.took(t, 2048, None, true);
+        assert_eq!(c.snapshot().state, FeedState::Running);
+        let s = c.snapshot();
+        assert_eq!((s.fed, s.pts.gaps, s.pts.missing), (61, 0, 0), "{s:?}");
+        assert_eq!((s.pts.back, s.pts.rate_changes), (0, 0), "{s:?}");
+    }
+
     /// A feed publishes what its source says of itself when it starts
     /// ([`FeedProbe::source`]): status names the read that was asked for, whether the
     /// mapping is there and the ring's size before the stream's first access unit, and for
@@ -1459,6 +1509,7 @@ mod tests {
             seq: SeqTrack::default(),
             pts: PtsSteps::new(25.0),
             retrying: false,
+            idle: false,
         };
         probe.source(&RingStat {
             capacity_bytes: 4_147_200,

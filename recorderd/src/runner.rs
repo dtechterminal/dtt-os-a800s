@@ -32,13 +32,14 @@
 //!
 //! With `engine_batch_ms` ([`crate::tune`]; README "Engine in batches") the engine of
 //! [`run_threads`] does not wake for each input: it takes what the queue holds, then sleeps
-//! that long. Who cannot wait sends with [`send_now`], which rings [`crate::bell`].
+//! that long. Who cannot wait sends with [`send_now`], which rings [`crate::bell`]. With
+//! `mic_idle` the audio feed leaves the microphone unread while sound recording is off.
 
 use std::collections::VecDeque;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use dtt_core::media::Camera;
@@ -599,6 +600,73 @@ fn media_feed(
     });
 }
 
+/// Whether sound is recorded, as the engine last said, and what an audio feed that waits for
+/// it to be turned on sleeps on.
+struct Sound {
+    recorded: Mutex<bool>,
+    changed: Condvar,
+}
+
+/// True until an engine says otherwise: a microphone nobody spoke about is read.
+static SOUND: Sound = Sound {
+    recorded: Mutex::new(true),
+    changed: Condvar::new(),
+};
+
+/// The microphone stays read for the rest of the run ([`keep_mic_read`]).
+static MIC_KEPT: AtomicBool = AtomicBool::new(false);
+/// Pauses of the microphone ([`mic_pause`]), and whether one is under way.
+static MIC_PAUSES: AtomicU64 = AtomicU64::new(0);
+static MIC_PAUSED: AtomicBool = AtomicBool::new(false);
+
+/// Sets whether sound is recorded (the engine: at its start and when the setting changes).
+pub fn set_sound_recorded(on: bool) {
+    *SOUND
+        .recorded
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = on;
+    SOUND.changed.notify_all();
+}
+
+/// Gives `mic_idle` up for the rest of the run: the microphone did not come back after a
+/// pause. The caller says so in the log.
+pub fn keep_mic_read() {
+    MIC_KEPT.store(true, Ordering::Relaxed);
+}
+
+fn mic_idles() -> bool {
+    TUNE.mic_idle() && !MIC_KEPT.load(Ordering::Relaxed)
+}
+
+/// `mic_idle`: returns when the microphone is to be read: at once while sound is recorded, or
+/// without the switch. True if it was left unread meanwhile. At a stop it returns too, and the
+/// source then ends the feed.
+fn mic_pause(probe: &mut FeedProbe) -> bool {
+    if !mic_idles() {
+        return false;
+    }
+    let mut on = SOUND
+        .recorded
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if *on {
+        return false;
+    }
+    probe.paused();
+    MIC_PAUSES.fetch_add(1, Ordering::Relaxed);
+    MIC_PAUSED.store(true, Ordering::Relaxed);
+    // Nobody notifies at a stop: looked at once a second.
+    while !*on && mic_idles() && !crate::sys::STOP.load(Ordering::Relaxed) {
+        on = SOUND
+            .changed
+            .wait_timeout(on, Duration::from_secs(1))
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
+    }
+    MIC_PAUSED.store(false, Ordering::Relaxed);
+    true
+}
+
 /// Starts the video and audio feeds into the engine queue. The camera calls this right after
 /// the bring-up and the microphone start, before the engine opens; [`run_threads`] then gets
 /// sources without them.
@@ -655,7 +723,26 @@ pub fn start_media_feeds(
     }
     if let Some(mut a) = audio {
         let probe = FeedProbe::new(AUDIO_SLOT, 0.0, clock());
+        // A change of `mic_idle` ends a pause at once. Under the lock, so that a feed about to
+        // wait does not miss it.
+        TUNE.on_change("mic", || {
+            let _held = SOUND
+                .recorded
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            SOUND.changed.notify_all();
+        });
+        TUNE.add_counters("mic", || {
+            json!({
+                "paused": MIC_PAUSED.load(Ordering::Relaxed),
+                "pauses": MIC_PAUSES.load(Ordering::Relaxed),
+                "kept_read": MIC_KEPT.load(Ordering::Relaxed),
+            })
+        });
         media_feed(AUDIO_FEED, tx.clone(), probe, move |p| {
+            if mic_pause(p) {
+                a.resumed();
+            }
             match a.next_frame() {
                 Ok(Some(f)) => {
                     p.took(f.pts_us, f.data.len(), None, true);

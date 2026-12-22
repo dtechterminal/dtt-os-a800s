@@ -1500,6 +1500,7 @@ impl Engine {
             cfg,
         };
         e.mount()?;
+        crate::runner::set_sound_recorded(e.settings.audio);
         e.apply_tuning();
         e.apply_rates();
         e.check_quota();
@@ -5106,6 +5107,7 @@ impl Engine {
                     self.shared
                         .speaker_volume
                         .store(self.settings.speaker_volume, Ordering::Relaxed);
+                    crate::runner::set_sound_recorded(self.settings.audio);
                     self.detector.threshold_g = if self.parking {
                         self.settings.parking_threshold()
                     } else {
@@ -5670,6 +5672,7 @@ impl Engine {
                 self.shared
                     .speaker_volume
                     .store(self.settings.speaker_volume, Ordering::Relaxed);
+                crate::runner::set_sound_recorded(self.settings.audio);
                 self.detector.threshold_g = if self.parking {
                     self.settings.parking_threshold()
                 } else {
