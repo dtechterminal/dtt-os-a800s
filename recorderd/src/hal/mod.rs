@@ -212,7 +212,8 @@ pub struct Space {
 /// it is safe.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum RingRead {
-    /// From the mapping `MI_VENC_GetStream` gives: the read of before.
+    /// From the mapping `MI_VENC_GetStream` gives: a source that is not told (the stills, the
+    /// bench tools).
     #[default]
     Direct,
     /// The middle of every pack that is large enough through a cached mapping of the same
@@ -236,14 +237,11 @@ impl RingRead {
         }
     }
 
-    /// What `recorderd run` reads with: what `--venc-read` asked for, and the direct read
-    /// without the option. The cached read has not run on the camera, and a stale line in
-    /// it would put wrong bytes into a clip without any error: until its check there has
-    /// passed (RECORDERD-VALIDATION V26) a recorderd that is not told reads as it did
-    /// before, so an image built to judge something else does not record through a read
-    /// nobody has measured. This line is what changes then.
+    /// What `recorderd run` reads with: what `--venc-read` asked for, and the cached read
+    /// without the option, since its check on the camera (RECORDERD-VALIDATION V26, 22 Dec
+    /// 2026). `venc_read=direct` in `/data/recorder` goes back.
     pub fn for_run(asked: Option<Self>) -> Self {
-        asked.unwrap_or(Self::Direct)
+        asked.unwrap_or(Self::Cached)
     }
 
     /// The name status and the command line use.

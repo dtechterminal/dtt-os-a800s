@@ -110,8 +110,8 @@ impl Args {
     }
 
     /// `--venc-read cached|direct|verify`: how the feeds copy out of the encoders' rings
-    /// (README "Cached ring read"). `None` without the option (`run` then reads the direct
-    /// way: [`recorderd::hal::RingRead::for_run`]); any other value is an error, so a
+    /// (README "Cached ring read"). `None` without the option (`run` then reads
+    /// cached: [`recorderd::hal::RingRead::for_run`]); any other value is an error, so a
     /// comparison run cannot record with a read it did not ask for.
     #[cfg(any(test, feature = "sigmastar"))]
     fn venc_read(&self) -> std::io::Result<Option<recorderd::hal::RingRead>> {
@@ -791,8 +791,7 @@ mod camera {
             writer_bytes >> 20
         );
         // How the feeds copy out of the encoders' rings (README "Cached ring read"). Read
-        // before the bring-up too. Without the option the direct read, as before the
-        // option existed: the cached read is asked for until it has passed on the camera.
+        // before the bring-up too. Without the option the cached read.
         let asked_read = a.venc_read()?;
         let venc_read = recorderd::hal::RingRead::for_run(asked_read);
         eprintln!(
@@ -1269,7 +1268,7 @@ mod tests {
         use recorderd::hal::RingRead;
         let none = args(&["run", "--sd", "/mnt/mmc"]);
         assert_eq!(none.venc_read().unwrap(), None);
-        assert_eq!(RingRead::for_run(None), RingRead::Direct);
+        assert_eq!(RingRead::for_run(None), RingRead::Cached);
         for (value, read) in [
             ("cached", RingRead::Cached),
             ("direct", RingRead::Direct),

@@ -110,7 +110,7 @@ boot:
    and the updater and perfd must start on request, with cardv left stopped.
 
 With `DTT_EMU_UPDATE=<file.dttpkg>` in the environment, `verify` also installs that slot package,
-the way an app update goes (not run yet: written on 22 Dec 2026 without the emulator at hand).
+the way an app update goes (first run on 22 Dec 2026: installed into slot B, booted on trial and confirmed).
 The package must be signed with a key the image under test trusts and have a higher counter: a
 release package on a lab image, or one made with a lab key on an image built with
 `DTT_RELEASE_PUBKEYS` (updater/README.md). It is the only test of `MtdFlash` before a camera.
