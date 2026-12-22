@@ -1,8 +1,5 @@
 package dtt.a800s.ui.live
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.os.Handler
 import android.os.Looper
@@ -69,9 +66,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.camera.CameraSide
@@ -85,10 +79,12 @@ import androidx.lifecycle.repeatOnLifecycle
 import dtt.a800s.ui.common.Badge
 import dtt.a800s.ui.common.BoardIcons
 import dtt.a800s.ui.common.DttIcons
+import dtt.a800s.ui.common.ImmersiveWhile
 import dtt.a800s.ui.common.JpegImage
 import dtt.a800s.ui.common.PictureIconButton
 import dtt.a800s.ui.common.OfflinePictureNote
 import dtt.a800s.ui.common.PicturePill
+import dtt.a800s.ui.common.findActivity
 import dtt.a800s.ui.common.rememberUserGate
 import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.haptics.rememberHaptics
@@ -446,22 +442,3 @@ private fun LiveSurface(vm: LiveViewModel, modifier: Modifier) {
 }
 
 private val mainHandler = Handler(Looper.getMainLooper())
-
-/** Hides the status and navigation bars while [on] (landscape video); a swipe shows them briefly. */
-@Composable
-private fun ImmersiveWhile(on: Boolean) {
-    val view = LocalView.current
-    val activity = LocalContext.current.findActivity() ?: return
-    DisposableEffect(on) {
-        val controller = WindowCompat.getInsetsController(activity.window, view)
-        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (on) controller.hide(WindowInsetsCompat.Type.systemBars()) else controller.show(WindowInsetsCompat.Type.systemBars())
-        onDispose { controller.show(WindowInsetsCompat.Type.systemBars()) }
-    }
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
-}
