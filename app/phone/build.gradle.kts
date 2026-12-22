@@ -163,7 +163,6 @@ dependencies {
     implementation(libs.lifecycle.service)
     implementation(libs.lifecycle.viewmodel.navigation3)
     implementation(libs.navigation3.runtime)
-    implementation(libs.navigation3.ui)
     implementation(libs.serialization.core)
     // Performance garage and settings on the phone (ui/perf/PerfStore.kt).
     implementation(libs.serialization.json)

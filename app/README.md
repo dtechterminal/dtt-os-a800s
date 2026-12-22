@@ -539,16 +539,21 @@ background scans can also leave gaps.
 
 ## Motion between screens
 
-- **Push and pop** (`NavMotion`): Material shared axis X on the theme's springs.
-- **Back gesture** (`BackMotion`). The screen moves half as far as the finger, sideways and up and
+`ui/ScreenStack.kt` shows the back stack; of Navigation 3 only the runtime is used (the entries, their
+saved state and view models), not its `NavDisplay`. NavDisplay treats a screen that is still opening as
+not there yet, so a back swipe begun in that time made the page see-through or removed it under the
+finger. Here every change between two screens has its own state (`ScreenMotion.Moving`), and a new one
+replaces it whole: nothing of one is left over in the next. At rest only the top screen is composed.
+
+- **Open and close**: Material shared axis X on the theme's springs.
+- **Back gesture**. The screen moves half as far as the finger, sideways and up and
   down, straight from the touch events (no spring between). It shrinks to 90 % within the first
   100 dp, towards a point 80 % across from the edge the swipe began at and as high as the finger was
   then; its corners go from 4 to 28 dp with the system's progress. The screen below lies still under
   30 % black. On release the upper one leaves to the right in 200 ms (from either edge) and the black
-  goes with it; a cancelled one goes back in 310 ms. Navigation 3 can only play the rest of one fixed
-  curve on release, so `BackRelay` stands before it: it hears "begun, half way" and "cancelled",
-  or "done" when the upper screen has left (removing a screen takes several frames' time, which would
-  be missing from its way out), and only keeps both screens composed. A gesture's frames recompose nothing. A screen's
+  goes with it; a cancelled one goes back in 310 ms. Nothing moves before the lower screen is composed
+  (at most 400 ms), and the upper one comes off the back stack only when it is out of sight, because
+  composing without it takes several frames' time. A gesture's frames recompose nothing. A screen's
   own `BackHandler` still comes first. The 3-button bar gives the normal pop.
 
 ## Library
@@ -1279,7 +1284,7 @@ Tested end to end with `-Pdtt.camera=core`; results, causes and fixes are rows A
 | Compose BOM | 2026.12.00 (Compose 1.13.1, material3 1.5.0) | https://dl.google.com/dl/android/maven2/androidx/compose/compose-bom/maven-metadata.xml |
 | activity / core-ktx | 1.13.0 / 1.20.0 | https://dl.google.com/dl/android/maven2/androidx/activity/activity-compose/maven-metadata.xml, …/androidx/core/core-ktx/maven-metadata.xml |
 | lifecycle | 2.11.1 (2.12.0 is rc) | https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-compose/maven-metadata.xml |
-| navigation3 | 1.2.2 | https://dl.google.com/dl/android/maven2/androidx/navigation3/navigation3-ui/maven-metadata.xml |
+| navigation3 | 1.2.2 | https://dl.google.com/dl/android/maven2/androidx/navigation3/navigation3-runtime/maven-metadata.xml |
 | MapLibre Native Android | 13.8.0 (`org.maplibre.gl:android-sdk`; the `-globe` builds are pre-releases) | https://github.com/maplibre/maplibre-native/releases, https://repo.maven.apache.org/maven2/org/maplibre/gl/android-sdk/maven-metadata.xml |
 | OkHttp | 4.12.0, MapLibre's own version (newest: 5.5.1) | https://repo.maven.apache.org/maven2/com/squareup/okhttp3/okhttp/maven-metadata.xml |
 | Car App Library | 1.8.0 (1.9 is alpha) | https://dl.google.com/dl/android/maven2/androidx/car/app/app/maven-metadata.xml |

@@ -26,9 +26,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
+import androidx.navigation3.runtime.rememberDecoratedNavEntries
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
-import androidx.navigation3.ui.NavDisplay
 import dtt.a800s.AppContainer
 import dtt.a800s.live.holdingWifiForLive
 import dtt.a800s.camera.ClipCategory
@@ -180,12 +180,16 @@ fun AppNav(
         linkHaptic(before, now).takeIf { backStack.lastOrNull() != Routes.Pair }
     }
     // Taps that navigate buzz here, once for every screen, also when the tapped component already
-    // did ([Haptics]); the back gesture has its own haptics ([BackGestureHaptics]), so NavDisplay's
-    // onBack pops without one, and so does a screen that closes by itself.
-    fun go(k: NavKey) { haptics.perform(HapticEvent.Press); backStack.add(k) }
+    // did ([Haptics]); the back gesture has its own haptics ([BackGestureHaptics]), so it
+    // pops without one, and so does a screen that closes by itself.
+    fun go(k: NavKey) {
+        // The second tap of a double tap: the screen is open already.
+        if (backStack.lastOrNull() == k) return
+        haptics.perform(HapticEvent.Press)
+        backStack.add(k)
+    }
     fun back() { haptics.perform(HapticEvent.Press); pop() }
 
-    val motion = rememberNavMotion<NavKey>()
     val screens = entryProvider<NavKey> {
         entry<Routes.Home> {
             val vm = viewModel { HomeViewModel(session, c.repository.holdingWifiForLive(c.liveWifi, "home picture"), c.updates, c.trips, SystemClock::elapsedRealtime, thumbs = c.library.thumbs, quiet = c.library::quiet) }
@@ -284,41 +288,35 @@ fun AppNav(
         }
     }
     val scope = rememberCoroutineScope()
-    val backMotion = remember { BackMotion(scope) }
+    val motion = remember { ScreenMotion<NavKey>(scope) }
     val screenOf by rememberUpdatedState(screens)
-    val relay = remember {
-        BackRelay(backMotion, onLetGo = { backHaptics.onPop(SystemClock.uptimeMillis())?.let(haptics::perform) }) {
-            if (backStack.size < 2) null
-            else screenOf(backStack[backStack.lastIndex]).contentKey to screenOf(backStack[backStack.lastIndex - 1]).contentKey
-        }
-    }
-    val top = backStack.lastOrNull()?.let { screens(it).contentKey }
-    LaunchedEffect(top) { if (top != null) backMotion.opened(top) }
-    DisposableEffect(dispatcher) {
-        dispatcher?.addHandler(relay)
-        onDispose { relay.remove() }
-    }
-    SideEffect { relay.isBackEnabled = backStack.size > 1 }
-    val offline = remember(session) { OfflineActions(pair = { go(Routes.Pair) }, reconnect = session::reconnect) }
-    CompositionLocalProvider(LocalOfflineActions provides offline, LocalNavigationEventDispatcherOwner provides relay.owner) {
-        NavDisplay(
-            backStack = backStack,
-            // What shows beside the screens while they are smaller.
-            modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerLowest),
-            onBack = {
-                backHaptics.onPop(SystemClock.uptimeMillis())?.let(haptics::perform)
-                pop()
+    val backHandling = remember {
+        BackHandling(
+            motion,
+            close = { key ->
+                val top = backStack.size > 1 && screenOf(backStack.last()).contentKey == key
+                if (top) pop()
+                top
             },
-            entryDecorators = listOf(
-                rememberSaveableStateHolderNavEntryDecorator(),
-                rememberViewModelStoreNavEntryDecorator(),
-                rememberBackMotionDecorator(backMotion, backOwner),
-            ),
-            transitionSpec = motion.push,
-            popTransitionSpec = motion.pop,
-            predictivePopTransitionSpec = motion.predictivePop,
-            entryProvider = screens,
+            onButton = ::pop,
+            onLetGo = { backHaptics.onPop(SystemClock.uptimeMillis())?.let(haptics::perform) },
         )
+    }
+    DisposableEffect(dispatcher) {
+        dispatcher?.addHandler(backHandling)
+        onDispose { backHandling.remove() }
+    }
+    val canGoBack = backStack.size > 1
+    SideEffect { backHandling.isBackEnabled = canGoBack }
+    val offline = remember(session) { OfflineActions(pair = { go(Routes.Pair) }, reconnect = session::reconnect) }
+    val entries = rememberDecoratedNavEntries(
+        backStack = backStack,
+        entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator(), rememberViewModelStoreNavEntryDecorator()),
+        entryProvider = screens,
+    )
+    CompositionLocalProvider(LocalOfflineActions provides offline) {
+        // The background: what shows beside the screens while they are smaller.
+        ScreenStack(entries, motion, Modifier.background(MaterialTheme.colorScheme.surfaceContainerLowest))
     }
 }
 
