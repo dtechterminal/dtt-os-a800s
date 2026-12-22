@@ -5246,8 +5246,15 @@ impl Engine {
                     })
                 })
             });
+            let known = |s: &SetRec| s.base().get(2..) == base.get(2..);
             match held {
                 Some(at) => self.unprotect(at, id, r.id),
+                // Not in Event any more, or not by this name. A look at the card would come
+                // after a mark that may protect it meanwhile, and release it behind the
+                // engine's back.
+                None if self.sets.iter().any(known) => {
+                    r.failed.insert(id, failure("not_found", "No such clip."));
+                }
                 None => look.push(id),
             }
         }

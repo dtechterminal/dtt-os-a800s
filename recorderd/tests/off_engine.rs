@@ -550,6 +550,37 @@ fn two_requests_for_one_set_are_answered_in_turn() {
     assert!(files(&run.sd(), "Event/Front").is_empty());
 }
 
+/// The request comes twice (camweb gave up on the answer and the owner taps again), then a
+/// mark protects the set. The second request stands before the mark: it finds the set gone,
+/// and does not release what the mark protected.
+#[test]
+fn a_request_that_comes_twice_does_not_release_what_a_mark_protects() {
+    let second = slot::<Receiver<Value>>();
+    let put = second.clone();
+    let (run, mut engine, first) = open_set(
+        "off-retry",
+        |_| {},
+        move |e, gate| {
+            // The id is in it twice as well.
+            let again = not_event(&[OPEN.into(), OPEN.into()]);
+            *put.lock().unwrap() = Some(send(e, gate, again));
+            let (tx, rx) = std::sync::mpsc::channel();
+            e.handle(Input::Command(mark(), tx));
+            assert!(gate.held(), "the engine waited for the card");
+            assert_eq!(rx.try_recv().unwrap()["ok"], true);
+        },
+    );
+    assert_eq!(first["moved"][OPEN], format!("Normal/NO{STEM}"), "{first}");
+    let second = second.lock().unwrap().take().unwrap().recv().unwrap();
+    assert_eq!(second["moved"], json!({}), "{second}");
+    assert_eq!(second["failed"][OPEN]["code"], "not_found", "{second}");
+    let moments = engine.command(Command::Moments);
+    assert_eq!(moments["items"][0]["clip_ids"], json!([OPEN]), "{moments}");
+    let left = files(&run.sd(), STEM);
+    assert!(left.iter().all(|f| f.starts_with("Event/")), "{left:?}");
+    assert_eq!(verified(&run.sd(), &engine)["reason"], "marked");
+}
+
 /// The front clip cannot be moved. It keeps its name and gets the rest of its frames; the
 /// others move, and the answer says so. The next change of clip set goes on as always.
 #[test]
