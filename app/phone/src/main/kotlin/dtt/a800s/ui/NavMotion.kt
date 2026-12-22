@@ -84,10 +84,12 @@ internal class BackGestureHaptics {
     /** The gesture ended, committed or cancelled. */
     fun onIdle() { armed = false }
 
-    /** NavDisplay popped: a commit if a gesture was running just now. */
+    /** Let go, or NavDisplay popped: a commit if a gesture was running just now, once for each. */
     fun onPop(nowMs: Long): HapticEvent? {
         armed = false
-        return if (nowMs - lastProgressAtMs <= GESTURE_GAP_MS) HapticEvent.Commit else null
+        val swiped = nowMs - lastProgressAtMs <= GESTURE_GAP_MS
+        lastProgressAtMs = Long.MIN_VALUE / 2
+        return if (swiped) HapticEvent.Commit else null
     }
 
     companion object {

@@ -273,7 +273,7 @@ fun AppNav(
     val backMotion = remember { BackMotion(scope) }
     val screenOf by rememberUpdatedState(screens)
     val relay = remember {
-        BackRelay(backMotion) {
+        BackRelay(backMotion, onLetGo = { backHaptics.onPop(SystemClock.uptimeMillis())?.let(haptics::perform) }) {
             if (backStack.size < 2) null
             else screenOf(backStack[backStack.lastIndex]).contentKey to screenOf(backStack[backStack.lastIndex - 1]).contentKey
         }
