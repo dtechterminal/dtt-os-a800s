@@ -535,7 +535,7 @@ Parsing rules (core and camweb share them; vectors in `clip_names.json`):
 
 - `kind` is `video` or `photo`.
 - `growing` is true while the recorder may still append, which includes the 90 s protection window of today's camweb. A file dated more than 90 s in the future (the clock was ahead and has been corrected) is closed.
-- `duration_s` is optional: it is filled when it is cheap (the recorder's sidecar, or the `mvhd` box) and omitted otherwise. A fragmented clip (recorderd's) has no length in `mvhd`: its length is read from its fragments, one read per 0.5 s fragment, and kept for closed files. One listing spends at most 3 s on lengths not kept yet; clips after that go out without `duration_s`, and a later listing has them.
+- `duration_s` is optional. A listing never waits for the card to find a length: it gives the ones the camera knows, and the others are read after the answer, newest clip first, in the background at the lowest priority (a recorderd clip takes a read per fragment, one a second of video). A later listing has them, so a client that wants the lengths asks for the page again after a while. At most 400 clips wait to be read; a clip past that is read after another listing with it. None is read while `sd.state` is `slow` (clips that waited 30 s for that are dropped, as past the 400) or the card is missing, failing or being formatted. Without a length for good are clips whose file does not say one (a damaged file) and photos; without one for now are clips still being written or closed in the last 10 s. Lengths are not kept over a restart of the camera.
 - `protected` is true for Event and marked clips; `reason` is `gsensor`, `parking`, `manual` or `marked`.
 - `hashed` is true when a manifest exists.
 

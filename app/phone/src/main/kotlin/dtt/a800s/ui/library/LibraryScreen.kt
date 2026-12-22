@@ -1,5 +1,6 @@
 package dtt.a800s.ui.library
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,20 +20,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -42,6 +48,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
@@ -51,7 +58,6 @@ import dtt.a800s.ui.common.ConnectingNote
 import dtt.a800s.transfer.Destination
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.common.Format
-import dtt.a800s.ui.common.JpegImage
 import dtt.a800s.ui.common.OfflineCard
 import dtt.a800s.ui.common.SavedFiles
 import dtt.a800s.ui.common.SubScreen
@@ -61,6 +67,9 @@ import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.LocalFixedColors
 import dtt.a800s.ui.theme.Txt
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 /**
  * Library board: filter chips, clips grouped by drive in a three-column grid of thumbnails, Select /
@@ -74,6 +83,24 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
     // S9: deleting from the camera needs the phone's biometric or screen lock.
     val gate = rememberUserGate()
     val haptics = rememberHaptics()
+    LifecycleStartEffect(vm) {
+        vm.setOnScreen(true)
+        onStopOrDispose { vm.setOnScreen(false) }
+    }
+    // A35: offline, say why, then what still works: clips saved on the phone, the last listing.
+    val above = remember(ui.offline != null, ui.saved) { if (ui.offline == null) emptyList() else LibraryRows.offline(ui.saved.map { it.name }) }
+    // Made once per list and not on every frame that changes something else.
+    val rows = remember(ui.groups, above) { LibraryRows(ui.groups, above) }
+    val list = rememberLazyListState()
+    val drawn = remember { arrayOf(rows) }
+    // After composing and before the new rows are laid out: [list] still says what is on screen.
+    SideEffect {
+        val old = drawn[0]
+        if (old === rows) return@SideEffect
+        drawn[0] = rows
+        val visible = list.layoutInfo.visibleItemsInfo.map { LibraryRows.Visible(it.key, it.offset) }
+        rows.place(old, visible)?.let { list.requestScrollToItem(it.item, it.offset) }
+    }
     LaunchedEffect(vm) { vm.share.collect { context.startActivity(files.share(it, "video/mp4")) } }
     SubScreen(
         title = "Library",
@@ -101,7 +128,9 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
         ui.error?.let { Txt(it, style = BoardText.rowSub, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             val offline = ui.offline
-            if (ui.connecting && ui.groups.isEmpty()) {
+            if (ui.reading && ui.groups.isEmpty()) {
+                // The kept list is there in a moment.
+            } else if (ui.connecting && ui.groups.isEmpty()) {
                 ConnectingNote()
             } else if (ui.loading && ui.groups.isEmpty()) {
                 Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { CircularWavyProgressIndicator() }
@@ -111,42 +140,41 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
                     modifier = Modifier.fillMaxWidth().padding(top = 48.dp),
                 )
             }
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp)) {
-                // A35: offline, say why, then what still works: clips saved on the phone, the last listing.
+            LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp)) {
                 if (offline != null) {
-                    item(key = "offline") { OfflineCard(offline, Modifier.padding(top = 4.dp, bottom = 8.dp), extra = offlineExtra(ui)) }
+                    item(key = LibraryRows.OFFLINE) { OfflineCard(offline, Modifier.padding(top = 4.dp, bottom = 8.dp), extra = offlineExtra(ui)) }
                     if (ui.saved.isNotEmpty()) {
-                        item(key = "saved") { GroupHeader("Saved on this phone", if (ui.saved.size == 1) "1 file" else "${ui.saved.size} files") }
-                        items(ui.saved, key = { "s:" + it.name }) { f ->
+                        item(key = LibraryRows.SAVED) { GroupHeader("Saved on this phone", if (ui.saved.size == 1) "1 file" else "${ui.saved.size} files") }
+                        items(ui.saved, key = { LibraryRows.savedKey(it.name) }) { f ->
                             SavedRow(f) { runCatching { context.startActivity(files.open(f.file)) } }
                         }
                     }
                 }
-                ui.groups.forEach { g ->
-                    item(key = "h:" + g.key) { GroupHeader(g.title, g.meta) }
-                    val rows = g.clips.chunked(3)
-                    rows.forEachIndexed { r, row ->
-                        item(key = "r:" + g.key + ":" + row.first().id) {
-                            Row(Modifier.fillMaxWidth().padding(top = if (r == 0) 0.dp else 3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                for (col in 0 until 3) {
-                                    val c = row.getOrNull(col)
-                                    if (c == null) {
-                                        Spacer(Modifier.weight(1f))
-                                        continue
-                                    }
-                                    val shape = tileShape(r, col, rows.size)
-                                    Tile(
-                                        c, shape, selected = c.id in ui.selected, selecting = ui.selecting,
-                                        thumbnail = { vm.thumbnail(c) },
-                                        onClick = { if (ui.selecting) { haptics.perform(HapticEvent.Tick); vm.toggle(c.id) } else onOpen(c.id) },
-                                        onLongClick = { haptics.perform(HapticEvent.LongPress); vm.toggle(c.id) },
-                                        modifier = Modifier.weight(1f),
-                                    )
+                rows.sections.forEach { (g, header, tiles) ->
+                    item(key = header, contentType = "header") { GroupHeader(g.title, g.meta) }
+                    itemsIndexed(tiles, key = { _, row -> LibraryRows.rowKey(row) }, contentType = { _, _ -> "row" }) { r, row ->
+                        Row(Modifier.fillMaxWidth().padding(top = if (r == 0) 0.dp else 3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            for (col in 0 until 3) {
+                                val c = row.getOrNull(col)
+                                if (c == null) {
+                                    Spacer(Modifier.weight(1f))
+                                    continue
                                 }
+                                Tile(
+                                    c, tileShape(r, col, tiles.size), selected = c.id in ui.selected, selecting = ui.selecting,
+                                    picture = rememberThumb(vm.thumbs, c),
+                                    onClick = { if (ui.selecting) { haptics.perform(HapticEvent.Tick); vm.toggle(c.id) } else onOpen(c.id) },
+                                    onLongClick = { haptics.perform(HapticEvent.LongPress); vm.toggle(c.id) },
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                         }
                     }
                 }
+            }
+            // The kept list shows; the camera's is on its way.
+            if (ui.loading && ui.groups.isNotEmpty()) {
+                LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 20.dp).height(2.dp))
             }
             if (ui.selected.isNotEmpty()) {
                 SelectionBar(
@@ -164,9 +192,15 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
 }
 
 private fun offlineExtra(ui: LibraryUi): String? = when {
-    ui.listedAt != null -> "Clips below are the list from ${Format.time(ui.listedAt)}. They open once the camera is back."
+    ui.listedAt != null -> "Clips below are the list from ${listTime(ui.listedAt)}. They open once the camera is back."
     ui.saved.isEmpty() -> "No clips are saved on this phone yet."
     else -> null
+}
+
+/** When the list was made: the time, with the day unless that is today (the list outlives the app's process). */
+internal fun listTime(at: Instant, zone: ZoneId = ZoneId.systemDefault(), today: LocalDate = LocalDate.now(zone)): String {
+    val t = at.atZone(zone).toLocalDateTime()
+    return if (t.toLocalDate() == today) Format.time(t) else Format.dayTime(t, today)
 }
 
 /** A clip or photo saved on the phone: opens in the phone's player without the camera. */
@@ -217,34 +251,41 @@ private fun GroupHeader(title: String, meta: String) {
 }
 
 /** The grid is one rounded block (radius 20) of square tiles with radius 6 between them. */
-private fun tileShape(row: Int, col: Int, rows: Int): RoundedCornerShape {
+private fun tileShape(row: Int, col: Int, rows: Int): RoundedCornerShape =
+    TILE_SHAPES[(if (row == 0) 1 else 0) + (if (row == rows - 1) 2 else 0)][col]
+
+/** By first and last row (bits 0 and 1), then column. */
+private val TILE_SHAPES: List<List<RoundedCornerShape>> = List(4) { rows ->
     val outer = 20.dp
     val inner = 6.dp
-    val first = row == 0
-    val last = row == rows - 1
-    return RoundedCornerShape(
-        topStart = if (first && col == 0) outer else inner,
-        topEnd = if (first && col == 2) outer else inner,
-        bottomEnd = if (last && col == 2) outer else inner,
-        bottomStart = if (last && col == 0) outer else inner,
-    )
+    val first = rows and 1 != 0
+    val last = rows and 2 != 0
+    List(3) { col ->
+        RoundedCornerShape(
+            topStart = if (first && col == 0) outer else inner,
+            topEnd = if (first && col == 2) outer else inner,
+            bottomEnd = if (last && col == 2) outer else inner,
+            bottomStart = if (last && col == 0) outer else inner,
+        )
+    }
 }
 
 @Composable
 private fun Tile(
     c: Clip, shape: RoundedCornerShape, selected: Boolean, selecting: Boolean,
-    thumbnail: suspend () -> ByteArray?, onClick: () -> Unit, onLongClick: () -> Unit, modifier: Modifier,
+    picture: ImageBitmap?, onClick: () -> Unit, onLongClick: () -> Unit, modifier: Modifier,
 ) {
-    val thumb by produceState<ByteArray?>(null, c.id) { value = thumbnail() }
     val s = MaterialTheme.colorScheme
     val fixed = LocalFixedColors.current
     val event = c.category == ClipCategory.EVENT || c.category == ClipCategory.PARKING
-    val description = buildString {
-        append(clipLabel(c)).append(", ").append(Format.time(c.localTime))
-        if (c.category != ClipCategory.PHOTO && c.durationS != null) append(", ").append(Format.clipDuration(c.durationS))
+    val description = remember(c) {
+        buildString {
+            append(clipLabel(c)).append(", ").append(Format.time(c.localTime))
+            if (c.category != ClipCategory.PHOTO && c.durationS != null) append(", ").append(Format.clipDuration(c.durationS))
+        }
     }
     Box(
-        modifier.aspectRatio(1f).clip(shape).background(if (thumb == null) s.surfaceContainerHigh else Color.Black)
+        modifier.aspectRatio(1f).clip(shape).background(if (picture == null) s.surfaceContainerHigh else Color.Black)
             .combinedClickable(
                 onClickLabel = if (selecting) "Select" else "Open", onLongClickLabel = "Select", role = Role.Button,
                 onLongClick = onLongClick, onClick = onClick,
@@ -252,16 +293,14 @@ private fun Tile(
             .semantics { this.selected = selected; contentDescription = description },
     ) {
         // No thumbnail (a camera without the `thumbs` feature, or none for this file, as for every
-        // clip stock cardv records): a plain tile. JpegImage paints black without bytes, which hid
-        // this icon and left a black square (A38), so it is drawn only with a thumbnail.
-        val t = thumb
-        if (t == null) {
+        // clip stock cardv records): a plain tile with an icon, not a black square (A38).
+        if (picture == null) {
             Icon(
                 if (c.category == ClipCategory.PHOTO) BoardIcons.Photo else BoardIcons.Videocam, contentDescription = null,
                 tint = s.onSurfaceVariant, modifier = Modifier.align(Alignment.Center).size(24.dp),
             )
         } else {
-            JpegImage(t, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            Image(picture, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
         if (c.category != ClipCategory.PHOTO && c.durationS != null) {
             Txt(

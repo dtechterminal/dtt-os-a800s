@@ -554,7 +554,7 @@ pub fn fresh_blocking(v1: &V1) {
 
 /// Whether the sampler's round is due without a reader asking. With recorderd, each round asks
 /// it for its status and lists the card's folders, so it is left out while nothing uses it: no
-/// events client, no viewer, no download. It still runs until the clock has a source and after
+/// events client, no viewer, no download, no clip length to read. It still runs until the clock has a source and after
 /// a clock jump (the round asks recorderd for GPS), and when the card goes or comes back (the
 /// history keeps that). With cardv the times in the state are those of the rounds: always.
 fn round_due(v1: &V1, sm: &Sampler) -> bool {
@@ -562,6 +562,10 @@ fn round_due(v1: &V1, sm: &Sampler) -> bool {
         return true;
     }
     if v1.live.viewers() > 0 || v1.downloads.load(Ordering::Relaxed) > 0 {
+        return true;
+    }
+    // The reader of clip lengths goes by the card's state in the rounds.
+    if v1.lengths.busy() {
         return true;
     }
     let g = v1.lock();
@@ -819,11 +823,14 @@ pub fn sample(v1: &V1, sm: &mut Sampler) -> (Status, Vec<EventKind>) {
             v1.learn_gps_clock();
         }
     }
+    // Whether `sd` comes from the recorder: camweb alone sees only that a card is mounted.
+    let mut card_known = v1.rec.is_none();
     // recorderd's own sections (recording, cameras, sd, gps) replace what camweb sampled.
     if let Some(r) = &v1.rec
         && let Some((rs, heat_step)) = super::recorder::status(r)
     {
         st.apply(super::recorder::owned_sections(rs));
+        card_known = true;
         v1.lock().heat_step = heat_step;
         if super::recorder::HEAT_STEP_TO_CLIENTS {
             super::recorder::set_heat(st.thermal.get_or_insert_default(), heat_step);
@@ -831,6 +838,10 @@ pub fn sample(v1: &V1, sm: &mut Sampler) -> (Status, Vec<EventKind>) {
     }
     // Mock overrides (POST /api/v1/debug/state) win.
     st.apply(v1.lock().mock.overrides.clone());
+    // A recorderd that does not answer leaves the last state: it may be the card it waits for.
+    if card_known && let Some(state) = st.sd.as_ref().and_then(|sd| sd.state.as_deref()) {
+        v1.lengths.card_state(state);
+    }
     (st, events)
 }
 

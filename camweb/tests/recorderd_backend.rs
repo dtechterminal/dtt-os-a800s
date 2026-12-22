@@ -44,6 +44,8 @@ fn schema() -> Value {
     ])
 }
 
+type ActionHook = Box<dyn FnMut(&str) + Send>;
+
 /// A stand-in recorderd: records every request and answers the ops camweb uses.
 struct FakeRecorderd {
     socket: PathBuf,
@@ -56,6 +58,10 @@ struct FakeRecorderd {
     heat: Arc<AtomicU64>,
     /// The `cameras.rear` section the `status` op reports (none at first).
     rear: Arc<Mutex<Option<Value>>>,
+    /// The `sd` section's `state` (no section at first).
+    sd: Arc<Mutex<Option<&'static str>>>,
+    /// Called when an `action` arrives, before it is answered.
+    at_action: Arc<Mutex<Option<ActionHook>>>,
     _dir: TempDir,
 }
 
@@ -73,6 +79,10 @@ fn fake_recorderd() -> FakeRecorderd {
     let heat_step = heat.clone();
     let rear: Arc<Mutex<Option<Value>>> = Arc::default();
     let rear_section = rear.clone();
+    let sd: Arc<Mutex<Option<&'static str>>> = Arc::default();
+    let sd_state = sd.clone();
+    let at_action: Arc<Mutex<Option<ActionHook>>> = Arc::default();
+    let action_hook = at_action.clone();
     std::thread::spawn(move || {
         let values = Arc::new(Mutex::new(
             json!({"clip_length_s": 60, "audio": true, "burnin_logo": true,
@@ -84,6 +94,8 @@ fn fake_recorderd() -> FakeRecorderd {
             let values = values.clone();
             let sets = sets.clone();
             let rear_section = rear_section.clone();
+            let sd_state = sd_state.clone();
+            let action_hook = action_hook.clone();
             let heat_step = heat_step.clone();
             let agrees = agrees.clone();
             std::thread::spawn(move || {
@@ -109,6 +121,9 @@ fn fake_recorderd() -> FakeRecorderd {
                             json!({"ok": true, "applied": applied})
                         }
                         "action" => {
+                            if let Some(hook) = action_hook.lock().unwrap().as_mut() {
+                                hook(req["name"].as_str().unwrap());
+                            }
                             json!({"ok": true, "clip_id": "Photo/PH20261220-101010-000001"})
                         }
                         "mark" => json!({"ok": true, "moment_id": 7, "clip_ids_pending": true}),
@@ -131,11 +146,15 @@ fn fake_recorderd() -> FakeRecorderd {
                             if let Some(r) = rear_section.lock().unwrap().clone() {
                                 cameras["rear"] = r;
                             }
-                            json!({"ok": true,
+                            let mut reply = json!({"ok": true,
                                    "status": {"heat_step": heat_step.load(Ordering::SeqCst),
                                            "recording": {"state": "recording", "mode": "normal"},
                                            "cameras": cameras,
-                                           "power": {"source": "should be ignored"}}})
+                                           "power": {"source": "should be ignored"}}});
+                            if let Some(state) = *sd_state.lock().unwrap() {
+                                reply["status"]["sd"] = json!({"state": state});
+                            }
+                            reply
                         }
                         "still" => {
                             if req["if_none_match"] == "e1" {
@@ -161,6 +180,8 @@ fn fake_recorderd() -> FakeRecorderd {
         gps_agrees,
         heat,
         rear,
+        sd,
+        at_action,
         _dir: dir,
     }
 }
@@ -965,4 +986,99 @@ fn an_unplugged_rear_camera_shows_in_the_cameras_section() {
     assert_eq!(r.json()["error"]["code"], "camera_unavailable");
     *f.rear.lock().unwrap() = Some(json!({"state": "ok"}));
     wait_for("ok");
+}
+
+/// The background reading of clip lengths goes by the card's state as recorderd reports it: not
+/// while its writes are slow, nor while the card is formatted from the camera's own screen.
+#[test]
+fn clip_lengths_wait_for_the_card_recorderd_reports() {
+    let f = fake_recorderd();
+    *f.sd.lock().unwrap() = Some("slow");
+    let ts = test_server_opts(Opts {
+        recorderd: Some(f.socket.clone()),
+        ..Opts::default()
+    });
+    let lengths = ts.state.v1.lengths.clone();
+    let wait_for = |reading: bool, state: &str| {
+        let t0 = std::time::Instant::now();
+        while lengths.reading() != reading {
+            assert!(t0.elapsed().as_secs() < 10, "{state}: {}", !reading);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    for (state, reading) in [
+        ("slow", false),
+        ("ok", true),
+        ("formatting", false),
+        ("full", true),
+        ("slow", false),
+    ] {
+        *f.sd.lock().unwrap() = Some(state);
+        wait_for(reading, state);
+    }
+    // recorderd gone (or too busy to answer): camweb sees a mounted card, which says nothing
+    // about how the card does.
+    std::fs::remove_file(&f.socket).unwrap();
+    let mut sm = camweb::v1::events::Sampler::default();
+    let (st, _) = camweb::v1::events::sample(&ts.state.v1, &mut sm);
+    assert_eq!(st.sd.unwrap().state.as_deref(), Some("ok"));
+    assert!(!lengths.reading());
+}
+
+/// Nobody looks at the status, so the sampler rests; but clips wait for a slow card, and that it
+/// has recovered is only in the status.
+#[test]
+fn the_sampler_runs_while_clip_lengths_wait() {
+    let f = fake_recorderd();
+    f.gps_sets.store(1, Ordering::SeqCst);
+    let ts = test_server_opts(Opts {
+        recorderd: Some(f.socket.clone()),
+        ..Opts::default()
+    });
+    let v1 = &ts.state.v1;
+    let p = ts.pair("phone");
+    until("the clock is GPS's", || v1.time_valid(&v1.lock()));
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    *f.sd.lock().unwrap() = Some("slow");
+    p.client.status().expect("status");
+    until("the card is slow", || !v1.lengths.reading());
+    v1.lengths
+        .want(vec![ts.dir.path().join("NO20261217-101500-000001F.mp4")]);
+    *f.sd.lock().unwrap() = Some("ok");
+    until("the lengths know", || v1.lengths.reading());
+    until("the thread is done", || !v1.lengths.busy());
+}
+
+/// recorderd unmounts the card for a format: camweb has stopped reading clips before recorderd
+/// hears of it, and does not start again while recorderd's answer is all there is to go by.
+#[test]
+fn a_format_finds_no_clip_open() {
+    let f = fake_recorderd();
+    let ts = test_server_opts(Opts {
+        recorderd: Some(f.socket.clone()),
+        ..Opts::default()
+    });
+    let p = ts.pair("phone");
+    let s = ts.signer(&p.kid, p.key);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (lengths, log) = (ts.state.v1.lengths.clone(), seen.clone());
+    *f.at_action.lock().unwrap() = Some(Box::new(move |name| {
+        log.lock()
+            .unwrap()
+            .push((name.to_owned(), lengths.reading()));
+    }));
+    let act = |name: &str, body: &[u8]| {
+        let path = format!("/api/v1/actions/{name}");
+        ts.signed(&s, "POST", &path, Some(body), &[]).status
+    };
+    assert_eq!(act("photo", b"{}"), 200);
+    // Not confirmed: nothing happens.
+    assert_eq!(act("format_sd", b"{}"), 409);
+    assert!(ts.state.v1.lengths.reading());
+    assert_eq!(act("format_sd", br#"{"confirm":"format_sd"}"#), 200);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [("photo".to_owned(), true), ("format_sd".to_owned(), false)]
+    );
+    assert!(!ts.state.v1.lengths.reading());
 }

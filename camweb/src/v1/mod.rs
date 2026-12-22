@@ -17,6 +17,7 @@ pub mod diagnostics;
 pub mod events;
 pub mod files;
 pub mod http;
+pub mod listing;
 pub mod mains;
 pub mod mockrec;
 pub mod pairing;
@@ -353,6 +354,8 @@ pub struct V1 {
     pub sd_latency_ms: AtomicU64,
     /// When the status sampler last ran, and the readers' way to ask for a round.
     pub sampling: events::Sampling,
+    /// The clip lengths known so far, for the listing (§8.2).
+    pub lengths: Arc<crate::lengths::Lengths>,
     /// The link to perfd ([`performance`]).
     pub perf_link: performance::Link,
     /// Treat loopback connections as hotspot connections (tests turn this off).
@@ -470,6 +473,7 @@ impl V1 {
             throttled: AtomicBool::new(false),
             sd_latency_ms: AtomicU64::new(0),
             sampling: events::Sampling::default(),
+            lengths: Arc::default(),
             perf_link: performance::Link::default(),
             loopback_is_hotspot: AtomicBool::new(true),
             body_wait_ms: AtomicU64::new(auth::BODY_WAIT.as_millis() as u64),
@@ -1058,7 +1062,7 @@ pub fn routes(state: &AppState, r: &mut Router) {
     );
     r.route(g.clone(), "/api/v1/live/{camera}", Async(control::live));
     // §8
-    r.route(g.clone(), "/api/v1/files", Blocking(files::list));
+    r.route(g.clone(), "/api/v1/files", Blocking(listing::list));
     r.route(g.clone(), "/api/v1/files/summary", Blocking(files::summary));
     r.route(p.clone(), "/api/v1/files/delete", Blocking(files::delete));
     r.route(g.clone(), "/api/v1/thumb/{path...}", Async(files::thumb));
