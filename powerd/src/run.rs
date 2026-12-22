@@ -34,7 +34,7 @@ pub struct Parts {
     pub sensors: Box<dyn Sensors>,
     /// Watchdogs (SoC, optionally the PMU's).
     pub watchdogs: Vec<Box<dyn Watchdog>>,
-    /// The lowest clock (`None`: left alone).
+    /// The processor's clock (`None`: left alone).
     pub clock: Option<Clock>,
     /// Power off.
     pub power: Box<dyn PowerControl>,

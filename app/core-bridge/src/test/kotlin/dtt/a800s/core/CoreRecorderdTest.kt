@@ -186,7 +186,7 @@ class CoreRecorderdTest {
         val play = File(dir, "play-" + got.name)
         val ix = Fmp4Index.seekable(got, play)
         assertTrue(ix.fragments.isNotEmpty(), "$path has fragments")
-        assertTrue(ix.references.all { it.first().key } || !ix.references.first().first().key, "seek points at key frames")
+        assertTrue(ix.references.all { it.fragments.first().keyTicks != null } || ix.references.first().fragments.first().keyTicks == null, "seek points at key frames")
         val (srcFrames, _) = probe(got)
         val (frames, duration) = probe(play)
         assertEquals(srcFrames, frames, "$path: the phone's copy decodes every frame")

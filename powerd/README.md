@@ -69,9 +69,9 @@ Proposed thresholds from `docs/research/picture-quality.md` §5, to calibrate wi
 | 3 critical | ≥ 81 | + `fps_reduced` | recorderd lowers frame rate on both channels |
 | shutdown (driving) | > 84 for more than 10 samples (the stock rule) | + `shutdown_pending` | everyone, see Shutdown |
 
-- While camweb sends a clip (a shared `flock` on `/run/dtt/download.lock`) and the step is 0, the
-  processor's lowest clock is its highest one, which makes the download about 9 % faster
-  (`src/clock.rs`). Step 1 and up, or no download: the hardware's lowest clock.
+- While camweb sends a clip (a shared `flock` on `/run/dtt/download.lock`), the step is 0 and the chip
+  is at most 95 °C, the processor runs at 1200 MHz instead of the 800 MHz the camera starts with,
+  which makes the download about 8 % faster (`src/clock.rs`). Then the limits are as they were.
 - Rising needs 5 consecutive samples above a threshold (steps can jump). Falling needs the value
   below the threshold minus 3 °C for 60 s. Failed reads keep the last value.
 - The chip sensor (`TEMP_R`) is read and reported as `soc_c` but drives no step until Phase 0
