@@ -1,5 +1,6 @@
 package dtt.a800s.camera
 
+import dtt.a800s.camera.logic.Fmp4Index
 import java.time.Instant
 import java.time.LocalDateTime
 
@@ -26,7 +27,9 @@ enum class Feature(val wire: String) {
     /** Speed-camera alerts: the camera takes a list of cameras from the phone (`/api/v1/speedcams`). */
     SPEEDCAMS("speedcams"),
     /** API §19: the redacted diagnostics bundle for problem reports (`GET /api/v1/diagnostics`). */
-    DIAGNOSTICS("diagnostics");
+    DIAGNOSTICS("diagnostics"),
+    /** Where the fragments of a recording lie (`GET /api/v1/index/{path}`), to play it while it downloads. */
+    CLIP_INDEX("clip_index");
 
     companion object {
         fun parse(values: Iterable<String>): Set<Feature> =
@@ -434,6 +437,20 @@ data class ApiError(val code: String, val message: String)
 data class DeleteResult(val deleted: List<String>, val failed: Map<String, ApiError>)
 
 data class GpsLog(val name: String, val sizeBytes: Long, val modifiedAt: Instant)
+
+/**
+ * `GET /api/v1/index/{path}` (feature `clip_index`): where the fragments of a recording lie, for
+ * its video track, without a cut tail. [etag] is the media's; null while the camera still records it.
+ */
+data class ClipIndex(
+    val sizeBytes: Long,
+    val etag: String?,
+    /** Bytes before the first fragment. */
+    val initSize: Long,
+    val trackId: Long,
+    val timescale: Long,
+    val fragments: List<Fmp4Index.Fragment>,
+)
 
 // ---- Downloads (API §8.4) ----
 

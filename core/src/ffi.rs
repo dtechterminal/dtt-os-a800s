@@ -77,6 +77,13 @@ pub enum DttError {
         /// Details.
         detail: String,
     },
+    /// The file on the phone cannot be written; the link is fine.
+    File {
+        /// The phone's storage is full.
+        full: bool,
+        /// Details.
+        detail: String,
+    },
 }
 
 impl fmt::Display for DttError {
@@ -111,6 +118,7 @@ impl From<ClientError> for DttError {
             ClientError::NotPaired => Self::NotPaired,
             ClientError::Closed { code, reason } => Self::Closed { code, reason },
             ClientError::InvalidInput(detail) => Self::InvalidInput { detail },
+            ClientError::File { full, detail } => Self::File { full, detail },
         }
     }
 }
@@ -410,6 +418,48 @@ impl DttClient {
             Some(e) => Err(e),
             None => Ok(out?),
         }
+    }
+
+    /// Downloads the bytes `start..=end` of `path` (to the end without `end`) into the file
+    /// `dest`, each at its own offset: `dest` is created if missing, never shortened, not synced.
+    /// `if_range` is the ETag of the clip index; a file that is no longer that one throws
+    /// `Api(412, file_changed)` and writes nothing.
+    ///
+    /// `listener.on_progress` is called about every 100 ms, also while nothing arrives, with
+    /// the offset reached in `bytes_done` (total and ETag once the camera has answered).
+    /// Returning `false` ends the download at once; the result then has fewer bytes than asked
+    /// for.
+    pub fn download_range_to_file(
+        &self,
+        path: String,
+        dest: String,
+        start: u64,
+        end: Option<u64>,
+        if_range: Option<String>,
+        listener: Arc<dyn TransferListener>,
+    ) -> Result<client::DownloadInfo, DttError> {
+        let mut failure = None;
+        let mut progress = listener_fn(&*listener, &mut failure);
+        let out = self.inner.download_range_to_file(
+            &path,
+            Path::new(&dest),
+            start,
+            end,
+            if_range.as_deref(),
+            &mut progress,
+        );
+        drop(progress);
+        match failure {
+            Some(e) => Err(e),
+            None => Ok(out?),
+        }
+    }
+
+    /// `GET /api/v1/index/{path}` (feature `clip_index`): where the fragments of a recording
+    /// are. Throws `Api(422, not_fragmented)` for a clip without fragments, `Api(503, sd_busy)`
+    /// while the recorder needs the card.
+    pub fn clip_index(&self, path: String) -> Result<media::ClipIndex, DttError> {
+        Ok(self.inner.clip_index(&path)?)
     }
 
     /// `POST /api/v1/moments`.

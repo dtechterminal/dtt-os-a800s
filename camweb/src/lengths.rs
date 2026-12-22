@@ -12,14 +12,13 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{File, Metadata};
-use std::io;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::files::clip_length;
+use crate::files::{clip_length, is_bad_file};
 
 /// Clips that wait to be read at most: two of the longest pages. Past it the oldest are
 /// dropped; the next listing they are in asks again.
@@ -32,6 +31,9 @@ const PAUSE: Duration = Duration::from_millis(100);
 /// that waits is dropped (as a paused download, API.md §8.4).
 const SLOW_POLL: Duration = Duration::from_millis(250);
 const SLOW_MAX: Duration = Duration::from_secs(30);
+/// `slow` is the recorder's word for its last writes. It counts for this long after it was last
+/// said: a recorder that is gone does not take it back.
+const SLOW_KEPT: Duration = Duration::from_secs(30);
 /// No clip is opened for this long after a format was asked for. The recorder answers before it
 /// unmounts the card and tries that for 3 s; by the end of this its status says how it went.
 const FORMAT_TIME: Duration = Duration::from_secs(30);
@@ -80,9 +82,8 @@ pub enum Length {
 }
 
 /// What the card's state allows.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Card {
-    #[default]
     Free,
     /// The recorder's writes are slow: what waits goes on waiting.
     Slow,
@@ -97,7 +98,8 @@ struct Inner {
     waiting: BTreeSet<(String, PathBuf)>,
     /// The thread runs. Changed only under the lock, with `waiting` empty when it ends.
     running: bool,
-    card: Card,
+    /// As last said, and when ([`Inner::card`]).
+    said: Option<(Card, Instant)>,
     /// A format was asked for ([`FORMAT_TIME`]).
     closed_until: Option<Instant>,
     /// Clips open now.
@@ -105,9 +107,17 @@ struct Inner {
 }
 
 impl Inner {
+    fn card(&self) -> Card {
+        match self.said {
+            Some((Card::Slow, at)) if at.elapsed() >= SLOW_KEPT => Card::Free,
+            Some((card, _)) => card,
+            None => Card::Free,
+        }
+    }
+
     /// No clip may be open.
     fn closed(&self) -> bool {
-        self.card == Card::Away || self.closed_until.is_some_and(|t| Instant::now() < t)
+        self.card() == Card::Away || self.closed_until.is_some_and(|t| Instant::now() < t)
     }
 }
 
@@ -122,7 +132,7 @@ pub struct Lengths {
 }
 
 /// A clip is open; dropped after its file.
-struct Open<'a>(&'a Lengths);
+pub(crate) struct Open<'a>(&'a Lengths);
 
 impl Drop for Open<'_> {
     fn drop(&mut self) {
@@ -135,12 +145,13 @@ impl Lengths {
     /// The card's state as the status has it (`sd.state`, API.md §5.2), at every sample.
     pub fn card_state(&self, state: &str) {
         let mut g = self.lock();
-        g.card = match state {
+        let card = match state {
             "ok" | "full" => Card::Free,
             "slow" => Card::Slow,
             _ => Card::Away,
         };
-        if g.card == Card::Away {
+        g.said = Some((card, Instant::now()));
+        if card == Card::Away {
             g.waiting.clear();
         }
     }
@@ -159,11 +170,17 @@ impl Lengths {
     /// Whether clips are read now: the card is neither slow nor away, and no format is due.
     pub fn reading(&self) -> bool {
         let g = self.lock();
-        g.card == Card::Free && !g.closed()
+        g.card() == Card::Free && !g.closed()
+    }
+
+    /// Whether a clip a phone waits for may be read: the card is there and no format is due.
+    pub fn usable(&self) -> bool {
+        let g = self.lock();
+        matches!(g.card(), Card::Free | Card::Slow) && !g.closed()
     }
 
     /// Announces a clip about to be opened; `None` when none may be.
-    fn open(&self) -> Option<Open<'_>> {
+    pub(crate) fn open(&self) -> Option<Open<'_>> {
         let mut g = self.lock();
         if g.closed() {
             return None;
@@ -216,14 +233,7 @@ impl Lengths {
         };
         let d = match clip_length(&f, go) {
             Ok(d) => Some(d),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
-                ) =>
-            {
-                None
-            }
+            Err(e) if is_bad_file(&e) => None,
             // The card's fault, or stopped for a format: the next listing asks again.
             Err(_) => return None,
         };
@@ -317,7 +327,7 @@ impl Lengths {
 }
 
 /// Tells the kernel not to read ahead: a clip is read in small pieces far apart.
-fn random_access(f: &File) {
+pub(crate) fn random_access(f: &File) {
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd as _;
@@ -536,6 +546,16 @@ pub(crate) mod tests {
         l.card_state("full");
         l.wait_idle();
         assert_eq!(known(&l, &a), Length::Known(60.0));
+    }
+
+    #[test]
+    fn slow_is_forgotten_when_the_recorder_does_not_say_it_again() {
+        let l = Lengths::default();
+        let said = |ago| l.lock().said = Some((Card::Slow, Instant::now() - ago));
+        said(SLOW_KEPT / 2);
+        assert!(l.usable() && !l.reading());
+        said(SLOW_KEPT);
+        assert!(l.usable() && l.reading());
     }
 
     #[test]

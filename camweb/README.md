@@ -31,6 +31,7 @@ has no second implementation of any of it. The old unauthenticated routes (`/api
 | Settings, actions, time, clients | `settings` (GET/PATCH), `actions/{name}`, `time`, `clients` | yes | yes |
 | Home still | `still/{camera}` | no: `still` absent, 501 | ffmpeg-made JPEGs |
 | Thumbnails | `thumb/{path}` | no: `thumbs` absent, 501 | ffmpeg-made `.t_` JPEGs |
+| Fragment index | `index/{path}` (API.md §8.8) | no: `clip_index` absent, 501 | yes, but the mock's own clips are not fragmented: 422 |
 | Mark, not an event | `moments`, `files/not-event` | no: `moments`, `not_event` absent, 501 | simulated |
 | Incident hashes | `manifest/{path}` | no: `incident` absent, 501 | signed manifests (all fragments `catch_up`) |
 | Network | `network`, `network/home`, `network/hotspot/rotate` | no: `network` absent, 501 (needs `netd`) | simulated |
@@ -210,7 +211,17 @@ below was taken from firmware 2.2.31ww and the official app's DR2800 configurati
 * **Files:** `/mnt/mmc/{Normal,Event,Parking,Lapse,Photo}/{Front,Back}`, with low-res previews in
   `.s_Front`. Only these folders and `GPSData*.txt` are reachable (`dtt_core::media`). Files
   modified in the last 90 s are `growing` while recording and cannot be deleted. Downloads: 128 KiB
-  reads at idle I/O priority, at most 2 at once, paused (up to 30 s) while the SD card is slow.
+  reads at idle I/O priority, at most 2 at once. recorderd's `sd.state` `slow` does not hold them up: a
+  download makes the recorder's writes take longer by itself, and a player would keep stopping
+  (only the mock's latency pauses them, up to 30 s). Each has a thread that reads up to 6 chunks
+  ahead of the network into the same 6 buffers, so nothing is allocated, cleared or handed between
+  threads for a chunk but the chunk itself. Its place is free as soon as the client closes the
+  connection, and a third download waits up to 1 s for one. While it is held, camweb holds a shared
+  `flock` on `download.lock` beside its control socket: powerd keeps the processor's clock up.
+* **Fragment index:** `GET /api/v1/index/{path}` walks a recorderd clip with the reader the clip
+  lengths use (`src/files.rs`): one 1 KB read a fragment on the blocking pool, at idle I/O
+  priority, stopped (503 `sd_busy`) when the card is about to be formatted, and as soon as
+  the client closes the connection. One clip at a time; the next waits up to 3 s.
 * **Status:** sampled every 2 s (recording, SD with the 64 MB rule, new Event and Photo files,
   activity, temperatures: SoC from `/sys/class/mstar/msys/TEMP_R`, battery from the ip6303 `NTC`;
   recording from `/tmp/rec_status`, `"1\0"` when recording) and every 10 s (cameras, mode, audio, Wi-Fi), pushed as changed
@@ -441,7 +452,7 @@ With `-recorderd /tmp/recorderd.sock` (the recorder switch's services file, os/R
 | live view | `live` (as `-recorderd-live`) |
 | screen settings (ctl `settings`, `setting <id> <value>`) | `settings_get`/`settings_patch`, the text typed by the schema |
 
-`hello.features` adds `still`, `thumbs`, `moments`, `not_event` and `incident`. recorderd's errors pass through with their code, details and `Retry-After`; recorderd not answering is 503 `recorder_unavailable`: after 5 s, or 35 s for Not an event and delete, which are answered when the card has done them.
+`hello.features` adds `still`, `thumbs`, `clip_index`, `moments`, `not_event` and `incident`. recorderd's errors pass through with their code, details and `Retry-After`; recorderd not answering is 503 `recorder_unavailable`: after 5 s, or 35 s for Not an event and delete, which are answered when the card has done them.
 
 **Carry-over.** At the first start with recorderd, camweb copies the owner's cardv settings (the persisted nvconf store, `/config/cgi_config.bin`) into recorderd's, once (`/data/camweb/recorderd-migrated`; retried every 10 s for 10 min while recorderd starts): clip length, microphone, G-sensor and parking sensitivity, front resolution (from the next start), anti-flicker (`50HZ` only: `60HZ` is the stock factory value, set whether or not anyone chose it), speed and GPS stamps, speed unit, date format, and the DTT logo from camweb's watermark setting. Only values recorderd's schema allows are sent.
 

@@ -1,11 +1,13 @@
 package dtt.a800s.core
 
+import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraEvent
 import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.CameraUpdate
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
 import dtt.a800s.camera.Confirmation
+import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.camera.FileKind
 import dtt.a800s.camera.FileQuery
 import dtt.a800s.camera.FileSink
@@ -14,6 +16,7 @@ import dtt.a800s.camera.PairingBundle
 import dtt.a800s.camera.PairingPassword
 import dtt.a800s.camera.PairingWindowState
 import dtt.a800s.camera.SettingType
+import dtt.a800s.camera.logic.ClipLayout
 import dtt.a800s.camera.logic.ClipPlayback
 import dtt.a800s.camera.logic.Fmp4Index
 import dtt.a800s.camera.logic.KnownSettings
@@ -21,10 +24,12 @@ import dtt.a800s.camera.perf.Perf
 import dtt.a800s.camera.perf.TestSetup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.testng.SkipException
 import org.testng.annotations.AfterClass
 import org.testng.annotations.BeforeClass
@@ -40,6 +45,8 @@ import java.nio.file.Files
 import java.util.Collections
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
@@ -59,7 +66,7 @@ import kotlin.time.Duration.Companion.seconds
  *
  * Then, as the app does it: the listing and thumbnails; the Viewer's play path (front low-res
  * copy and rear file fetched, made seekable by [Fmp4Index], checked with ffprobe and an ffmpeg
- * seek); Performance armed with the live stream open (state changes and samples as they happen,
+ * seek); the camera's index of a clip and the clip fetched in parts; Performance armed with the live stream open (state changes and samples as they happen,
  * the result event), the result's clips found in the listing and played, again from a fresh
  * connection ("after a reconnect").
  *
@@ -179,7 +186,7 @@ class CoreRecorderdTest {
         val play = File(dir, "play-" + got.name)
         val ix = Fmp4Index.seekable(got, play)
         assertTrue(ix.fragments.isNotEmpty(), "$path has fragments")
-        assertTrue(ix.references.all { it.first().key } || !ix.references.first().first().key, "seek points at key frames")
+        assertTrue(ix.references.all { it.fragments.first().keyTicks != null } || ix.references.first().fragments.first().keyTicks == null, "seek points at key frames")
         val (srcFrames, _) = probe(got)
         val (frames, duration) = probe(play)
         assertEquals(srcFrames, frames, "$path: the phone's copy decodes every frame")
@@ -210,8 +217,9 @@ class CoreRecorderdTest {
         }
         assertEquals("gsensor", event.first().reason)
         assertTrue(event.first().protected)
-        // Lengths of fragmented clips: read within the listing's budget, kept for the next one.
-        clips = listing()
+        // Lengths of fragmented clips: camweb reads them after a listing asked (and not from a file
+        // written in the last 10 s), and a later listing has them.
+        withTimeoutOrNull(30.seconds) { while (clips.first { it.id == normal.last().id }.durationS == null) { delay(500); clips = listing() } }
         val closed = clips.first { it.id == normal.last().id }
         assertEquals(60.0, assertNotNull(closed.durationS, "duration_s of a closed recorderd clip"), 1.0)
         // The clip being recorded now is listed too.
@@ -231,6 +239,53 @@ class CoreRecorderdTest {
             // Save fetches the camera's own (full-quality) front file; it plays too.
             playable(assertNotNull(ClipPlayback.source(c, CameraSide.FRONT, fullQuality = true)).path)
         }
+    }
+
+    /**
+     * "Play full quality": the camera's index says what [Fmp4Index] reads from the whole file, and a
+     * clip put together from parts, the last ones first and with seeks in between, is that file.
+     */
+    @Test(priority = 2)
+    fun aClipComesInPartsByTheCamerasIndex(): Unit = runBlocking {
+        val clip = listing().first { it.localTime.dayOfMonth == 18 && it.category == ClipCategory.NORMAL }
+        for (side in CameraSide.entries) {
+            val path = assertNotNull(ClipPlayback.source(clip, side, fullQuality = true)).path
+            val whole = File(dir, "whole-$side").also { it.delete() }
+            repo.download(path, FileSink(whole)).toList()
+            val ix = assertNotNull(repo.clipIndex(path))
+            val own = Fmp4Index.index(whole)
+            assertEquals(whole.length(), ix.sizeBytes)
+            assertEquals(listOf(own.initSize, own.trackId, own.timescale), listOf(ix.initSize, ix.trackId, ix.timescale))
+            assertEquals(own.fragments, ix.fragments)
+            assertNotNull(ClipLayout.of(ix), "the player can use it")
+
+            // Seeks: each range is left at its first bytes, and the next one starts at once.
+            val parts = File(dir, "parts-$side").also { it.delete() }
+            for (n in 0 until 20) {
+                val from = ix.fragments[n * 7 % ix.fragments.size].offset
+                val first = withTimeout(5.seconds) { repo.downloadRange(path, parts, from, null, ix.etag).first() }
+                assertTrue(first.bytes > from)
+            }
+            // The four quarters, last first; the end of a range is its last byte.
+            val cuts = (0..4).map { ix.sizeBytes * it / 4 }
+            for ((from, to) in cuts.zipWithNext().reversed()) {
+                val last = repo.downloadRange(path, parts, from, to - 1, ix.etag).toList().last()
+                assertTrue(last.done)
+                assertEquals(to, last.bytes)
+                assertEquals(ix.etag, last.etag)
+            }
+            assertTrue(whole.readBytes().contentEquals(parts.readBytes()), "$path from parts is the camera's file")
+
+            // Another file under that name by now: refused, and nothing is written.
+            val none = File(dir, "none-$side")
+            val e = assertFailsWith<CameraApiException> { repo.downloadRange(path, none, 10, 20, "\"another\"").toList() }
+            assertEquals("file_changed" to 412, e.code to e.httpStatus)
+            assertFalse(none.exists())
+        }
+        // The low-res copy has an index too, and a file that is gone says so.
+        assertNotNull(repo.clipIndex(assertNotNull(ClipPlayback.source(clip, CameraSide.FRONT)).path))
+        val gone = assertFailsWith<CameraApiException> { repo.downloadRange("Normal/Front/NO20200101-000000-000001F.mp4", File(dir, "gone"), 0, null, null).toList() }
+        assertEquals(ErrorCodes.NOT_FOUND to 404, gone.code to gone.httpStatus)
     }
 
     /** One request on recorderd's own socket (framed mode: `0x10` request, `0x11` response, docs/CONTRACTS.md). */

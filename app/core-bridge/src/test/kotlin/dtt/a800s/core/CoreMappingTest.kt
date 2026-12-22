@@ -7,6 +7,7 @@ import dtt.a800s.camera.CameraEvent
 import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.CameraUpdate
 import dtt.a800s.camera.ClipCategory
+import dtt.a800s.camera.ClipIndex
 import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.camera.FragmentCheck
 import dtt.a800s.camera.LiveFrame
@@ -19,11 +20,14 @@ import dtt.a800s.camera.RecordingState
 import dtt.a800s.camera.SdState
 import dtt.a800s.camera.SettingType
 import dtt.a800s.camera.TimeSource
+import dtt.a800s.camera.logic.Fmp4Index
 import kotlinx.coroutines.runBlocking
 import org.testng.annotations.Test
 import uniffi.dtt_core.CameraSection
 import uniffi.dtt_core.CamerasSection
 import uniffi.dtt_core.ClipEntry
+import uniffi.dtt_core.ClipFragment
+import uniffi.dtt_core.ClipIndex as CoreClipIndex
 import uniffi.dtt_core.DeviceSection
 import uniffi.dtt_core.CursorStep
 import uniffi.dtt_core.DttException
@@ -79,6 +83,7 @@ class CoreMappingTest {
         for (wire in listOf(
             "events,live,files,gps,settings,actions,time,clients,performance,speedcams",
             "events,still,live,files,gps,thumbs,moments,not_event,incident,settings,actions,time,clients,performance,speedcams",
+            "events,still,live,files,gps,thumbs,clip_index,moments,not_event,incident,settings,actions,time,clients,performance,speedcams",
         )) {
             val offered = wire.split(',')
             val h = CoreMapping.hello(
@@ -204,6 +209,23 @@ class CoreMappingTest {
 
     /** recorderd's schema: number options go back as numbers, strings of digits stay strings. */
     @Test
+    fun clipIndexKeepsEveryNumber() {
+        val ix = CoreMapping.clipIndex(
+            CoreClipIndex(
+                5_000_000_000uL, "\"5-1\"", 1_204uL, 1u, 90_000u,
+                listOf(ClipFragment(1_204uL, 2_000uL, 0uL, 45_000uL, 3_000uL), ClipFragment(4_999_990_000uL, 10_000uL, 45_000uL, 45_000uL, null)),
+            ),
+        )
+        assertEquals(
+            ClipIndex(
+                5_000_000_000, "\"5-1\"", 1_204, 1, 90_000,
+                listOf(Fmp4Index.Fragment(1_204, 2_000, 0, 45_000, 3_000), Fmp4Index.Fragment(4_999_990_000, 10_000, 45_000, 45_000, null)),
+            ),
+            ix,
+        )
+    }
+
+    @Test
     fun numberOptionsArePatchedAsNumbers() {
         val doc = CoreMapping.settings(
             """{"schema":[{"id":"clip_length_s","type":"enum","options":[{"value":60,"label":"1 minute"},{"value":120,"label":"2 minutes"}],"apply":"live"},
@@ -252,6 +274,8 @@ class CoreMappingTest {
         assertEquals("no_thumbnail", CoreMapping.error(DttException.Api(404u, "no_thumbnail", "none", null)).code)
         assertEquals(ErrorCodes.NOT_CONNECTED, CoreMapping.error(IllegalStateException("DttClient object has already been destroyed")).code)
         assertEquals("io_error", CoreMapping.error(java.io.IOException("disk full")).code)
+        assertEquals(ErrorCodes.PHONE_FULL, CoreMapping.error(DttException.File(true, "no space")).code)
+        assertEquals("io_error", CoreMapping.error(DttException.File(false, "denied")).code)
         assertFailsWith<IllegalArgumentException> { CoreMapping.error(IllegalArgumentException("a bug, not a camera error")) }
     }
 

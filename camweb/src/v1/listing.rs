@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use dtt_core::encoding::{b64u, unb64u};
 use dtt_core::media::{Camera, Category, ClipName, FolderKind, camera_folder};
@@ -354,7 +355,8 @@ fn saved_reason(side: &mut Sidecars, cat: Category, name: &str) -> Option<String
 /// What a listing depends on besides the card.
 struct Context<'a> {
     sd: &'a Path,
-    recording: bool,
+    /// [`crate::v1::V1::open_file_age`].
+    open_file_age: Duration,
     /// Feature `moments`: `EV` clips say why they were saved.
     moments: bool,
     /// Feature `telemetry`.
@@ -410,7 +412,7 @@ fn clip_json<'a>(
             size_bytes: md.len(),
             modified_at: format_rfc3339((cx.to_utc)(mtime_s(&md))),
             kind: if kind.is_empty() { "video" } else { kind },
-            growing: growing(&md, cx.recording),
+            growing: growing(&md, cx.open_file_age),
             thumb: side.has(cat, folder(FolderKind::Thumbnail), &cn.thumbnail_path(cat)),
             low_res_path: side
                 .has(cat, folder(FolderKind::LowRes), &low)
@@ -515,10 +517,9 @@ pub fn list(s: &AppState, req: &Req) -> HResult {
     };
     let sd = v1.dev.sd_root();
     let all = gather(sd, &cats, &cams);
-    let (recording, _) = v1.dev.recording();
     let cx = Context {
         sd,
-        recording,
+        open_file_age: v1.open_file_age(),
         moments: v1.has("moments"),
         telemetry: v1.has("telemetry"),
         to_utc: &|t| v1.sys_to_utc(t),
@@ -534,16 +535,16 @@ pub fn list(s: &AppState, req: &Req) -> HResult {
 mod tests {
     use super::*;
     use crate::lengths::tests::{mp4, set_age};
+    use crate::v1::files::IN_USE_WINDOW;
     use serde_json::json;
     use std::sync::Arc;
-    use std::time::Duration;
 
     /// The listing before it was rewritten for the card's sake, as the reference: a question to
     /// the card per clip and sidecar, every manifest read whole.
     mod before {
         use super::super::{Key, card, encode_cursor};
         use crate::files::{media_kind, mp4_duration};
-        use crate::v1::files::{growing, mtime_s};
+        use crate::v1::files::{IN_USE_WINDOW, growing, mtime_s};
         use dtt_core::media::{Camera, Category, ClipName, FolderKind};
         use dtt_core::time::format_rfc3339;
         use serde_json::{Value, json};
@@ -640,7 +641,7 @@ mod tests {
                     "camera": cam.api_name(), "name": n, "size_bytes": md.len(),
                     "modified_at": format_rfc3339(mtime_s(&md)),
                     "kind": if kind.is_empty() { "video" } else { kind },
-                    "growing": growing(&md, true),
+                    "growing": growing(&md, IN_USE_WINDOW),
                     "thumb": card::exists(&sd.join(cn.thumbnail_path(c.category))),
                 });
                 if card::exists(&sd.join(&low)) {
@@ -745,7 +746,7 @@ mod tests {
             let all = gather(&self.0, cats, cams);
             let cx = Context {
                 sd: &self.0,
-                recording: true,
+                open_file_age: IN_USE_WINDOW,
                 moments: features,
                 telemetry: features,
                 to_utc: &|t| t,

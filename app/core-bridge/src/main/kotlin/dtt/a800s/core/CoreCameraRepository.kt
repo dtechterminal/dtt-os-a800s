@@ -13,6 +13,7 @@ import dtt.a800s.camera.CameraUpdate
 import dtt.a800s.camera.ClientInfo
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
+import dtt.a800s.camera.ClipIndex
 import dtt.a800s.camera.ClipVerification
 import dtt.a800s.camera.Confirmation
 import dtt.a800s.camera.DeleteResult
@@ -98,8 +99,9 @@ import uniffi.dtt_core.verifyIncidentFile
  * UniFFI bindings (D13). Core does the HTTP and WebSocket client, `DTT1-HMAC-SHA256` signing with
  * retry-once (API §4), SPAKE2 pairing and the bundle (§3), unpairing (§4.4), the events socket
  * (§5) and its history, still and thumbnail ETags (§6, §8.3), the live framing (§7),
- * Range/If-Range downloads with progress (§8.4), delete, GPS logs, moments, Not an event and
- * incident manifests (§8, §9), settings, actions and time (§10) and resumable update uploads (§11).
+ * Range/If-Range downloads with progress (§8.4), a clip's fragment index (§8.8), delete, GPS logs,
+ * moments, Not an event and incident manifests (§8, §9), settings, actions and time (§10) and
+ * resumable update uploads (§11).
  *
  * Threading: the core client blocks, so every call runs on [io] and streams are exposed as Flows.
  * The events socket and live view read on [io]; when the collector goes away, `disconnect()` wakes
@@ -140,6 +142,9 @@ class CoreCameraRepository(
     /** The client whose events socket has opened once: later opens on that link are retried ([events]). */
     @Volatile private var eventsOpened: DttClient? = null
 
+    /** What the camera on this client's link offers, from its last [hello] ([clipIndex]). */
+    @Volatile private var offers: Pair<DttClient, Set<Feature>>? = null
+
     /** Tests give stand-ins for core's client and its backoff, which need the native library. */
     internal var newClient: (ClientConfig) -> DttClient = ::DttClient
     internal var retryDelayMs: (failures: Int) -> Long = { reconnectDelayMs(it.toUInt()).toLong() }
@@ -165,6 +170,7 @@ class CoreCameraRepository(
         val old = synchronized(this) {
             deviceKey = link?.deviceKey
             eventsOpened = null
+            offers = null
             client.also { client = next }
         }
         // The new link owes nothing to the old one's calls; whoever waited for them goes on.
@@ -272,7 +278,7 @@ class CoreCameraRepository(
 
     // ---- hello and pairing (API §3, §4) ----
 
-    override suspend fun hello(): Hello = call { CoreMapping.hello(it.hello()) }.let { h ->
+    override suspend fun hello(): Hello = call { c -> CoreMapping.hello(c.hello()).also { offers = c to it.features } }.let { h ->
         // Incident packs are verified with the device key from pairing; without it, hide them.
         if (deviceKey == null) h.copy(features = h.features - Feature.INCIDENT) else h
     }
@@ -521,6 +527,45 @@ class CoreCameraRepository(
         } finally {
             if (target == null) withContext(NonCancellable + io) { dest.delete() }
         }
+    }.buffer(Channel.CONFLATED)
+
+    override suspend fun clipIndex(path: String): ClipIndex? = try {
+        read { c ->
+            val offered = offers?.takeIf { it.first === c }?.second ?: CoreMapping.hello(c.hello()).features
+            if (Feature.CLIP_INDEX in offered) CoreMapping.clipIndex(c.clipIndex(path)) else null
+        }
+    } catch (e: CameraApiException) {
+        if (e.code == ErrorCodes.NOT_FRAGMENTED) null else throw e
+    }
+
+    /**
+     * `downloadRangeToFile`: core writes each byte at its own offset and reports at most every
+     * 100 ms (conflated for the collector) what is in the file. A file that has changed on the
+     * camera is 412 `file_changed`.
+     *
+     * A cancelled collector goes at once ([read]), so a seek does not wait for the range it left.
+     * That one closes its connection within 100 ms, also when nothing arrives, or when the
+     * connection it is still making is there; what it writes until then are the same bytes at the
+     * same place. A new link ends it too: the old one would only time out, after [ioTimeoutMs].
+     */
+    override fun downloadRange(path: String, file: File, start: Long, end: Long?, etag: String?): Flow<TransferProgress> = channelFlow {
+        val collector = coroutineContext.job
+        val out = read { c ->
+            var gone = false
+            val listener = object : TransferListener {
+                override fun onProgress(progress: CoreProgress): Boolean {
+                    val at = progress.bytesDone.toLong()
+                    // Core also reports while it waits for the camera: that is no progress.
+                    if (at > start) trySend(TransferProgress(at, progress.totalBytes?.toLong(), etag = progress.etag))
+                    if (client !== c) gone = true
+                    return collector.isActive && !gone
+                }
+            }
+            c.downloadRangeToFile(path, file.absolutePath, start.toULong(), end?.toULong(), etag, listener).also {
+                if (gone) throw CameraApiException(ErrorCodes.NOT_CONNECTED, "The camera link was closed")
+            }
+        }
+        send(TransferProgress(out.start.toLong() + out.bytesWritten.toLong(), out.totalSize?.toLong(), done = true, etag = out.etag))
     }.buffer(Channel.CONFLATED)
 
     override suspend fun delete(paths: List<String>, ids: List<String>, includeProtected: Boolean): DeleteResult =

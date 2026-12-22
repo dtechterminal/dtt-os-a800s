@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -92,21 +93,57 @@ data class ViewerUi(
 /** The stamp and the GPS log agree to about a second; further off, no speed is better than a wrong one. */
 private const val SPEED_GAP_S = 2L
 
-/** The Viewer's player: which camera, the fetch, then the phone's copy to play. */
+/**
+ * The Viewer's player: which camera, the fetch, then what to play: the phone's copy ([file]), or a
+ * clip that plays while it downloads ([stream]).
+ */
 data class PlaybackUi(
     val side: CameraSide,
     /** The front low-res copy (preview quality, [ClipPlayback]). */
     val lowRes: Boolean,
-    /** Fetching: the share fetched (null until the size is known). */
+    /** The share fetched (null until the size is known). With [upgrading] that of the full-quality file. */
     val fraction: Float? = null,
     /** Ready: the phone's copy, made seekable. */
     val file: java.io.File? = null,
+    /** Ready: plays while it downloads. */
+    val stream: ClipStream? = null,
+    /** The parts of the clip's time that are on the phone, 0 to 1 ([stream]). */
+    val downloaded: List<ClosedFloatingPointRange<Float>> = emptyList(),
+    /** The player has stopped to wait for bytes from the camera. */
+    val stalled: Boolean = false,
+    /** Why no more of [stream] comes at the moment, in words; what is here still plays. */
+    val note: String? = null,
+    /** The preview plays on while the full quality is fetched to take its place. */
+    val upgrading: Boolean = false,
     /** Where to start, ms into the clip (a Performance result's run). */
     val startMs: Long = 0,
     val error: String? = null,
 ) {
-    val fetching: Boolean get() = file == null && error == null
+    /** The player is on the screen. */
+    val playing: Boolean get() = file != null || stream != null
+    val fetching: Boolean get() = !playing && error == null
 }
+
+/** Video that must be there before a clip that still downloads takes the place of the picture. */
+private const val AHEAD_MS = 1_500L
+
+/**
+ * The same, before it takes the place of the preview, which plays on meanwhile: what the player
+ * needs to start ([ClipDataSource.loadControl]). Each second more takes two or three to come.
+ */
+private const val AHEAD_OF_PREVIEW_MS = 700L
+
+/**
+ * The download begins this far ahead of a preview that plays: about what it takes until
+ * [AHEAD_OF_PREVIEW_MS] is here. Begun where the preview is, it would have to catch up with it.
+ */
+private const val LEAD_MS = 1_000L
+
+/** A preview that plays says where it is more often than this. */
+private const val PLAYS_MS = 500L
+
+/** Closer to the end than this the preview counts as played to its end. */
+private const val AT_END_MS = 500L
 
 /**
  * One clip (Viewer board): both cameras' thumbnails, and Play, which fetches one camera's file
@@ -134,6 +171,10 @@ class ViewerViewModel(
 ) : ViewModel() {
     // Before init: its coroutines run at once and use these.
     private var playJob: Job? = null
+    /** Where the player is, ms into the clip. */
+    private val played = MutableStateFlow(0L)
+    /** When that was last reported, ms on the phone's own clock: often while the player runs. */
+    private var playedAt = 0L
     /** The camera has told about [clipId]; until then the clip shown is the one kept on the phone. */
     private var confirmed = false
     /** [confirmed], and the pictures are there as far as the camera has them. */
@@ -167,6 +208,7 @@ class ViewerViewModel(
         viewModelScope.launch {
             session.connection.collect { c ->
                 _ui.update { it.copy(offline = Offline.note(c)) }
+                if (c is ConnectionState.Connected) _ui.value.playback?.stream?.retry()
                 when {
                     c !is ConnectionState.Connected -> loading?.cancel()
                     _ui.value.gone || loading?.isActive == true -> Unit
@@ -237,9 +279,11 @@ class ViewerViewModel(
     }
 
     /**
-     * Plays [side]: fetches its file to the phone if it isn't there yet (progress in
-     * [PlaybackUi.fraction]), then [PlaybackUi.file] is ready for the player. Another call
-     * replaces the one before. [fromMs]: where to start; null: where the screen was opened at.
+     * Plays [side]: fetches its file to the phone if it isn't there yet, then [PlaybackUi.file] or
+     * [PlaybackUi.stream] is ready for the player: a stream as soon as its first second and a half
+     * is here. Another call replaces the one before; only the front preview plays on until its full
+     * quality is ready, which then goes on where the preview is ([playerAt]). [fromMs]: where to
+     * start; null: where the screen was opened at.
      */
     fun play(side: CameraSide = CameraSide.FRONT, fullQuality: Boolean = false, fromMs: Long? = null) {
         val c = _ui.value.clip ?: return
@@ -247,35 +291,81 @@ class ViewerViewModel(
         val src = ClipPlayback.source(c, side, fullQuality) ?: return
         val growing = c.files.any { it.camera == side && it.growing }
         val startMs = (ClipPlayback.startS(fromMs?.let { it / 1000.0 } ?: atS, c.durationS) * 1000).toLong()
+        val preview = _ui.value.playback?.takeIf { it.playing && it.lowRes && it.side == side && !src.lowRes }
         playJob?.cancel()
-        _ui.update { it.copy(playback = PlaybackUi(side, src.lowRes, startMs = startMs)) }
+        _ui.update { it.copy(playback = preview?.copy(upgrading = true, fraction = null) ?: PlaybackUi(side, src.lowRes, startMs = startMs)) }
+        // A start past what the copy holds (a clip still being recorded) plays from 0.
+        fun startIn(durationS: Double?) = durationS?.let { d -> if (startMs >= d * 1000) 0L else startMs } ?: startMs
+        // After a preview: where that is by now; one that has ended starts where the full quality was asked for.
+        fun startAfter(previewMs: Long, durationS: Double?) = if (durationS != null && previewMs >= durationS * 1000 - AT_END_MS) startIn(durationS) else previewMs
+        if (preview != null) played.value = startMs
         playJob = viewModelScope.launch {
             try {
-                cache.prepare(src, growing).collect { step ->
+                val from = { if (preview == null) startMs else played.value + if (uptimeMs() - playedAt < PLAYS_MS) LEAD_MS else 0 }
+                if (src.lowRes) ClipPlayback.source(c, side, fullQuality = true)?.let { full -> launch { cache.warm(full) } }
+                cache.prepare(src, growing, from).collect { step ->
                     when (step) {
-                        is PlayCache.Step.Fetching -> _ui.update { u -> u.copy(playback = u.playback?.copy(fraction = step.fraction)) }
-                        is PlayCache.Step.Ready -> _ui.update { u ->
-                            // A start past what the copy holds (a clip still being recorded) plays from 0.
-                            val start = step.durationS?.let { d -> if (startMs >= d * 1000) 0L else startMs } ?: startMs
-                            u.copy(playback = u.playback?.copy(file = step.file, fraction = 1f, startMs = start))
+                        is PlayCache.Step.Fetching -> playback { copy(fraction = step.fraction) }
+                        is PlayCache.Step.Ready -> playback { PlaybackUi(side, src.lowRes, fraction = 1f, file = step.file, startMs = if (preview != null) startAfter(played.value, step.durationS) else startIn(step.durationS)) }
+                        // Beside the download, which goes on in prepare().
+                        is PlayCache.Step.Streaming -> this@launch.launch {
+                            launch { step.stream.state.collect { s -> playback { if (stream == step.stream) with(s) else copy(note = PlayCache.note(s)) } } }
+                            try {
+                                val start = if (preview != null) step.stream.ready(played.map { startAfter(it, step.durationS) }, AHEAD_OF_PREVIEW_MS)
+                                else startIn(step.durationS).also { step.stream.ready(it, AHEAD_MS) }
+                                playback { PlaybackUi(side, src.lowRes, stream = step.stream, startMs = start).with(step.stream.state.value) }
+                            } catch (e: CameraApiException) {
+                                failed(src, e)
+                            }
                         }
                     }
                 }
             } catch (e: CameraApiException) {
-                AppLog.w("DttLibrary", "play ${src.path}: ${e.message}")
-                _ui.update { u -> u.copy(playback = u.playback?.copy(error = PlayCache.message(e))) }
+                failed(src, e)
             } catch (e: PlayCache.NotPlayable) {
-                AppLog.w("DttLibrary", "play ${src.path}: ${e.message}")
-                _ui.update { u -> u.copy(playback = u.playback?.copy(error = PlayCache.message(e))) }
+                failed(src, e)
             }
         }
     }
+
+    private fun uptimeMs() = System.nanoTime() / 1_000_000
+
+    private fun PlaybackUi.with(s: ClipStream.State) = copy(fraction = s.share, downloaded = s.parts, note = PlayCache.note(s))
+
+    private fun playback(change: PlaybackUi.() -> PlaybackUi) = _ui.update { it.copy(playback = (it.playback ?: return@update it).change()) }
+
+    /** Nothing to play; a preview that waited for the full quality plays on. */
+    private fun failed(src: ClipPlayback.Source, e: Exception) {
+        AppLog.w("DttLibrary", "play ${src.path}: ${e.message}")
+        _ui.update { u ->
+            val pb = u.playback
+            if (pb?.upgrading == true) u.copy(playback = pb.copy(upgrading = false, fraction = 1f, note = null), message = PlayCache.message(e))
+            else u.copy(playback = pb?.copy(error = PlayCache.message(e), note = null))
+        }
+    }
+
+    /** Where the player is, ms into the clip. */
+    fun playerAt(ms: Long) {
+        played.value = ms
+        playedAt = uptimeMs()
+    }
+
+    /** The player waits for bytes ([waiting]), or has them again. */
+    fun playerWaiting(waiting: Boolean) = playback { copy(stalled = waiting) }
 
     /** The player failed on the phone's copy (its message), or the user closed it (null). */
     fun stopPlayback(error: String? = null) {
         playJob?.cancel()
         playJob = null
-        _ui.update { u -> if (error == null) u.copy(playback = null) else u.copy(playback = u.playback?.copy(error = error, file = null)) }
+        if (error == null) {
+            _ui.update { it.copy(playback = null) }
+        } else {
+            playback {
+                // The part it needed can no longer come from the camera: that says more than the player's error.
+                val why = stream?.state?.value?.failure?.let(PlayCache::message)
+                copy(error = why ?: error, file = null, stream = null, downloaded = emptyList(), stalled = false, note = null, upgrading = false)
+            }
+        }
     }
 
     /** The clip on the map: its part of the trip and the point to mark (PLAN §7: on the phone). Once per clip, again if that failed. */

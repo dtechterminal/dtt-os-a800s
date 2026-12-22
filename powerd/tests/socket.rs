@@ -88,6 +88,7 @@ fn power_loss_waits_for_recorderd_then_powers_off() {
             cut: Instant::now() + Duration::from_millis(600),
         }),
         watchdogs: vec![Box::new(NoWatchdog)],
+        clock: None,
         power: Box::new(power.clone()),
         socket: sock.clone(),
         settings_path: None,
