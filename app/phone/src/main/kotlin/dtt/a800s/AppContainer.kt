@@ -1,5 +1,6 @@
 package dtt.a800s
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import dtt.a800s.camera.CameraRepository
@@ -13,6 +14,7 @@ import dtt.a800s.connection.CameraLink
 import dtt.a800s.connection.CdmAssociations
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionManager
+import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.SimulatedCameraLink
 import dtt.a800s.connection.phoneCountry
 import dtt.a800s.core.CoreCameraRepository
@@ -34,6 +36,8 @@ import dtt.a800s.transfer.MediaStoreGallery
 import dtt.a800s.transfer.linkReady
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.library.ClipListCache
+import dtt.a800s.ui.library.LibraryStore
+import dtt.a800s.ui.library.ThumbnailCache
 import dtt.a800s.ui.map.InternetMonitor
 import dtt.a800s.ui.perf.AndroidPerfStore
 import dtt.a800s.ui.perf.PerfStore
@@ -153,8 +157,20 @@ class AppContainer(context: Context) {
         slug = BuildConfig.UPDATE_REPO,
     )
 
-    /** The last clip listing, for Library while the camera is out of reach (A35). */
-    val clips = ClipListCache()
+    /**
+     * The clip list and thumbnails kept on the phone, so that Library opens at once. The list is in
+     * the app's files, which are never backed up; the pictures in its cache, which Android may clear.
+     */
+    val library = LibraryStore(
+        ClipListCache(java.io.File(app.filesDir, "library"), scope),
+        ThumbnailCache(
+            repository, { connection.paired.value?.cameraId }, { connection.connection.value is ConnectionState.Connected },
+            java.io.File(app.cacheDir, "thumbs"), scope,
+            // A quarter of the memory class: 48 MB is about 50 pictures, two screens and a half.
+            maxMemoryBytes = minOf(48L, (app.getSystemService(ActivityManager::class.java)?.memoryClass ?: 192) / 4L) shl 20,
+        ),
+        repository, connection, trips, scope,
+    )
 
     /** Performance: the garage and settings kept on the phone. */
     val perf: PerfStore = AndroidPerfStore.open(app)

@@ -32,7 +32,7 @@ import java.time.Instant
 class TripsRepository(
     private val repo: CameraRepository,
     session: CameraSession,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
     /** Named places for trip ends. The simulated camera's; a real build has none yet. */
     var places: List<Trips.Place> = emptyList(),
     private val clock: () -> Instant = Instant::now,
@@ -46,6 +46,8 @@ class TripsRepository(
     private var rereadAt: Instant? = null
     /** The last trips worked out, kept across connections for screens without a link (A35). */
     @Volatile private var last: List<Trips.Trip>? = null
+    /** Counts up when the camera is forgotten: a read begun before that is not kept. */
+    @Volatile private var era = 0
     private val fixes = HashMap<String, Pair<GpsLog, List<GpsLines.Line.Point>>>()
 
     init {
@@ -59,6 +61,7 @@ class TripsRepository(
 
     /** The trips from the logs as they are now; [old] still stands when they have not changed. */
     private suspend fun read(old: Read?): Read {
+        val asOf = era
         return withContext(Dispatchers.Default) {
             val at = clock()
             val logs = repo.gpsLogs()
@@ -69,7 +72,7 @@ class TripsRepository(
                     ?: repo.gpsTrack(log.name).map { it.copy(aux = emptyList(), clip = null) }.also { fixes[log.name] = log to it }
             }
             Read(Trips.compute(points, places), logs, at, points.maxOfOrNull { it.t })
-        }.also { cache = it; last = it.trips }
+        }.also { if (era == asOf) { cache = it; last = it.trips } }
     }
 
     /**
@@ -94,6 +97,14 @@ class TripsRepository(
 
     /** The trips last worked out in this process, without asking the camera; null if none yet. */
     fun cached(): List<Trips.Trip>? = last
+
+    /** The camera was forgotten: its trips and fixes go. */
+    fun forget() {
+        era++
+        cache = null
+        last = null
+        scope.launch { mutex.withLock { fixes.clear() } }
+    }
 
     private companion object {
         val REREAD_EVERY: Duration = Duration.ofMinutes(1)

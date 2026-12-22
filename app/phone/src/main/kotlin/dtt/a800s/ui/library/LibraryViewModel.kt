@@ -23,14 +23,18 @@ import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.common.SavedFiles
 import dtt.a800s.ui.trips.TripsRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -65,13 +69,21 @@ enum class LibraryFilter(val label: String, val categories: Set<ClipCategory>?) 
 object LibraryGrouping {
     data class Group(val key: String, val title: String, val meta: String, val clips: List<Clip>)
 
+    /** A trip with the seconds it covers: thousands of clips are compared with every trip. */
+    private class Span(val trip: Trips.Trip) {
+        val from = trip.start.minusSeconds(60)
+        val to: Instant = trip.end
+    }
+
     fun group(clips: List<Clip>, trips: List<Trips.Trip>, zone: ZoneId, today: LocalDate): List<Group> {
         class G(val title: String, val meta: (Int) -> String) { val clips = mutableListOf<Clip>() }
         val out = linkedMapOf<String, G>()
+        val spans = trips.map(::Span)
+        val days = HashMap<LocalDate, String>()
         for (c in clips) {
             val at = c.localTime.atZone(zone).toInstant()
-            val trip = trips.firstOrNull { !at.isBefore(it.start.minusSeconds(60)) && !at.isAfter(it.end) }
-            val day = Format.day(c.localTime.toLocalDate(), today)
+            val trip = spans.firstOrNull { !at.isBefore(it.from) && !at.isAfter(it.to) }?.trip
+            val day = days.getOrPut(c.localTime.toLocalDate()) { Format.day(c.localTime.toLocalDate(), today) }
             val (key, g) = when {
                 trip != null -> {
                     val start = trip.start.atZone(zone).toLocalDate()
@@ -90,7 +102,10 @@ object LibraryGrouping {
 data class LibraryUi(
     val filter: LibraryFilter = LibraryFilter.ALL,
     val groups: List<LibraryGrouping.Group> = emptyList(),
+    /** The list is being fetched from the camera; [groups] may show the kept one meanwhile. */
     val loading: Boolean = false,
+    /** The kept list is being read from the phone's storage: too short for a spinner. */
+    val reading: Boolean = false,
     val selected: Set<String> = emptySet(),
     val busy: String? = null,
     val progress: Float? = null,
@@ -113,7 +128,8 @@ class LibraryViewModel(
     private val session: CameraSession,
     private val trips: TripsRepository?,
     private val files: DeviceFiles?,
-    private val cache: ClipListCache? = null,
+    /** The kept list; null: only for this screen (tests). */
+    cache: ClipListCache? = null,
     private val zone: () -> ZoneId = { ZoneId.systemDefault() },
     private val today: () -> LocalDate = { LocalDate.now() },
     private val clock: () -> Instant = Instant::now,
@@ -121,20 +137,53 @@ class LibraryViewModel(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     /** Save, Save to gallery and Share; null: saving is not offered (tests). */
     private val transfers: ClipTransfers? = null,
+    /** The clips' pictures; null: plain tiles (tests). */
+    val thumbs: ThumbnailCache? = null,
 ) : ViewModel() {
+    private val cache = cache ?: ClipListCache()
     private val _ui = MutableStateFlow(LibraryUi(filter = LibraryFilter.of(initial)))
     val ui: StateFlow<LibraryUi> = _ui.asStateFlow()
     private val _share = MutableSharedFlow<List<File>>(extraBufferCapacity = 1)
     val share: SharedFlow<List<File>> = _share.asSharedFlow()
-    private var all: List<Clip> = emptyList()
-    /** When [all] was listed. */
-    private var allAt: Instant? = null
+    /** The list shown, or null: none kept yet. */
+    private var shown: ClipListCache.Entry? = null
+    private val all: List<Clip> get() = shown?.clips.orEmpty()
+
+    // Main thread only.
+    private var refreshJob: Job? = null
+    private var tripsJob: Job? = null
+    private var aheadJob: Job? = null
+    private var refreshing = false
+    private var reading = false
+    /** The whole list of this connection is in: pictures may be fetched ahead. */
+    private var listed = false
+    private var onScreen = false
+    private var groupJob: Job? = null
 
     init {
+        // The kept list is there in the first frame when it is in memory, whatever the connection.
+        val id = cameraId()
+        shown = this.cache.get(id)
+        if (shown != null) {
+            _ui.update { it.copy(groups = groups(it.filter)) }
+        } else if (id != null) {
+            reading = true
+            _ui.update { it.copy(reading = true) }
+        }
+        viewModelScope.launch {
+            session.paired.map { it?.cameraId }.distinctUntilChanged().collect {
+                this@LibraryViewModel.cache.load(it)
+                reading = false
+                show()
+                regroup()
+            }
+        }
+        viewModelScope.launch { this@LibraryViewModel.cache.entry.collect { if (show()) regroup() } }
         viewModelScope.launch {
             session.connection.collect { c ->
                 if (c is ConnectionState.Connected) {
-                    _ui.update { it.copy(offline = null, connecting = false, saved = emptyList()) }
+                    _ui.update { it.copy(offline = null, connecting = false, saved = emptyList(), listedAt = null) }
+                    tripsJob?.cancel()
                     reload()
                 } else {
                     offline(c)
@@ -143,74 +192,132 @@ class LibraryViewModel(
         }
     }
 
+    private fun cameraId(): String? = session.paired.value?.cameraId
+
+    /** Takes over the kept list as it is now; false when it is the one shown. */
+    private fun show(): Boolean {
+        val now = cache.get(cameraId())
+        if (now === shown) return false
+        shown = now
+        return true
+    }
+
     /**
-     * A35: without a link nothing can load, so no spinner (except during the first attempt). Shows
-     * the last listing if this process made one, and the files already saved to the phone.
+     * A35: without a link nothing can load, so no spinner (except during the first attempt). The
+     * kept list stays, with the files already saved to the phone.
      */
     private suspend fun offline(c: ConnectionState) {
-        val kept = if (all.isEmpty()) cache?.get(session.paired.value?.cameraId) else null
-        if (kept != null) {
-            all = kept.clips
-            allAt = kept.at
-        }
+        listOf(refreshJob, tripsJob, aheadJob).forEach { it?.cancel() }
+        refreshing = false
+        listed = false
         _ui.update {
             it.copy(
                 offline = Offline.note(c),
                 connecting = Offline.connecting(c),
                 loading = false,
-                listedAt = allAt.takeIf { all.isNotEmpty() },
+                listedAt = listedAt(),
             )
         }
-        if (kept != null) regroup()
         val saved = withContext(io) { runCatching { SavedFiles.list(savedDir()) }.getOrDefault(emptyList()) }
         if (session.connection.value !is ConnectionState.Connected) _ui.update { it.copy(saved = saved) }
     }
 
+    private fun listedAt(): Instant? = shown?.takeIf { it.clips.isNotEmpty() && session.connection.value !is ConnectionState.Connected }?.at
+
     fun setFilter(f: LibraryFilter) {
         _ui.update { it.copy(filter = f, selected = emptySet()) }
-        viewModelScope.launch { regroup() }
+        regroup()
     }
 
+    /** Fetches the list again behind what is shown; another call starts over. */
     fun reload() {
-        viewModelScope.launch {
-            _ui.update { it.copy(loading = true, error = null) }
-            try {
-                val list = mutableListOf<Clip>()
-                var cursor: String? = null
-                do {
-                    val page = repo.files(FileQuery(limit = 200, cursor = cursor))
-                    list += page.items
-                    cursor = page.nextCursor
-                } while (cursor != null && list.size < 2_000)
-                all = list
-                val at = clock()
-                allAt = at
-                cache?.put(session.paired.value?.cameraId, list, at)
-                _ui.update { it.copy(listedAt = null) }
-                regroup()
+        refreshJob?.cancel()
+        aheadJob?.cancel()
+        refreshing = true
+        listed = false
+        _ui.update { it.copy(loading = true, error = null) }
+        refreshJob = viewModelScope.launch {
+            val problem = try {
+                withContext(io) { cache.refresh(repo, ::cameraId, clock) }
+                null
             } catch (e: CameraApiException) {
                 AppLog.w("DttLibrary", "clip list: ${e.message}")
-                // Lost the link meanwhile: the offline note says so; an error code would only add noise.
-                val connected = session.connection.value is ConnectionState.Connected
-                _ui.update { it.copy(loading = false, error = if (connected) "Couldn't load clips (${e.code})" else null) }
+                e
+            }
+            refreshing = false
+            show()
+            // Lost the link meanwhile: the offline note says so; an error code would only add noise.
+            if (problem != null && session.connection.value is ConnectionState.Connected) _ui.update { it.copy(error = "Couldn't load clips (${problem.code})") }
+            regroup()
+            if (problem == null) listIsIn()
+        }
+    }
+
+    /**
+     * After the list, so that they do not take the Wi-Fi from it: the trips (the camera's GPS logs
+     * can take minutes to fetch), then the grouping by them, and the pictures not kept yet.
+     */
+    private fun listIsIn() {
+        listed = true
+        fetchAhead()
+        if (trips == null || tripsJob?.isActive == true) return
+        tripsJob = viewModelScope.launch {
+            try {
+                trips.trips()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.w("DttLibrary", "trips: ${e.message}")
+                return@launch
+            }
+            regroup()
+        }
+    }
+
+    /** The screen is visible: pictures are fetched ahead only then. */
+    fun setOnScreen(on: Boolean) {
+        onScreen = on
+        if (on) fetchAhead() else aheadJob?.cancel()
+    }
+
+    private fun fetchAhead() {
+        val t = thumbs ?: return
+        if (!onScreen || !listed || aheadJob?.isActive == true) return
+        aheadJob = viewModelScope.launch {
+            var failed = 0
+            for (f in all.take(AHEAD).mapNotNull { it.thumbFile }) {
+                failed = if (t.prefetch(f)) 0 else failed + 1
+                // The camera has other trouble than one bad file.
+                if (failed == 3) break
             }
         }
     }
 
-    private suspend fun regroup() {
-        val f = _ui.value.filter
-        val shown = all.filter { f.categories == null || it.category in f.categories }
-        // Offline, only trips already worked out: asking the camera's GPS logs would wait for nothing.
-        val t = if (session.connection.value is ConnectionState.Connected) runCatching { trips?.trips() }.getOrNull().orEmpty()
-        else trips?.cached().orEmpty()
-        _ui.update { it.copy(loading = false, groups = LibraryGrouping.group(shown, t, zone(), today())) }
+    /** Groups what is shown by the trips known now; asking the camera for them is [listIsIn]'s. */
+    private fun regroup() {
+        groupJob?.cancel()
+        groupJob = viewModelScope.launch {
+            val list = shown
+            val filter = _ui.value.filter
+            val (groups, ids) = withContext(io) { groups(filter, list) to list?.clips.orEmpty().mapTo(HashSet()) { it.id } }
+            _ui.update {
+                it.copy(
+                    groups = groups, loading = refreshing, reading = reading, listedAt = listedAt(),
+                    // The selection stays for the clips that are still there.
+                    selected = it.selected.filterTo(LinkedHashSet()) { s -> s in ids },
+                )
+            }
+        }
+    }
+
+    private fun groups(f: LibraryFilter, list: ClipListCache.Entry? = shown): List<LibraryGrouping.Group> {
+        val clips = list?.clips.orEmpty().filter { f.categories == null || it.category in f.categories }
+        return LibraryGrouping.group(clips, trips?.cached().orEmpty(), zone(), today())
     }
 
     fun toggle(id: String) = _ui.update { u -> u.copy(selecting = true, selected = if (id in u.selected) u.selected - id else u.selected + id) }
     fun setSelecting(on: Boolean) = _ui.update { it.copy(selecting = on, selected = emptySet()) }
     fun clearSelection() = setSelecting(false)
-
-    suspend fun thumbnail(c: Clip): ByteArray? = c.files.firstOrNull { it.thumb }?.let { f -> runCatching { repo.thumbnail(f.path) }.getOrNull() }
 
     /**
      * Downloads the selected clips' files to the phone (or the gallery, [destination]), then
@@ -266,8 +373,10 @@ class LibraryViewModel(
         viewModelScope.launch {
             try {
                 val r = repo.delete(ids = ids)
-                all = all.filter { it.id !in r.deleted }
-                allAt?.let { cache?.put(session.paired.value?.cameraId, all, it) }
+                val gone = r.deleted.toSet()
+                thumbs?.drop(all.filter { it.id in gone })
+                cache.removed(cameraId(), gone)
+                show()
                 _ui.update {
                     it.copy(
                         selected = emptySet(),
@@ -281,5 +390,10 @@ class LibraryViewModel(
                 _ui.update { it.copy(error = "Delete failed (${e.code})") }
             }
         }
+    }
+
+    private companion object {
+        /** Clips whose pictures are fetched ahead while the screen is open: about 4 MB. */
+        const val AHEAD = 300
     }
 }

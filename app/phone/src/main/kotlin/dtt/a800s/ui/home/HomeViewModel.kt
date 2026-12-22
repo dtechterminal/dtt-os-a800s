@@ -14,6 +14,7 @@ import dtt.a800s.camera.FileQuery
 import dtt.a800s.camera.logic.KnownSettings
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.ui.library.ThumbnailCache
 import dtt.a800s.ui.trips.TripsRepository
 import dtt.a800s.update.HomeUpdateCard
 import dtt.a800s.update.UpdateCards
@@ -50,6 +51,8 @@ class HomeViewModel(
     private val trips: TripsRepository?,
     nowMs: () -> Long,
     private val clock: () -> Instant = Instant::now,
+    /** The recent events' pictures; null: none (tests). */
+    val thumbs: ThumbnailCache? = null,
 ) : ViewModel() {
 
     val picture = PictureController(session, repo, viewModelScope, nowMs).also { it.start() }
@@ -108,9 +111,6 @@ class HomeViewModel(
         }.getOrNull() ?: return
         extras.value = extras.value.copy(recentEvents = ev)
     }
-
-    /** The clip's camera thumbnail (Recent events row); null when the camera has none. */
-    suspend fun thumbnail(c: Clip): ByteArray? = c.files.firstOrNull { it.thumb }?.let { f -> runCatching { repo.thumbnail(f.path) }.getOrNull() }
 
     fun setForeground(v: Boolean) = picture.setForeground(v)
     fun setSheetRaised(v: Boolean) = picture.setSheetRaised(v)

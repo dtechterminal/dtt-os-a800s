@@ -96,6 +96,8 @@ class LiveViewModel(
     private val repo: CameraRepository,
     /** The phone's thermal readings ([dtt.a800s.live.PhoneHeatMonitor]); collected only while the screen is in the foreground. */
     private val phoneHeat: Flow<PhoneHeatReading> = emptyFlow(),
+    /** Drops the app's caches that come back by themselves (the clip pictures). */
+    private val trimCaches: () -> Unit = {},
 ) : ViewModel() {
 
     private val _ui = MutableStateFlow(LiveUi())
@@ -295,8 +297,9 @@ class LiveViewModel(
         }
     }
 
-    /** Memory is tight (Android 17 QPR2 over-budget callback, any thread): the player drops its queues. */
+    /** Memory is tight (Android 17 QPR2 over-budget callback, any thread): the player drops its queues, the app its clip pictures. */
     fun trimMemory() {
+        trimCaches()
         sink?.trimMemory()
     }
 

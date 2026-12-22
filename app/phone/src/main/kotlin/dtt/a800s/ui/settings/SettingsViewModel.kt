@@ -113,6 +113,8 @@ class SettingsViewModel(
     private val carPresence: CarPresence = NoCarPresence(prefs),
     /** What the pairing screen says first after a factory reset. */
     private val pairNote: MutableStateFlow<String?> = MutableStateFlow(null),
+    /** Deletes what the phone keeps of the camera's clips ([dtt.a800s.ui.library.LibraryStore.forget]). */
+    private val forgetClips: () -> Unit = {},
 ) : ViewModel() {
     private val _ui = MutableStateFlow(SettingsUi(carChoiceSupported = carPresence.supported))
     val ui: StateFlow<SettingsUi> = _ui.asStateFlow()
@@ -274,6 +276,8 @@ class SettingsViewModel(
         store.clear()
         link.forget(p?.associationId)
         session.reloadPairing()
+        // After the pairing: nothing asked for from here on is kept.
+        forgetClips()
     }
 
     private fun carStartMissing(p: PairedCamera?): Boolean = p != null && !link.hasAssociation(p.bssid)

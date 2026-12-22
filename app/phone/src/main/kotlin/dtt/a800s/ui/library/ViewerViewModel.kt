@@ -105,6 +105,8 @@ class ViewerViewModel(
     /** Opened at this point of the clip (a Performance result's `clip_from_s`): plays the front from there. */
     private val atS: Double? = null,
     private val clock: () -> Instant = Instant::now,
+    /** The phone's kept pictures and clip list; null: the pictures come from the camera (tests). */
+    private val library: LibraryStore? = null,
 ) : ViewModel() {
     private var playJob: Job? = null
     private val _ui = MutableStateFlow(ViewerUi(features = session.features.value))
@@ -114,6 +116,17 @@ class ViewerViewModel(
 
     init {
         viewModelScope.launch { session.features.collect { f -> _ui.update { it.copy(features = f) } } }
+        // The kept pictures, at once and also without the camera; the clip itself is the camera's to show.
+        library?.let { l ->
+            viewModelScope.launch {
+                val kept = l.clips.load(session.paired.value?.cameraId)?.clips?.firstOrNull { it.id == clipId } ?: return@launch
+                try {
+                    pictures(kept)
+                } catch (e: CameraApiException) {
+                    AppLog.w("DttLibrary", "viewer pictures: ${e.message}")
+                }
+            }
+        }
         // A35: asking the camera without a link only fails; load once it is up (again after a failed load).
         viewModelScope.launch {
             session.connection.collect { c ->
@@ -138,11 +151,10 @@ class ViewerViewModel(
                     _ui.update { it.copy(gone = true, message = "This clip is no longer on the camera") }
                     return@launch
                 }
+                found = library?.clips?.withKnownLength(session.paired.value?.cameraId, found) ?: found
                 _ui.update { it.copy(clip = found) }
                 if (atS != null && _ui.value.playback == null) play(CameraSide.FRONT)
-                val f = found.files.firstOrNull { it.camera == CameraSide.FRONT && it.thumb }?.let { repo.thumbnail(it.path) }
-                val r = found.files.firstOrNull { it.camera == CameraSide.REAR && it.thumb }?.let { repo.thumbnail(it.path) }
-                _ui.update { it.copy(front = f, rear = r) }
+                pictures(found)
             } catch (e: CameraApiException) {
                 AppLog.w("DttLibrary", "viewer load: ${e.message}")
                 _ui.update { it.copy(message = "Couldn't load the clip (${e.code})") }
@@ -150,6 +162,17 @@ class ViewerViewModel(
             // Last: a large GPS log takes a minute or more to fetch, and the thumbnails must not wait for it.
             found?.let { locate(it) }
         }
+    }
+
+    /** The first frames of both cameras. */
+    private suspend fun pictures(c: Clip) {
+        suspend fun of(side: CameraSide): ByteArray? {
+            val f = c.files.firstOrNull { it.camera == side && it.thumb } ?: return null
+            return if (library != null) library.thumbs.jpeg(f) else repo.thumbnail(f.path)
+        }
+        val f = of(CameraSide.FRONT)
+        val r = of(CameraSide.REAR)
+        _ui.update { it.copy(front = f ?: it.front, rear = r ?: it.rear) }
     }
 
     /**

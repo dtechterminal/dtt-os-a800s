@@ -184,7 +184,7 @@ fun AppNav(
             predictivePopTransitionSpec = motion.predictivePop,
             entryProvider = entryProvider {
                 entry<Routes.Home> {
-                    val vm = viewModel { HomeViewModel(session, c.repository.holdingWifiForLive(c.liveWifi, "home picture"), c.updates, c.trips, SystemClock::elapsedRealtime) }
+                    val vm = viewModel { HomeViewModel(session, c.repository.holdingWifiForLive(c.liveWifi, "home picture"), c.updates, c.trips, SystemClock::elapsedRealtime, thumbs = c.library.thumbs) }
                     HomeScreen(
                         vm,
                         HomeNav(
@@ -201,15 +201,15 @@ fun AppNav(
                     )
                 }
                 entry<Routes.Live> {
-                    LiveScreen(viewModel { LiveViewModel(session, c.repository.holdingWifiForLive(c.liveWifi, "phone live"), c.phoneHeat.readings()) }, ::back)
+                    LiveScreen(viewModel { LiveViewModel(session, c.repository.holdingWifiForLive(c.liveWifi, "phone live"), c.phoneHeat.readings(), c.library.thumbs::trimMemory) }, ::back)
                 }
                 entry<Routes.Library> { k ->
-                    val vm = viewModel { LibraryViewModel(k.category?.let(ClipCategory::fromWire), c.repository, session, c.trips, c.files, c.clips, transfers = c.transfers) }
+                    val vm = viewModel { LibraryViewModel(k.category?.let(ClipCategory::fromWire), c.repository, session, c.trips, c.files, c.library.clips, transfers = c.transfers, thumbs = c.library.thumbs) }
                     LibraryScreen(vm, c.files, ::back) { go(Routes.Viewer(it)) }
                 }
                 entry<Routes.Viewer> { k ->
                     val vm = viewModel {
-                        ViewerViewModel(k.clipId, c.repository, session, c.files, c.trips, transfers = c.transfers, player = c.playCache, atS = k.atS)
+                        ViewerViewModel(k.clipId, c.repository, session, c.files, c.trips, transfers = c.transfers, player = c.playCache, atS = k.atS, library = c.library)
                     }
                     ViewerScreen(vm, c.files, ::back) { go(Routes.Trip(it)) }
                 }
@@ -240,7 +240,7 @@ fun AppNav(
                 }
                 entry<Routes.Garage> { GarageScreen(viewModel { GarageViewModel(c.perf) }, ::back) }
                 entry<Routes.Settings> {
-                    val vm = viewModel { SettingsViewModel(c.repository, session, c.prefs, c.pairingStore, c.link, c.carPresence, c.pairNote) }
+                    val vm = viewModel { SettingsViewModel(c.repository, session, c.prefs, c.pairingStore, c.link, c.carPresence, c.pairNote, c.library::forget) }
                     val cams = viewModel { SpeedcamsViewModel(c.speedcams, c.speedcamPush) }
                     SettingsScreen(
                         vm, cams,
