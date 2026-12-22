@@ -26,6 +26,7 @@ import dtt.a800s.data.CarDevice
 import dtt.a800s.data.PairedCamera
 import dtt.a800s.data.PairingStore
 import dtt.a800s.data.Prefs
+import dtt.a800s.diag.AppLog
 import dtt.a800s.ui.pair.PendingAssociationUi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +42,22 @@ sealed interface UnpairStep {
 
     /** The camera was not told ([reason]); the pairing is still stored on the phone. */
     data class Failed(val reason: String) : UnpairStep
+}
+
+/** What Settings asks before a device action; [gateReason]: the screen lock is asked for too (PLAN S9). */
+data class ActionQuestion(val title: String, val text: String, val button: String, val gateReason: String?) {
+    companion object {
+        fun of(a: CameraAction): ActionQuestion? = when (a) {
+            CameraAction.REBOOT -> ActionQuestion("Restart the camera?", "It stops recording until it is back, about a minute.", "Restart", null)
+            CameraAction.FORMAT_SD -> ActionQuestion(
+                "Format the card?",
+                "Everything on the card is erased: every clip, also locked ones, and any other files. The camera sets the card up again as DTTOS and goes on recording.",
+                "Format", "Format the camera's card",
+            )
+            CameraAction.FACTORY_RESET -> ActionQuestion("Reset the camera?", "Settings and pairings are erased. Clips stay on the card.", "Reset", "Reset the camera")
+            CameraAction.RECORD_START, CameraAction.RECORD_STOP, CameraAction.PHOTO -> null
+        }
+    }
 }
 
 data class SettingsUi(
@@ -109,18 +126,31 @@ class SettingsViewModel(
 
     /** One setting change; the camera applies a PATCH atomically or not at all (API §10.2). */
     fun set(id: String, value: String) {
-        val before = _ui.value.doc ?: return
-        _ui.update { it.copy(doc = before.copy(values = before.values + (id to value)), pending = it.pending + id) }
+        val before = _ui.value.doc?.values ?: return
+        _ui.update { it.copy(doc = it.doc?.with(id, value), pending = it.pending + id) }
         viewModelScope.launch {
             try {
                 val applied = repo.updateSettings(mapOf(id to value))
                 val nextStart = OnTheVideo.appliesAtNextStart(id, applied[id]) || applied.values.any { it == ApplyMode.RESTART }
                 _ui.update { it.copy(pending = it.pending - id, message = if (nextStart) OnTheVideo.NEXT_START else null) }
             } catch (e: CameraApiException) {
-                _ui.update { it.copy(doc = before, pending = it.pending - id, message = e.message ?: "Not saved (${e.code})") }
+                // Only this setting goes back: others may have been changed meanwhile.
+                _ui.update { it.copy(doc = it.doc?.with(id, before[id]), pending = it.pending - id, message = e.message ?: "Not saved (${e.code})") }
+                return@launch
             }
+            // A change can move others: recorderd's picture preset becomes Custom with a picture value.
+            val now = try {
+                repo.settings()
+            } catch (e: CameraApiException) {
+                AppLog.w("DttSettings", "settings not read again: ${e.code}")
+                return@launch
+            }
+            // What the user set and the camera has not answered yet stays as shown.
+            _ui.update { u -> u.copy(doc = u.pending.fold(now) { d, p -> d.with(p, u.doc?.values?.get(p)) }) }
         }
     }
+
+    private fun SettingsDoc.with(id: String, value: String?) = copy(values = if (value == null) values - id else values + (id to value))
 
     fun action(a: CameraAction) {
         viewModelScope.launch {

@@ -165,7 +165,7 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
         Item.Toggle(DttIcons.Moon, "Dark theme", "Always dark, also when the phone is light", dark, onChange = vm.prefs::setDarkTheme),
         Item.Toggle(
             BoardIcons.Route, "Map tiles from OpenStreetMap",
-            if (tiles) "Trip and clip maps load map pictures from openstreetmap.org, which tells it roughly where you drove"
+            if (tiles) "Trip and clip maps load map pictures from openstreetmap.org, which tells it roughly where you drove, and lettering and symbols from versatiles.org"
             else "Routes are drawn on a plain background; nothing is fetched",
             tiles, onChange = vm.prefs::setMapTiles,
         ),
@@ -185,7 +185,7 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
         add(Item.Nav(BoardIcons.PhoneUpdate, "Software update", "This app and the camera, from DTT's releases", nav.update))
         if (Feature.CLIENTS in ui.features) add(Item.Nav(BoardIcons.Shield, "Paired phones", "Who the camera accepts; remove a lost phone", nav.phones))
         if (Feature.ACTIONS in ui.features) {
-            add(Item.Nav(BoardIcons.Videocam, "Restart camera", null) { vm.action(CameraAction.REBOOT) })
+            add(Item.Nav(BoardIcons.Videocam, "Restart camera", null) { confirm = CameraAction.REBOOT })
             add(Item.Nav(BoardIcons.Storage, "Format card", "Erases everything on the card, also locked clips, and names it DTTOS") { confirm = CameraAction.FORMAT_SD })
             add(Item.Nav(BoardIcons.Delete, "Reset camera", "Back to factory settings; every phone must pair again") { confirm = CameraAction.FACTORY_RESET })
         }
@@ -325,15 +325,16 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
         )
     }
     confirm?.let { a ->
+        val q = ActionQuestion.of(a) ?: return@let
         AlertDialog(
             onDismissRequest = { confirm = null },
-            title = { Text(if (a == CameraAction.FORMAT_SD) "Format the card?" else "Reset the camera?") },
-            text = { Text(if (a == CameraAction.FORMAT_SD) "Everything on the card is erased: every clip, also locked ones, and any other files. The camera sets the card up again as DTTOS and goes on recording." else "Settings and pairings are erased. Clips stay on the card.") },
+            title = { Text(q.title) },
+            text = { Text(q.text) },
             confirmButton = {
                 TextButton(onClick = {
                     confirm = null
-                    gate.check(if (a == CameraAction.FORMAT_SD) "Format the camera's card" else "Reset the camera") { vm.action(a) }
-                }) { Text(if (a == CameraAction.FORMAT_SD) "Format" else "Reset") }
+                    if (q.gateReason != null) gate.check(q.gateReason) { vm.action(a) } else vm.action(a)
+                }) { Text(q.button) }
             },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
         )

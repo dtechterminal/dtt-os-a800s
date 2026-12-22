@@ -373,9 +373,18 @@ object CoreMapping {
 
     fun side(c: CameraSide): CoreCamera = if (c == CameraSide.FRONT) CoreCamera.FRONT else CoreCamera.REAR
 
-    fun page(p: CoreFilesPage): FilePage = FilePage(p.items.map(::clip), p.nextCursor)
+    fun page(p: CoreFilesPage): FilePage = FilePage(p.items.mapNotNull(::clip), p.nextCursor)
 
-    fun clip(c: CoreClip): Clip = Clip(
+    /**
+     * Whether a file name from the camera can name a file on the phone too (saving, the play cache,
+     * Incident packs): one plain, visible name. The answers are not authenticated, so a name such as
+     * `../../x` must not lead out of the folder it is saved in.
+     */
+    fun plainName(name: String): Boolean =
+        name.isNotEmpty() && !name.startsWith('.') && name.none { it == '/' || it == '\\' || it.isISOControl() }
+
+    /** Null for a clip with no usable file: an unknown camera, or a name that is not a [plainName]. */
+    fun clip(c: CoreClip): Clip? = Clip(
         id = c.id,
         category = ClipCategory.fromWire(c.category) ?: ClipCategory.NORMAL,
         type = c.typeCode,
@@ -387,12 +396,13 @@ object CoreMapping {
         hashed = c.hashed ?: false,
         files = c.files.mapNotNull { f ->
             val side = CameraSide.fromWire(f.camera) ?: return@mapNotNull null
+            if (!plainName(f.name)) return@mapNotNull null
             ClipFile(
                 side, f.name, f.path, f.sizeBytes.toLong(), instant(f.modifiedAt) ?: Instant.EPOCH,
                 if (f.kind == "photo") FileKind.PHOTO else FileKind.VIDEO, f.growing ?: false, f.thumb ?: false, f.lowResPath,
             )
         },
-    )
+    ).takeIf { it.files.isNotEmpty() }
 
     /** Folders the app does not know (or cameras other than front/rear) are left out. */
     fun summary(s: List<CoreFolderSummary>): List<FilesSummary> = s.mapNotNull { f ->
@@ -455,30 +465,33 @@ object CoreMapping {
     fun settings(text: String): SettingsDoc {
         val root = json.parseToJsonElement(text).jsonObject
         val schema = root["schema"]?.jsonArray.orEmpty().map { it.jsonObject }.map { o ->
+            val options = (o["options"] as? JsonArray).orEmpty().map { it.jsonObject }
             SettingSpec(
                 id = o.str("id").orEmpty(),
                 group = o.str("group") ?: "Camera",
                 label = o.str("label") ?: o.str("id").orEmpty(),
                 help = o.str("help"),
                 type = when (o.str("type")) { "enum" -> SettingType.ENUM; "bool" -> SettingType.BOOL; "int" -> SettingType.INT; "string" -> SettingType.STRING; else -> SettingType.UNKNOWN },
-                options = (o["options"] as? JsonArray).orEmpty().map { it.jsonObject }.map { SettingOption(it.str("value").orEmpty(), it.str("label") ?: it.str("value").orEmpty()) },
+                options = options.map { SettingOption(it.str("value").orEmpty(), it.str("label") ?: it.str("value").orEmpty()) },
                 min = (o["min"] as? JsonPrimitive)?.intOrNull,
                 max = (o["max"] as? JsonPrimitive)?.intOrNull,
                 apply = applyMode(o.str("apply")),
+                numericOptions = options.isNotEmpty() && options.all { (it["value"] as? JsonPrimitive)?.let { v -> !v.isString && v.longOrNull != null } == true },
             )
         }
         val values = (root["values"] as? JsonObject).orEmpty().mapValues { (_, v) -> scalar(v) }
         return SettingsDoc(schema, values)
     }
 
-    /** The PATCH body: values typed by the schema (bool and int as JSON, the rest as strings). */
+    /** The PATCH body: values typed by the schema (bool, int and options the camera gave as numbers as JSON, the rest as strings). */
     fun settingsPatch(values: Map<String, String>, schema: List<SettingSpec>): String {
-        val types = schema.associate { it.id to it.type }
+        val specs = schema.associateBy { it.id }
         val obj = JsonObject(
             values.mapValues { (id, v) ->
-                when (types[id]) {
-                    SettingType.BOOL -> v.toBooleanStrictOrNull()?.let(::JsonPrimitive) ?: JsonPrimitive(v)
-                    SettingType.INT -> v.toLongOrNull()?.let(::JsonPrimitive) ?: JsonPrimitive(v)
+                val spec = specs[id]
+                when {
+                    spec?.type == SettingType.BOOL -> v.toBooleanStrictOrNull()?.let(::JsonPrimitive) ?: JsonPrimitive(v)
+                    spec?.type == SettingType.INT || spec?.numericOptions == true -> v.toLongOrNull()?.let(::JsonPrimitive) ?: JsonPrimitive(v)
                     else -> JsonPrimitive(v)
                 }
             },

@@ -9,6 +9,8 @@
 
 mod common;
 
+use std::io::Write as _;
+use std::net::TcpStream;
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -746,4 +748,79 @@ fn update_upload_resume_cancel_and_install() {
     assert_eq!(c.update_status().expect("status").state, "idle");
     let e = c.cancel_update(&out.sha256).expect_err("nothing");
     assert_eq!(api_err(&e), (404, "not_found"));
+}
+
+/// A phone whose link dropped in the middle of a chunk comes back while the camera still waits
+/// for the rest of it: the client sees `busy`, although the camera answers without reading the
+/// new chunk, and the upload goes on once the camera lets go of the old one.
+#[test]
+fn update_upload_waits_while_an_earlier_chunk_is_held() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let p = ts.pair("phone");
+    let c = &p.client;
+    let dir = common::TempDir::new();
+    let pkg = package((9 << 20) + 1000, 13, b"");
+    let size = pkg.len() as u64;
+    let sha = dtt_core::encoding::sha256_hex(&pkg);
+    let file = dir.path().join("update.pkg");
+    std::fs::write(&file, &pkg).expect("pkg");
+    let chunk = dtt_core::client::UPDATE_CHUNK_BYTES;
+    c.upload_update_chunk(&sha, 0, Some(size), &pkg[..chunk])
+        .expect("chunk 0");
+
+    // The cut-off chunk: signed for 4 MiB, but only 1,000 bytes arrive.
+    let signer = ts.signer(&p.kid, p.key);
+    let path = format!("/api/v1/update/package/{sha}?offset={chunk}");
+    let body = &pkg[chunk..2 * chunk];
+    let mut head = format!(
+        "PUT {path} HTTP/1.1\r\nHost: {}\r\nX-Camweb: 1\r\nContent-Length: {chunk}\r\n",
+        ts.addr
+    );
+    for (k, v) in common::signed_headers(&signer, "PUT", &path, body).0 {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    let mut held = TcpStream::connect(ts.addr).expect("connect");
+    held.write_all(head.as_bytes()).expect("head");
+    held.write_all(&body[..1000]).expect("part");
+    // Held once the camera answers busy before it looks at the offset.
+    let t0 = Instant::now();
+    loop {
+        let e = c
+            .upload_update_chunk(&sha, 123, None, b"x")
+            .expect_err("wrong offset");
+        if api_err(&e) == (409, "busy") {
+            break;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(10), "not held: {e:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for _ in 0..5 {
+        let e = c
+            .upload_update_chunk(&sha, chunk as u64, None, body)
+            .expect_err("held");
+        assert_eq!(api_err(&e), (409, "busy"));
+    }
+
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        drop(held);
+    });
+    let mut seen = Vec::new();
+    let out = c
+        .upload_update_file(&file, &mut |pr| {
+            seen.push(pr.bytes_done);
+            true
+        })
+        .expect("upload");
+    release.join().expect("release");
+    assert_eq!((out.received_bytes, out.cancelled), (size, false));
+    assert_eq!(seen[..2], [chunk as u64; 2], "it waited: {seen:?}");
+    assert_eq!(
+        wait_update(c, "verified").staged.expect("staged").sha256,
+        sha
+    );
 }

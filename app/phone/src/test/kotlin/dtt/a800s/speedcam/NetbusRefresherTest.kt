@@ -245,5 +245,41 @@ class NetbusRefresherTest {
         assertEquals(3, (r.refresh(Trigger.SCHEDULED) as RefreshOutcome.Updated).count)
     }
 
+    @Test
+    fun aServerThatKeepsSendingIsCutOffAndLeavesNothingBehind() = runTest {
+        val rig = Rig(this)
+        val r = rig.refresher()
+        for (name in listOf("cameras_osm.json", "attribution.json")) {
+            rig.server.endless = name
+            val f = assertIs<RefreshOutcome.Failed>(r.refresh(Trigger.SCHEDULED))
+            assertTrue(f.message.startsWith("netbus.in's $name is over"), f.message)
+            assertEquals(emptyList(), rig.dir.listFiles()!!.map { it.name }.filter { it.endsWith(".part") || it.endsWith(".tmp") })
+            rig.now = f.retryAtMs
+        }
+        rig.server.endless = null
+        assertIs<RefreshOutcome.Updated>(r.refresh(Trigger.SCHEDULED))
+    }
+
+    @Test
+    fun anOversizedListLeavesTheGoodOneInPlace() = runTest {
+        val rig = Rig(this)
+        val first = rig.refresher().refresh(Trigger.SCHEDULED) as RefreshOutcome.Updated
+        val good = rig.store.document()!!
+        // The next list is larger than the camera takes (here: than the good one).
+        val r = NetbusRefresher(rig.server, SpeedcamStore(rig.dir, good.size.toLong()), { rig.now }, StandardTestDispatcher(testScheduler))
+        val many = (1..200).map { NetbusFixtures.record("gov_$it", 10.0 + it * 0.01, 70.0 + it * 0.013) }.toTypedArray()
+        rig.server.serve(attribution = NetbusFixtures.attribution("2026-12-22"), govt = NetbusFixtures.layer("govt_verified", "2026-12-22", *many))
+        rig.now += 25 * hour
+        val f = assertIs<RefreshOutcome.Failed>(r.refresh(Trigger.SCHEDULED))
+        assertTrue("gzipped" in f.message, f.message)
+        assertTrue(good.contentEquals(r.document()!!), "the camera still gets the good list")
+        assertEquals(first.version, r.current.value!!.version)
+        // The switch for the other cameras makes the list larger too: the choice is kept, the list stays.
+        assertIs<RefreshOutcome.Failed>(r.setIncludeOther(true))
+        assertTrue(r.state.value.includeOther)
+        assertTrue(good.contentEquals(r.document()!!))
+        assertEquals(first.version, r.current.value!!.version)
+    }
+
     private fun text(gz: ByteArray) = java.util.zip.GZIPInputStream(gz.inputStream()).readBytes().toString(Charsets.UTF_8)
 }

@@ -504,6 +504,11 @@ data class SettingSpec(
     val min: Int? = null,
     val max: Int? = null,
     val apply: ApplyMode,
+    /**
+     * The camera gave the option values as numbers (recorderd's clip length: 60, 120, 180) and
+     * takes only a number back. Others are strings also when they look like numbers (`"50"` Hz).
+     */
+    val numericOptions: Boolean = false,
 )
 
 data class SettingsDoc(val schema: List<SettingSpec>, val values: Map<String, String>)

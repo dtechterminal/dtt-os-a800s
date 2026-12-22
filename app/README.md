@@ -99,19 +99,19 @@ for is therefore covered by `PairingViewModelTest` (logic and states) instead of
 
 | Module | Tests | What |
 |---|---|---|
-| camera | 121 | `Fmp4IndexTest` (a `sidx` for recorderd-shaped clips: references at key frames covering every fragment, a cut tail dropped, files with a `sidx` or not fragmented copied as they are; which file the Viewer plays and from where), contract vectors (clip names, GPS lines, pairing QR payloads and Base45), UI-10 rules, pairing rules (exact SSID pattern, passphrases), trips, the fake's API behaviour (QR pairing waiting for the button, deny and timeout, a stale QR code, clients and passphrase rotation, also unpair closing the events stream, GPS tracks, download ETags), `Fmp4Test` (H.264/H.265 init → MediaCodec csd, fragments → Annex B, key flags, times, damaged input), `IncidentZipTest` (STORED entries, index hashes), `TrackGeoTest` (map bounds and minimum span, clip segment, where a clip was recorded or the car parked, the simulated tracks on the OSRM roads within 5 m and without jumps, polyline decoding) |
+| camera | 122 | `Fmp4IndexTest` (a `sidx` for recorderd-shaped clips: references at key frames covering every fragment, a cut tail dropped, files with a `sidx` or not fragmented copied as they are; which file the Viewer plays and from where), contract vectors (clip names, GPS lines, pairing QR payloads and Base45), UI-10 rules, pairing rules (exact SSID pattern, passphrases), trips, the fake's API behaviour (QR pairing waiting for the button, deny and timeout, a stale QR code, clients and passphrase rotation, also unpair closing the events stream, GPS tracks, download ETags), `Fmp4Test` (H.264/H.265 init → MediaCodec csd, fragments → Annex B, key flags, times, damaged input), `IncidentZipTest` (STORED entries, index hashes), `TrackGeoTest` (map bounds and minimum span, clip segment, where a clip was recorded or the car parked, the simulated tracks on the OSRM roads within 5 m and without jumps, polyline decoding) |
 | phone | 62 | `ViewerPlaybackTest` (Library → Viewer → Play against the simulated camera sending a real MP4: the front low-res copy fetched, made seekable, played again from the cache, the rear's own file, player errors and a file that is not a clip in words; a Performance result opens its clip playing at the run), `ConnectionManager` (state mapping, grace period, reconnect backoff, time sync, unpair), `UnpairTest` (camera revokes then phone forgets; unreachable or refusing camera keeps the key and offers "forget on this phone only"), `LiveVideoTest` (fMP4 and the fake's JPEG reach the player in order, replay for a player attached mid-stream, `play` stops at End), `PairingViewModel` (QR: approve, deny, timeout, other QR codes ignored, QR for a camera that isn't there, stale QR code; typed code and passphrase, wrong passphrase uses no attempt, short input, wrong code, 5 wrong codes, BSSID mismatch, declined chooser, closed window), `PairedPhonesTest` (list, remove, own phone not removable here, *Forget all* stores the new passphrase), `SecurityTest` (ZXing decodes the pairing code from a padded Y plane and light-on-dark, gate grace window and no lock, S14 artwork rule), `MotionHapticsTest`, `PictureController` (UI-10 on Home), library grouping, `MapsTest` (tiles off or offline → plain, vector → raster → plain, vector failure detection, compact attribution, indigo accents on a grey wallpaper, no process network binding in the sources) |
 | phone, connection | 26 | `JoinFailureTest` (A53: every `STATUS_LOCAL_ONLY_CONNECTION_FAILURE_*`, retry policy, wrong password stops after two and asks to pair again, cancelled dialog waits for the user or a new drive, not-found keeps retrying with the reason, no reason = as before), `CarPresenceTest` (which Bluetooth event starts the link with and without a chosen car, presence events, car vs user triggers, the camera link never sees or removes the car's association, choose/remove/removed-in-settings in Settings), `LinkNotificationTest` (Lock clip, status/tone/chip/bar for every connection state and camera trouble, promotion only while the link is up or coming up, progress segments, semantic styles, the Wi-Fi sharing words) |
 | phone, car/ | 48 | Android Auto: the real Car App Library templates built on the JVM (the live view's pane and its full-screen form: no card, action-strip buttons, PAN for taps, click wiring through `OnClickDelegate`, nothing parked-only), `RearLayout` (video boxes measured in the DHU at 1280×720 and 800×480), `FullScreenToggle` (tap exits only while the buttons show), `LiveWire` (bridge records round trip, EOF, garbage), `RearViewPolicy`, `RearViewFeed` against the fake, `Letterbox`, alert policy and the disconnect debounce, actions against the fake through `ConnectionManager`, the car's status words |
 | phone, platform | 21 | `PhoneHeatTest` (thresholds, hysteresis, tap to resume, and the view model: reduce keeps the stream, pause stops it, resume restarts it, recording untouched, covered → nothing decoded, PiP ignores cover), `PlatformPolicyTest` (PiP actions by version and limits, aspect clamp, exit reasons incl. Memory Limiter on 37.0/37.1/37.2, profile cap and the gzip store, jank tally, occlusion by version, memory budget, Handoff routes, extras and pairing fallback) |
 | phone, transfer/ and diagnostics/ | 24 | `TransfersTest`: MediaStore values (column names, Movies/Pictures, DATE_TAKEN, IS_PENDING 1 then 0), the pending row deleted after a failed write, a failed publish and a cancel, the path by Android version (29–33 in the app, 34+ the service, Share always in the app), a refused service start, saving to the phone and to the gallery against the fake (clip time, no second copy), a dropped link resumed from the partial file, final answers not retried, the Viewer on API 33 and 34, notification words, share types, and a source check that every ACTION_SEND sets ClipData and the read grant. `JobDiagnosticsTest`: words for every pending reason, ranking, "since" from the history, what each Android version can tell, the System line |
-| phone, update/ | 37 | `ReleaseRulesTest`: `release.json` parsing (asset URLs from the GitHub release, unknown fields ignored, unknown `format` ignores the release, a missing asset or malformed field drops only its entry, sizes must match the GitHub asset), version comparison, which APK entry is this app's (flavour, package, version code), the certificate check (history contains the installed cert, current cert equals `cert_sha256`, wrong rotation, several signers, wrong package or version refused), counter/min_counter, upload pauses, data use, check cadence and GitHub's rate-limit headers. `FetchTest`: 404 quietly as "No releases yet", ETag → 304 without refetching `release.json`, rate limit held for Check now, unknown format, resumable downloads (Range + If-Range, a 200 starts over, a changed file is not spliced, wrong hash or size thrown away). `UpdatesFlowTest`: against the simulated camera, download → upload (link notification segment) → "Install now" only on the tap → installing → restarting → done; an upload resumed from the camera's offset after the link dropped; no upload during an event clip or a clip download; rolled back, failed with the code, refused (`rollback`), a camera below `min_counter`, 404, waiting for Wi-Fi and Data Saver; the app: verified and installed when the app is not in use, wrong certificate refused and deleted, "Install unknown apps" first, not while in use, Android's confirmation, an older APK ignored; the install state machine |
+| phone, update/ | 42 | `ReleaseRulesTest`: `release.json` parsing (asset URLs from the GitHub release, unknown fields ignored, unknown `format` ignores the release, a missing asset or malformed field drops only its entry, sizes must match the GitHub asset), version comparison, which APK entry is this app's (flavour, package, version code), the certificate check (history contains the installed cert, current cert equals `cert_sha256`, wrong rotation, several signers, wrong package or version refused), counter/min_counter, upload pauses, data use, check cadence and GitHub's rate-limit headers. `FetchTest`: 404 quietly as "No releases yet", ETag → 304 without refetching `release.json`, rate limit held for Check now, unknown format, resumable downloads (Range + If-Range, a 200 starts over, a changed file is not spliced, wrong hash or size thrown away). `UpdatesFlowTest`: against the simulated camera, download → upload (link notification segment) → "Install now" only on the tap → installing → restarting → done; an upload resumed from the camera's offset after the link dropped; no upload during an event clip or a clip download; rolled back, failed with the code, refused (`rollback`), a camera below `min_counter`, 404, waiting for Wi-Fi and Data Saver; the app: verified and installed when the app is not in use, wrong certificate refused and deleted, "Install unknown apps" first, not while in use, Android's confirmation (still there after the next check, asked again by Install once swiped away), an install cut off by the end of the process, an older APK ignored; the install state machine |
 | phone, live/ Wi-Fi lock | 10 | `LiveWifiLockTest` (fake platform lock): one platform acquire for several holders, release at the last, a hold closes once, `releaseAll` and late closes, a refused lock logged, retried and never released; a stream holds it from its first frame to its end, early stop, failure and cancellation, none without a frame; the Live screen holds it while started and lets go on stop and when cleared; the car feed holds it through a `session_limit` reconnect and lets go when hidden or closed; the log lines |
 | phone, media/ | 13 | Android Auto media app: ids, tabs, voice search, words, events grouped Today/Earlier, status items, artwork cadence and tuning, the picture setting and the three artwork layouts, and that the media code never touches audio focus or audio output |
 | core-bridge | 11 | dtt-core records → app model (live messages, summaries, delete and Not-an-event results, GPS, history, verification, actions, updates), settings JSON, error mapping (4002 → `revoked`, closed objects → `not_connected`), ETag sidecars, IP-literal rule. Never loads the native library |
 | core-bridge, opt-in | 6 | `CoreHostSmokeTest`, group `host`: see below |
 | core-bridge, opt-in | 12 | `CoreCamwebTest`, group `camweb`: against a real camweb, see below |
-| core-bridge, opt-in | 3 | `CoreRecorderdTest`, group `camweb` + `-Pdtt.recorderd.bin`: Library, playback and Performance on a card recorderd wrote, see below |
+| core-bridge, opt-in | 4 | `CoreRecorderdTest`, group `camweb` + `-Pdtt.recorderd.bin`: Library, playback and Performance on a card recorderd wrote, and its settings on its own socket, see below |
 
 `./gradlew testDebugUnitTest` runs all of them except the opt-in group. Unit tests stay on the
 fake and do not need `libdtt_core`.
@@ -157,7 +157,9 @@ fragmented clips), the Viewer's play path (front low-res, rear and full front fi
 indexed by `Fmp4Index`, every frame decoded by ffprobe, a seek with ffmpeg), and Performance
 with the live stream open: the armed state on the stream within 2 s, at least 5 samples a
 second while armed, the result event, the result's clip in the listing and playable, and the
-same clips from a fresh connection.
+same clips from a fresh connection. The PATCH bodies the app builds for clip length, speaker
+volume, anti-flicker and sound go to the running recorderd over its own socket (`camweb -mock` has
+its own settings).
 
 ```sh
 CARGO_TARGET_DIR=/tmp/dtt-host cargo build -p camweb -p recorderd                                    # from the repo root
@@ -215,8 +217,16 @@ app/
     `verifyIncidentFile` and the device key, and only if every file passes write the ZIP
     (`IncidentZip`, shared with the fake: STORED entries, `incident.json` with SHA-256s,
     `README.txt`, `<name>.manifest.json`, `<name>.manifest.sig`). Otherwise nothing is written.
+    The Viewer's file is `incident-Event-EV….zip`: the clip id's slash becomes a dash.
   - Trips: `gpsLogs` + `gpsLog` (core downloads and parses each log on the phone) through
     `CameraRepository.gpsTrack`, then `Trips` as before.
+  - Settings: a value goes back in the type the schema gives it: `bool` and `int`, and also an
+    `enum` whose option values are JSON numbers (recorderd's clip length, speaker volume, GPS log
+    days). Options that are strings of digits (anti-flicker `"50"`) stay strings.
+  - File names: a file whose name is empty, starts with a dot, or holds a slash, a backslash or a
+    control character is dropped (`CoreMapping.plainName`), and so is a clip left without files. The
+    names become file names on the phone (Save, the play cache, Incident packs), and the camera's
+    answers are not authenticated.
   - Updates: a package the app downloaded (`UpdatePackage.file`) is uploaded from where it is;
     any other is staged in the cache dir first. `uploadUpdateFile` sends 4 MiB chunks from the
     camera's `received_bytes` (resume), then the flow waits for the camera to report `verified`
@@ -533,7 +543,13 @@ row opens the trip), Trip (new screen: the route at the top, then the times, num
 brakes; the canvas has no trip screen, so the map sits at the top like Trips), and the Viewer
 (where the clip was recorded: the trip's track, the clip's stretch highlighted, a marker at the
 impact or at the clip's middle, or where the car was parked; a tap opens the trip). Clip places
-come from `TrackGeo.clipPlace`, which matches clip times against the GPS trips.
+come from `TrackGeo.clipPlace`, which matches clip times against the GPS trips. The trips are kept
+for the connection, so for a clip that ends after the logs were listed `TripsRepository.placeOf`
+lists them again, at most once a minute. *Parked* needs logs read after the clip that hold a fix
+from its time on, unless the camera recorded it in parking mode; otherwise the Viewer shows no place.
+Clip names are the camera's local time: the Viewer (place, Lock, saved dates) uses the camera's
+`utc_offset_s`, and the phone's zone while both have the same offset. The thumbnails load before the
+place, which may wait for a large log.
 
 **How.** `ui/map/TrackMap.kt` is a thin `AndroidView` around MapLibre's `MapView` (texture
 mode, lifecycle forwarded). The tracks and markers are a MapLibre `GeoJsonSource` with line and
@@ -610,7 +626,9 @@ to a camera with `speedcams` (A46): both fetch only when the phone has no list o
 20 h old, and not while backing off, so a fresh install has a list within minutes instead of after
 the periodic job's first period (about 18 h). `attribution.json` is asked for with `If-None-Match`; a 304 ends the check (one small
 request a day). Only when it changed are the layer files asked for, also conditionally; new
-copies land in `.part` files and replace the phone's copies only when the whole list was built.
+copies land in `.part` files and replace the phone's copies only when the whole list was built. A
+download stops at 4 MB (`attribution.json`) or 32 MB (a layer), and a list over the camera's 2 MB
+limit is refused before it replaces the good one.
 A failure keeps the old list and backs off 1 h, 2 h, … up to a day (or the server's
 `Retry-After`, up to a week). *Check now* runs at most once a minute. User-Agent
 `DTT-A800S-app/<version>`, nothing else about the phone.
@@ -767,15 +785,19 @@ current certificate equal to `cert_sha256`. Anything else is refused, deleted an
 
 | Android | Install |
 |---|---|
-| 10–11 (API 29–30) | PackageInstaller session; Android always asks the user (`STATUS_PENDING_USER_ACTION`): opened at once when the app is on screen, else a notification "Update … Tap to finish installing" |
-| 12+ (API 31+) | the same session with `setRequireUserAction(USER_ACTION_NOT_REQUIRED)`: no question once this app is the package's installer of record (it is after its first install); the first time (installed by adb or a file manager) Android still asks. 13+ also marks the source as a downloaded file |
+| all | PackageInstaller session; Android asks the user for every update (`STATUS_PENDING_USER_ACTION`): opened at once when the app is on screen, else a notification "Update … Tap to finish installing" |
+| 12+ (API 31+) | the session also sets `setRequireUserAction(USER_ACTION_NOT_REQUIRED)`, but Android honours that only for an app that declares `UPDATE_PACKAGES_WITHOUT_USER_ACTION`. This app does not, so an update never installs without the question. 13+ also marks the source as a downloaded file |
 | all | "Install unknown apps" must be on for the app (`REQUEST_INSTALL_PACKAGES`, full flavour only): otherwise "Allow" on the Update screen and a notification open `ACTION_MANAGE_UNKNOWN_APP_SOURCES` |
 
 A downloaded update installs in the background only while the app is not on screen and the
 camera link is down (an update ends the process and the link with it); otherwise it waits for
 **Install** or the next quiet run. `MY_PACKAGE_REPLACED` posts "App updated to x" in the new
 version; the live package's session result posts "A800S live updated to x". A cancelled
-confirmation leaves the update ready.
+confirmation leaves the update ready. While Android's question waits, later checks leave its
+notification up and do not ask again; if it was swiped away, **Install** starts a new session and
+Android asks again. An install cut off by the end of the process (killed while it copied the APK) is
+ready again at the next start, and its session is abandoned, even though Android still lists it as
+active. A session that was committed is kept: it is being installed, or it waits for the user.
 
 **The camera** (`Updates`, `CameraUpdateRules`, `CameraInstallMachine`). The app remembers the
 camera's `current.version`/`counter` (API §11) from each connection. A package is fetched when
@@ -785,12 +807,14 @@ fetched. While connected and the camera has `update`, the package is uploaded wi
 resumable core call (`uploadUpdate`, from the camera's `received_bytes`), shown as a "Camera
 update" segment on the link notification (`LinkProgress`); never while the camera writes an
 event clip (`recording.event_active`) or while clips are being saved, and a pause stops it until
-those end. A link that drops resumes on the next connection; heat, a missing card or no space are
+those end. A link that drops resumes on the next connection; a camera that still waits for the chunk
+the lost link cut off answers `busy` for up to 30 s, and the upload asks again for 45 s; heat, a missing card or no space are
 retried later; the camera's refusal (`bad_signature`, `rollback`, `wrong_product`, …) ends it.
 After `verified`: "Install now" on the Update screen, the Home card and a notification, each
 saying the camera restarts (about a minute without recording; a `service` package only restarts
 services). **Nothing installs without the user's tap.** The notification's button starts the link
-if needed and installs once connected. The app then follows `installing` → `restarting` (the link
+if needed and installs once connected; from the lock screen Android asks for the unlock first
+(Android 12+, `setAuthenticationRequired`). The app then follows `installing` → `restarting` (the link
 drops) → back: the new counter is "Camera updated", `code: rolled_back` is "rolled back" (also when
 seen within 15 minutes of "updated", as the trial is confirmed after 60 s of health), a `failed`
 state or the old counter without a fallback is "failed" with the code. `busy` (event clip) asks to
@@ -1109,7 +1133,7 @@ Tested end to end with `-Pdtt.camera=core`; results, causes and fixes are rows A
   `phone/src/simulated/assets/fake`, which only `-Pdtt.camera=fake` adds; values the camera does not
   report (temperatures, thermal step, GPS fix, mic state) show as "–" or a plain label, never a
   stand-in. The mic toggle writes whatever sound setting the camera's schema has
-  (`camera/logic/KnownSettings`).
+  (`camera/logic/KnownSettings`: the simulated camera's, cardv's and recorderd's).
 - **Android 17 local network access.** API 37 blocks an app's traffic to LAN addresses without the
   runtime permission `android.permission.ACCESS_LOCAL_NETWORK` (Nearby devices): the camera's SYN went
   out and nothing came back, so pairing failed with "The camera did not answer in time". The full
@@ -1192,6 +1216,9 @@ Where a later decision differs from a board, the decision wins:
   *Screen while driving* (Live, Speed, Clock, Off; a list) and *Buttons while driving* (Hidden ·
   Shown, a segmented choice; owner 20 Dec 2026), both live; camweb hands them to the camera's
   screen (API.md §10.1). The simulated camera has both, with its own screen timeout in the group.
+  After a saved change the settings are read again, since one can move another (a picture value sets
+  recorderd's preset to Custom); a refused one puts back only itself. Restart camera asks first,
+  without the screen lock; Format card and Reset ask for it (S9).
 - **Widget** is 2×2: recording, storage and heat when connected, last seen and Connect when not. It
   uses the launcher's font and follows the phone's dark or light mode.
 
