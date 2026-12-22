@@ -177,11 +177,16 @@ max_failures = 3
 # (cardv, wait_rec.sh, then the Wi-Fi driver), so the driver load and USB enumeration do not
 # compete with the recorder's start. Without the file (no card, full card) 20 s after the
 # supervisor started. Recording never waits on Wi-Fi: cardv has no `after` and no gate.
+# The driver can die while the camera runs: it misses one answer of the chip, says so twice
+# within seconds, and never sends again (CAMERA-ISSUES A61: `SSV6XXX_SDIO mmc1:0001:1: sdio
+# burst-read reg write address failed (-110)`; no healthy boot has such a line). Then it is
+# loaded again, chip power off and on: about 8 s without Wi-Fi, recording untouched.
 [[service]]
 name = "wifi-driver"
 exec = ["/bin/sh", "/usr/sbin/dtt-wifi-driver"]
 oneshot = true
 restart = "on-failure"
+restart_on_kernel = { all = ["SSV6XXX_SDIO", " failed (-"], count = 2, within_s = 60, arg = "reload" }
 wait_for_file = "/tmp/cardv_rec"
 wait_for_timeout_s = 20
 start_delay_s = 2

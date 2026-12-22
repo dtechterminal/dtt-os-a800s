@@ -152,6 +152,9 @@ impl Bucket {
     }
 }
 
+/// Hears the kernel's messages ([`Journal::start`]).
+pub type OnKernel = Box<dyn Fn(&str) + Send + Sync>;
+
 // ------------------------------------------------------------------------------ shared
 
 #[derive(Default)]
@@ -215,6 +218,7 @@ pub struct Journal {
     burst: f64,
     rate: f64,
     done: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    on_kernel: Option<OnKernel>,
 }
 
 fn set_flags(fd: RawFd, nonblock: bool) {
@@ -273,7 +277,12 @@ fn pty() -> std::io::Result<(OwnedFd, OwnedFd)> {
 impl Journal {
     /// Starts the reader and the writer. With `capture_self`, the supervisor's own stdout and
     /// stderr go to the log too (tag `supervisor`); the console copy is opened before that.
-    pub fn start(cfg: LogConfig, capture_self: bool) -> std::io::Result<Arc<Journal>> {
+    /// `on_kernel` hears every kernel message of level warning or worse, on the reader's thread.
+    pub fn start(
+        cfg: LogConfig,
+        capture_self: bool,
+        on_kernel: Option<OnKernel>,
+    ) -> std::io::Result<Arc<Journal>> {
         std::fs::create_dir_all(&cfg.ram_dir)?;
         let group = cfg.group.as_deref().and_then(|g| {
             crate::caps::lookup_group(
@@ -361,6 +370,7 @@ impl Journal {
             burst,
             rate,
             done: Mutex::new(None),
+            on_kernel,
         });
         shared.push(&format_line(
             now,
@@ -594,6 +604,10 @@ impl Journal {
                 }
                 self.shared.kmsg_seq.store(seq, Ordering::Relaxed);
                 if level <= 4 {
+                    // Before the line budget: a burst of errors is what this is for.
+                    if let Some(f) = &self.on_kernel {
+                        f(&text);
+                    }
                     // No console copy: the kernel prints to the console itself.
                     self.emit(s, text.as_bytes(), ts, None);
                 }

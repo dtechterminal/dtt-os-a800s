@@ -1520,3 +1520,156 @@ fn cardv_start_does_not_wait_for_planted_files() {
     assert_eq!(run(), ("DTT0".into(), false), "FIFOs");
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+// ---------------------------------------------------------------------------
+// `restart_on_kernel`: the Wi-Fi driver is loaded again when the kernel says it died.
+
+/// What the driver said when it died (owner's camera, 23 Dec 2026, CAMERA-ISSUES A61).
+const DIED: &str = "SSV6XXX_SDIO mmc1:0001:1: sdio burst-read reg write address failed (-110)";
+
+/// The shipped services with the Wi-Fi driver loaded at 10 s and netd up.
+fn wifi_up() -> (Supervisor, FakeSpawner, FakeWatchdog) {
+    let text = TIERS
+        .replace(
+            "critical_down_reset_s = 300\n",
+            "critical_down_reset_s = 300\n[supervisor.log]\nram_dir = \"/run/dtt/log\"\nkmsg = true\n",
+        )
+        .replace(
+            "max_failures = 2\n",
+            "restart_on_kernel = { all = [\"SSV6XXX_SDIO\", \" failed (-\"], count = 2, within_s = 60, arg = \"reload\" }\n",
+        );
+    let mut s = Supervisor::with_probe(Config::parse(&text).unwrap(), "a", 0, Box::new(|_| true));
+    let (mut sp, mut wd) = (FakeSpawner::default(), FakeWatchdog::default());
+    s.tick(0, &mut sp, &mut wd);
+    s.tick(2_000, &mut sp, &mut wd);
+    done(&mut s, &mut sp, &mut wd, 10_000);
+    assert!(pid_of(&s, "netd").is_some());
+    sp.spawned.clear();
+    (s, sp, wd)
+}
+
+/// The driver script ends well at `now`.
+fn done(s: &mut Supervisor, sp: &mut FakeSpawner, wd: &mut FakeWatchdog, now: u64) {
+    let pid = pid_of(s, "wifi-driver").expect("the script runs");
+    s.on_exit(pid, Exit::Code(0), now);
+    s.tick(now, sp, wd);
+    assert_eq!(state(s, "wifi-driver"), State::Done);
+}
+
+/// The driver script's starts since [`wifi_up`].
+fn loads(sp: &FakeSpawner) -> Vec<&[String]> {
+    let it = sp.spawned.iter().filter(|x| x.0 == "wifi-driver");
+    it.map(|x| x.1.as_slice()).collect()
+}
+
+fn die(s: &mut Supervisor, now: u64) {
+    s.on_kernel(DIED, now);
+    s.on_kernel(DIED, now + 1_270);
+}
+
+#[test]
+fn a_dead_driver_is_loaded_again_at_once() {
+    let (mut s, mut sp, mut wd) = wifi_up();
+    s.on_kernel(DIED, 482_000);
+    s.tick(482_000, &mut sp, &mut wd);
+    assert!(loads(&sp).is_empty(), "one missed answer may be only that");
+    s.on_kernel(DIED, 483_270);
+    s.tick(483_270, &mut sp, &mut wd);
+    assert_eq!(loads(&sp).len(), 1);
+    assert_eq!(loads(&sp)[0].last().unwrap(), "reload");
+    // The old driver's last words while it is taken down ask for nothing more.
+    die(&mut s, 484_000);
+    done(&mut s, &mut sp, &mut wd, 491_000);
+    die(&mut s, 491_100);
+    s.tick(700_000, &mut sp, &mut wd);
+    assert_eq!(loads(&sp).len(), 1);
+}
+
+#[test]
+fn a_failed_reload_is_tried_again_as_a_reload() {
+    let (mut s, mut sp, mut wd) = wifi_up();
+    die(&mut s, 100_000);
+    s.tick(102_000, &mut sp, &mut wd);
+    let pid = pid_of(&s, "wifi-driver").unwrap();
+    s.on_exit(pid, Exit::Code(1), 130_000);
+    s.tick(131_000, &mut sp, &mut wd);
+    assert_eq!(loads(&sp).len(), 2);
+    assert_eq!(loads(&sp)[1].last().unwrap(), "reload");
+}
+
+#[test]
+fn a_driver_that_keeps_dying_is_loaded_less_and_less_often() {
+    let (mut s, mut sp, mut wd) = wifi_up();
+    let mut now = 100_000;
+    let mut waits = Vec::new();
+    for _ in 0..9 {
+        die(&mut s, now);
+        now += 1_270;
+        let from = now;
+        // It says no more after that; the wait must not forget it.
+        while !matches!(state(&s, "wifi-driver"), State::Running { .. }) {
+            now = s.tick(now, &mut sp, &mut wd).min(now + 5_000);
+        }
+        waits.push((now - from) / 60_000);
+        done(&mut s, &mut sp, &mut wd, now + 8_000);
+        now += 11_000;
+    }
+    assert_eq!(waits, [0, 0, 1, 3, 7, 15, 31, 59, 59]);
+    // Quiet for long enough: at once again.
+    now += 3 * 3_600_000;
+    die(&mut s, now);
+    s.tick(now + 1_270, &mut sp, &mut wd);
+    assert_eq!(loads(&sp).len(), 10);
+}
+
+#[test]
+fn errors_far_apart_are_no_dead_driver() {
+    let (mut s, mut sp, mut wd) = wifi_up();
+    for i in 1..20 {
+        s.on_kernel(DIED, i * 100_000);
+        s.tick(i * 100_000, &mut sp, &mut wd);
+    }
+    assert!(loads(&sp).is_empty());
+}
+
+#[test]
+fn restart_on_kernel_config_validation() {
+    let ok = "[supervisor]\nsocket = \"/s\"\n[supervisor.log]\nram_dir = \"/r\"\nkmsg = true\n[[service]]\nname = \"w\"\nexec = [\"/w\"]\noneshot = true\nrestart_on_kernel = { all = [\"x\"], count = 2, within_s = 60, arg = \"reload\" }\n";
+    Config::parse(ok).unwrap();
+    for (a, b) in [
+        ("kmsg = true\n", ""),
+        ("oneshot = true\n", ""),
+        ("all = [\"x\"]", "all = []"),
+        ("all = [\"x\"]", "all = [\"\"]"),
+        ("count = 2", "count = 0"),
+    ] {
+        assert!(Config::parse(&ok.replace(a, b)).is_err(), "{a} -> {b}");
+    }
+}
+
+/// The shipped rule on what the kernel really says.
+#[test]
+fn the_shipped_rule_knows_a_dead_driver_from_a_healthy_one() {
+    let c = Config::parse(include_str!(
+        "../../os/board/a800s/rootfs_overlay/etc/dtt/services.toml"
+    ))
+    .unwrap();
+    let w = c.services.iter().find(|s| s.name == "wifi-driver").unwrap();
+    let k = w.restart_on_kernel.as_ref().unwrap();
+    for dead in [
+        DIED,
+        "SSV6XXX_SDIO mmc1:0001:1: sdio write failed (-1)",
+        "SSV6XXX_SDIO mmc1:0001:1: sdio read reg write address failed (-110)",
+    ] {
+        assert!(k.matches(dead), "{dead}");
+    }
+    // Every healthy boot has these.
+    for well in [
+        "SSV6XXX_SDIO mmc1:0001:1: vendor = 0x3030 device = 0x3030",
+        "SSV6XXX_SDIO mmc1:0001:1: dataIOPort 0x10000 regIOPort 0x10020",
+        ">> [sdmmc_1] Err: #Cmd_52 (0x80000C08)=>(E: 0x0010)(S: 0xFFFFFFFF)__(L:920)",
+        "HW scan complete",
+    ] {
+        assert!(!k.matches(well), "{well}");
+    }
+}

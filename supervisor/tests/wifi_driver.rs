@@ -76,3 +76,20 @@ fn the_config_is_bound_before_the_driver_loads() {
         "not in /run/dtt, where group dtt-ctl may make files"
     );
 }
+
+/// `reload`: netd is started again whatever comes of it (it is critical: left stopped, the
+/// board would be reset), and the driver goes before it is loaded.
+#[test]
+fn a_reload_always_starts_netd_again() {
+    let s = script();
+    let main = &s[s.find("\nif [ \"${1:-}\" = reload ]; then\n").unwrap()..];
+    let trap = main
+        .find("trap 'dtt-supervisor ctl start netd > /dev/null' EXIT")
+        .unwrap();
+    let unload = main.find("\tunload || exit 1\n").unwrap();
+    let fi = main.find("\nfi\n").unwrap();
+    let load = main
+        .find("/bin/sh /customer/.vendor/wifi-driver.sh")
+        .unwrap();
+    assert!(trap < unload && unload < fi && fi < load);
+}

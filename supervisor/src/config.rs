@@ -263,6 +263,30 @@ pub struct ServiceSpec {
     /// for a recorder: its group holds what the vendor bring-up started, once per boot.
     #[serde(default)]
     pub kill_group_on_exit: bool,
+    /// For a oneshot that loads a driver: kernel messages that mean the driver has died. The
+    /// oneshot then runs again with `arg` appended ([`crate::core::KernelTrouble`]). Needs
+    /// `[supervisor.log] kmsg`, whose reader sees the messages.
+    #[serde(default)]
+    pub restart_on_kernel: Option<RestartOnKernel>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestartOnKernel {
+    /// A message counts when it has all of these in it.
+    pub all: Vec<String>,
+    /// This many messages ...
+    pub count: usize,
+    /// ... within this many seconds.
+    pub within_s: u64,
+    /// Appended to `exec` for that run and its retries.
+    pub arg: String,
+}
+
+impl RestartOnKernel {
+    pub fn matches(&self, text: &str) -> bool {
+        self.all.iter().all(|w| text.contains(w.as_str()))
+    }
 }
 
 fn default_restart() -> Restart {
@@ -406,6 +430,25 @@ impl Config {
                     "{}: reboot_on_exit needs restart = \"never\", and no oneshot or on_demand",
                     s.name
                 ));
+            }
+            if let Some(k) = &s.restart_on_kernel {
+                if !s.oneshot
+                    || k.all.is_empty()
+                    || k.all.iter().any(String::is_empty)
+                    || k.count == 0
+                    || k.within_s == 0
+                {
+                    return Err(format!(
+                        "{}: restart_on_kernel needs a oneshot, words in `all`, count and within_s",
+                        s.name
+                    ));
+                }
+                if !self.supervisor.log.as_ref().is_some_and(|l| l.kmsg) {
+                    return Err(format!(
+                        "{}: restart_on_kernel needs [supervisor.log] kmsg = true",
+                        s.name
+                    ));
+                }
             }
             if s.boot_if_file.is_some() && !s.on_demand {
                 return Err(format!("{}: boot_if_file needs on_demand", s.name));

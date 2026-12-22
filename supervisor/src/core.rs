@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::config::{Config, Restart, ServiceSpec, SupervisorConfig, signal_number};
+use crate::config::{
+    Config, Restart, RestartOnKernel, ServiceSpec, SupervisorConfig, signal_number,
+};
 
 pub trait Spawner {
     /// Starts `exec` for service `spec`; returns the pid (also its process group).
@@ -73,6 +75,61 @@ impl State {
     }
 }
 
+/// Counts the kernel messages that mean a service's driver has died (`restart_on_kernel`) and
+/// says when to load it again: at once the first time, then not more often than after 1, 2, 4 …
+/// 60 minutes, so a broken chip does not keep the camera busy. An hour without one starts over.
+/// The trouble is remembered over that wait: a dead driver can fall silent (CAMERA-ISSUES A61).
+#[derive(Debug, Default)]
+pub struct KernelTrouble {
+    seen: Vec<u64>,
+    due: bool,
+    /// The last run asked for by this, and the wait after it.
+    last: Option<u64>,
+    gap: u64,
+    /// The service's driver was loaded (its oneshot was done) at this time.
+    loaded: u64,
+}
+
+/// Messages this soon after the driver was loaded are the old one's last.
+const KERNEL_SETTLE_MS: u64 = 2_000;
+const KERNEL_GAP_MS: (u64, u64) = (60_000, 3_600_000);
+
+impl KernelTrouble {
+    fn message(&mut self, spec: &RestartOnKernel, now: u64) {
+        if now < self.loaded + KERNEL_SETTLE_MS {
+            return;
+        }
+        self.seen.retain(|t| now - t <= spec.within_s * 1000);
+        self.seen.push(now);
+        self.due |= self.seen.len() >= spec.count;
+    }
+
+    /// When the driver is to be loaded again; `None`: nothing is wrong.
+    fn at(&self) -> Option<u64> {
+        self.due
+            .then(|| self.last.map_or(0, |l| l.saturating_add(self.gap)))
+    }
+
+    fn restarting(&mut self, now: u64) {
+        let (least, most) = KERNEL_GAP_MS;
+        let again = self.last.is_some_and(|l| now - l < most + self.gap);
+        self.gap = if again {
+            (self.gap * 2).min(most)
+        } else {
+            least
+        };
+        self.last = Some(now);
+        self.due = false;
+        self.seen.clear();
+    }
+
+    fn loaded(&mut self, now: u64) {
+        self.loaded = now;
+        self.due = false;
+        self.seen.clear();
+    }
+}
+
 #[derive(Debug)]
 pub struct Service {
     pub spec: ServiceSpec,
@@ -98,6 +155,9 @@ pub struct Service {
     /// A `stop` request holds it: when (ms) and the reason given, if any. Cleared by
     /// `start` and `restart`. `status` reports it, so the screen can say why recording paused.
     pub stop_request: Option<(u64, Option<String>)>,
+    kernel: KernelTrouble,
+    /// Run with `restart_on_kernel.arg` until it succeeds.
+    reload: bool,
 }
 
 /// How often a first-start gate looks for its `wait_for_file` (ms).
@@ -181,6 +241,8 @@ impl Supervisor {
                     ready_since: None,
                     down_since: None,
                     stop_request: None,
+                    kernel: KernelTrouble::default(),
+                    reload: false,
                 }
             })
             .collect();
@@ -301,8 +363,13 @@ impl Supervisor {
     }
 
     fn start(&mut self, i: usize, now: u64, sp: &mut dyn Spawner) {
-        let exec = self.exec_for(&self.services[i].spec);
+        let mut exec = self.exec_for(&self.services[i].spec);
         let s = &mut self.services[i];
+        if s.reload
+            && let Some(k) = &s.spec.restart_on_kernel
+        {
+            exec.push(k.arg.clone());
+        }
         // Due to run from now on: a spawn failure keeps it down from here.
         s.down_since.get_or_insert(now);
         match sp.spawn(&s.spec, &exec) {
@@ -392,6 +459,8 @@ impl Supervisor {
                     Self::after_failure(s, now)
                 } else if success && s.spec.oneshot {
                     s.done_once = true;
+                    s.reload = false;
+                    s.kernel.loaded(now);
                     State::Done
                 } else {
                     State::Stopped
@@ -425,11 +494,50 @@ impl Supervisor {
     }
 
     /// Advances timers; returns the time of the next deadline (ms).
+    /// A kernel message of level warning or worse. Only a loaded driver can die: what the
+    /// kernel says while the oneshot runs is its own doing.
+    pub fn on_kernel(&mut self, text: &str, now: u64) {
+        for s in &mut self.services {
+            if let Some(k) = &s.spec.restart_on_kernel
+                && s.state == State::Done
+                && k.matches(text)
+            {
+                s.kernel.message(k, now);
+            }
+        }
+    }
+
+    /// Runs the oneshots again whose driver has died; the time of the next one that has to wait.
+    fn reload_dead_drivers(&mut self, now: u64) -> Option<u64> {
+        let mut next = None;
+        for s in &mut self.services {
+            let Some(at) = s.kernel.at().filter(|_| s.state == State::Done) else {
+                continue;
+            };
+            if at > now {
+                next = Some(next.map_or(at, |n: u64| n.min(at)));
+                continue;
+            }
+            eprintln!(
+                "dtt-supervisor: {}: the kernel says its driver died, loading it again",
+                s.spec.name
+            );
+            s.kernel.restarting(now);
+            s.reload = true;
+            s.failures = 0;
+            s.state = State::Waiting;
+        }
+        next
+    }
+
     pub fn tick(&mut self, now: u64, sp: &mut dyn Spawner, wd: &mut dyn Watchdog) -> u64 {
         let mut next = now + 60_000;
         if self.shutting_down {
             self.shutdown_step(now, sp);
         } else {
+            if let Some(at) = self.reload_dead_drivers(now) {
+                next = next.min(at);
+            }
             for i in 0..self.services.len() {
                 let due = match self.services[i].state {
                     State::Waiting => true,
