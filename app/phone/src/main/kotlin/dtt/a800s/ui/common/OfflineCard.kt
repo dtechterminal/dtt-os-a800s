@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -60,6 +62,22 @@ fun OfflineCard(note: OfflineNote, modifier: Modifier = Modifier, extra: String?
         note.detail?.let { Txt(it, style = BoardText.rowSub, color = s.onSurfaceVariant) }
         extra?.let { Txt(it, style = BoardText.rowSub, color = s.onSurfaceVariant) }
         BigButton(note.action.label, offlineAction(note), Modifier.padding(top = 4.dp), tonal = true)
+    }
+}
+
+/** [OfflineCard] in one line, where the screen needs its height for something else: what, and the button. */
+@Composable
+fun OfflineRow(note: OfflineNote, modifier: Modifier = Modifier) {
+    val s = MaterialTheme.colorScheme
+    Row(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(s.surfaceContainerHigh).padding(start = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Txt(note.title, style = BoardText.rowSub, color = s.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Box(
+            Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = offlineAction(note)).padding(horizontal = 14.dp),
+            contentAlignment = Alignment.Center,
+        ) { Txt(note.action.label, style = Dt.style(13.5f, 600), color = s.primary, maxLines = 1) }
     }
 }
 

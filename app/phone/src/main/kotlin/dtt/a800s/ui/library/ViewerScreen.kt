@@ -77,6 +77,7 @@ import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.LocalFixedColors
 import dtt.a800s.ui.theme.Txt
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -105,7 +106,7 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
     val impact = c?.let { impactOffset(it, ui.place) }
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            Pictures(ui, c, statusTop + 234.dp, statusTop, onBack, onPack = vm::incidentPack, onPlay = { side -> vm.play(side) }, onPlayerError = { vm.stopPlayback(it) })
+            Pictures(ui, c, statusTop + 234.dp, statusTop, onBack, onPack = vm::incidentPack, onPlay = { side -> vm.play(side) }, onFullQuality = { side, ms -> vm.play(side, fullQuality = true, fromMs = ms) }, onPlayerError = { vm.stopPlayback(it) })
             c?.durationS?.let { Timeline(it, impact) }
             Column(
                 Modifier.fillMaxWidth().weight(1f).padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = maxOf(28.dp, navBottom + 12.dp)),
@@ -168,6 +169,7 @@ private fun Pictures(
     onBack: () -> Unit,
     onPack: () -> Unit,
     onPlay: (CameraSide) -> Unit,
+    onFullQuality: (CameraSide, fromMs: Long) -> Unit,
     onPlayerError: (String) -> Unit,
 ) {
     val fixed = LocalFixedColors.current
@@ -179,7 +181,13 @@ private fun Pictures(
             ClipVideo(
                 file, pb.startMs, "$which video" + if (pb.lowRes) ", preview quality" else "", onPlayerError,
                 Modifier.fillMaxSize().padding(top = statusTop + 60.dp),
-            )
+            ) { ms ->
+                // The camera burns its stamp into the full files only; the preview copy is clean.
+                if (pb.lowRes && c != null) {
+                    Stamp(c.localTime.plusNanos(ms * 1_000_000), ui.speedAt(ms), Modifier.align(Alignment.BottomStart).padding(start = 8.dp, bottom = 56.dp))
+                    PreviewPill(onClick = { onFullQuality(pb.side, ms) }, Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 56.dp))
+                }
+            }
         } else {
             JpegImage(ui.front, contentDescription = "Front camera, first frame", modifier = Modifier.fillMaxSize())
         }
@@ -207,7 +215,7 @@ private fun Pictures(
             when {
                 pb != null && pb.fetching -> {
                     val pct = pb.fraction?.let { " ${(it * 100).roundToInt()} %" } ?: ""
-                    val what = if (pb.side == CameraSide.FRONT) (if (pb.lowRes) "front preview" else "front") else "rear"
+                    val what = if (pb.side == CameraSide.FRONT) (if (pb.lowRes) "front preview" else "full-quality front") else "rear"
                     FetchingNote("Getting the $what from the camera…$pct", Modifier.padding(top = statusTop))
                 }
                 CameraSide.FRONT in ui.playable -> PictureIconButton(
@@ -229,6 +237,41 @@ private fun Pictures(
                 Txt(Format.g(g), style = Dt.style(12f, 700), color = fixed.onScrim)
             }
         }
+    }
+}
+
+/** The camera's stamp drawn over the preview copy: the speed from the GPS log, when there is one, and the time. */
+@Composable
+private fun Stamp(at: LocalDateTime, speedKmh: Double?, modifier: Modifier) {
+    val fixed = LocalFixedColors.current
+    Row(
+        modifier.clip(RoundedCornerShape(8.dp)).background(fixed.pictureButton).padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (speedKmh != null) Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Txt("${speedKmh.roundToInt()}", style = Dt.style(20f, 800, tabular = true), color = fixed.onScrim, modifier = Modifier.alignByBaseline())
+            Txt("km/h", style = Dt.style(11f, 500), color = fixed.onScrim, modifier = Modifier.alignByBaseline())
+        }
+        Column {
+            Txt(at.format(STAMP_TIME), style = Dt.style(13f, 700, tabular = true), color = fixed.onScrim, maxLines = 1)
+            Txt(at.format(STAMP_DATE), style = Dt.style(10f, 500), color = fixed.onScrim, maxLines = 1)
+        }
+    }
+}
+
+/** As the camera writes them. */
+private val STAMP_TIME = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ENGLISH)
+private val STAMP_DATE = DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.ENGLISH)
+
+/** Says that this is the preview copy; a tap plays the camera's own file from the same place. */
+@Composable
+private fun PreviewPill(onClick: () -> Unit, modifier: Modifier) {
+    val fixed = LocalFixedColors.current
+    Box(modifier.height(48.dp).clickable(role = Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
+        Txt(
+            "Preview · Play full quality", style = Dt.style(12f, 600), color = fixed.onScrim, maxLines = 1,
+            modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(fixed.pictureButton).padding(horizontal = 10.dp, vertical = 6.dp),
+        )
     }
 }
 

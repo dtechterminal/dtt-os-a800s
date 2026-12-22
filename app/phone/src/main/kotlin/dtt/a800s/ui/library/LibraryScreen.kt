@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +60,7 @@ import dtt.a800s.transfer.Destination
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.common.OfflineCard
+import dtt.a800s.ui.common.OfflineRow
 import dtt.a800s.ui.common.SavedFiles
 import dtt.a800s.ui.common.SubScreen
 import dtt.a800s.ui.common.rememberUserGate
@@ -74,10 +76,11 @@ import java.time.ZoneId
 /**
  * Library board: filter chips, clips grouped by drive in a three-column grid of thumbnails, Select /
  * Done, and the floating selection bar (save, save to gallery, share, delete behind the S9 check, clear). The board's
- * search button is left out: the app has no clip search.
+ * search button is left out: the app has no clip search. The button beside Select shows the same
+ * clips on a time axis instead ([TimelineView]).
  */
 @Composable
-fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, onOpen: (String) -> Unit) {
+fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, onOpen: (id: String, atS: Double?) -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
     // S9: deleting from the camera needs the phone's biometric or screen lock.
@@ -107,8 +110,14 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
         onBack = if (ui.selecting) vm::clearSelection else onBack,
         scroll = false,
         actions = {
+            if (!ui.selecting) IconButton(onClick = { haptics.perform(HapticEvent.Tick); vm.setTimeline(!ui.asTimeline) }, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    if (ui.asTimeline) BoardIcons.Tiles else BoardIcons.Timeline,
+                    contentDescription = if (ui.asTimeline) "Show as grid" else "Show as timeline", modifier = Modifier.size(22.dp),
+                )
+            }
             // Saving, sharing and deleting need the camera.
-            if (ui.offline == null) Box(
+            if (ui.offline == null && !ui.asTimeline) Box(
                 Modifier.padding(end = 4.dp).height(44.dp).clip(RoundedCornerShape(22.dp))
                     .clickable(role = Role.Button) { haptics.perform(HapticEvent.Tick); vm.setSelecting(!ui.selecting) }
                     .padding(horizontal = 14.dp),
@@ -140,7 +149,12 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
                     modifier = Modifier.fillMaxWidth().padding(top = 48.dp),
                 )
             }
-            LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp)) {
+            if (ui.asTimeline) {
+                Column {
+                    if (offline != null) OfflineRow(offline, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
+                    if (ui.timeline.isNotEmpty()) TimelineView(ui.timeline, ui.filter, vm.thumbs, onOpen)
+                }
+            } else LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp)) {
                 if (offline != null) {
                     item(key = LibraryRows.OFFLINE) { OfflineCard(offline, Modifier.padding(top = 4.dp, bottom = 8.dp), extra = offlineExtra(ui)) }
                     if (ui.saved.isNotEmpty()) {
@@ -163,7 +177,7 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
                                 Tile(
                                     c, tileShape(r, col, tiles.size), selected = c.id in ui.selected, selecting = ui.selecting,
                                     picture = rememberThumb(vm.thumbs, c),
-                                    onClick = { if (ui.selecting) { haptics.perform(HapticEvent.Tick); vm.toggle(c.id) } else onOpen(c.id) },
+                                    onClick = { if (ui.selecting) { haptics.perform(HapticEvent.Tick); vm.toggle(c.id) } else onOpen(c.id, null) },
                                     onLongClick = { haptics.perform(HapticEvent.LongPress); vm.toggle(c.id) },
                                     modifier = Modifier.weight(1f),
                                 )
@@ -302,13 +316,7 @@ private fun Tile(
         } else {
             Image(picture, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
-        if (c.category != ClipCategory.PHOTO && c.durationS != null) {
-            Txt(
-                Format.clipDuration(c.durationS), style = Dt.style(11f, 700, tabular = true), color = fixed.onScrim, maxLines = 1,
-                modifier = Modifier.align(Alignment.BottomStart).padding(5.dp).clip(RoundedCornerShape(8.dp)).background(fixed.scrim)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            )
-        }
+        KindBadge(c, Modifier.align(Alignment.BottomStart).padding(5.dp))
         if (selected) {
             Box(Modifier.fillMaxSize().border(4.dp, s.primary, shape))
             Box(Modifier.align(Alignment.TopEnd).padding(5.dp).size(24.dp).clip(CircleShape).background(s.primary), contentAlignment = Alignment.Center) {
@@ -319,6 +327,25 @@ private fun Tile(
                 Icon(BoardIcons.Bolt, contentDescription = null, tint = fixed.eventIcon, modifier = Modifier.size(14.dp))
             }
         }
+    }
+}
+
+/**
+ * What a tile is: a dark badge with Play and the length on a video (Play alone while the length is
+ * not known), a white one with a camera on a photo.
+ */
+@Composable
+private fun KindBadge(c: Clip, modifier: Modifier) {
+    val fixed = LocalFixedColors.current
+    val photo = c.category == ClipCategory.PHOTO
+    val ink = if (photo) fixed.scrim else fixed.onScrim
+    val text = if (photo) "Photo" else c.durationS?.let(Format::clipDuration)
+    Row(
+        modifier.clip(RoundedCornerShape(8.dp)).background(if (photo) fixed.onScrim else fixed.scrim).padding(horizontal = 5.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(if (photo) BoardIcons.Photo else BoardIcons.Play, contentDescription = null, tint = ink, modifier = Modifier.size(12.dp))
+        if (text != null) Txt(text, style = Dt.style(11f, 700, tabular = true), color = ink, maxLines = 1)
     }
 }
 

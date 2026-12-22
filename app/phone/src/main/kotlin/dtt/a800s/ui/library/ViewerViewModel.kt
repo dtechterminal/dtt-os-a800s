@@ -53,6 +53,8 @@ data class ViewerUi(
     val gone: Boolean = false,
     /** Where the clip was recorded, from the GPS logs (null: no fix near the clip's time). */
     val place: TrackGeo.ClipPlace? = null,
+    /** When [clip] began, Unix seconds. */
+    val startS: Long? = null,
     /** Not connected (A35): the clip loads once the camera is back. */
     val offline: OfflineNote? = null,
     /** Playing (or fetching to play) one camera of the clip; null: the thumbnails show. */
@@ -61,12 +63,22 @@ data class ViewerUi(
     /** Cameras that can play, front first. */
     val playable: List<CameraSide> get() = clip?.let(ClipPlayback::sides).orEmpty()
     val locked: Boolean get() = clip?.protected == true
+    /** km/h [positionMs] into the clip, from the GPS log; null: no fix with a speed at that time. */
+    fun speedAt(positionMs: Long): Double? {
+        val from = startS ?: return null
+        val p = place?.takeIf { !it.parked } ?: return null
+        return TrackGeo.at(p.segment, from + positionMs / 1000, SPEED_GAP_S)?.speed
+    }
+
     /** "Not an event" moves EV and MK clips back to Normal (UI-8, API §9.2). */
     val canUnlock: Boolean get() = clip != null && (clip.type == "EV" || clip.type == "MK") && Feature.NOT_EVENT in features
     /** Lock a normal clip: mark the moment it was recorded (UI-8, API §9.1). */
     val canLock: Boolean get() = clip?.category == ClipCategory.NORMAL && Feature.MOMENTS in features
     val canPack: Boolean get() = clip?.hashed == true && Feature.INCIDENT in features
 }
+
+/** The stamp and the GPS log agree to about a second; further off, no speed is better than a wrong one. */
+private const val SPEED_GAP_S = 2L
 
 /** The Viewer's player: which camera, the fetch, then the phone's copy to play. */
 data class PlaybackUi(
@@ -152,7 +164,7 @@ class ViewerViewModel(
                     return@launch
                 }
                 found = library?.clips?.withKnownLength(session.paired.value?.cameraId, found) ?: found
-                _ui.update { it.copy(clip = found) }
+                _ui.update { it.copy(clip = found, startS = startOf(found).epochSecond) }
                 if (atS != null && _ui.value.playback == null) play(CameraSide.FRONT)
                 pictures(found)
             } catch (e: CameraApiException) {
@@ -178,14 +190,14 @@ class ViewerViewModel(
     /**
      * Plays [side]: fetches its file to the phone if it isn't there yet (progress in
      * [PlaybackUi.fraction]), then [PlaybackUi.file] is ready for the player. Another call
-     * replaces the one before.
+     * replaces the one before. [fromMs]: where to start; null: where the screen was opened at.
      */
-    fun play(side: CameraSide = CameraSide.FRONT, fullQuality: Boolean = false) {
+    fun play(side: CameraSide = CameraSide.FRONT, fullQuality: Boolean = false, fromMs: Long? = null) {
         val c = _ui.value.clip ?: return
         val cache = player ?: return
         val src = ClipPlayback.source(c, side, fullQuality) ?: return
         val growing = c.files.any { it.camera == side && it.growing }
-        val startMs = (ClipPlayback.startS(atS, c.durationS) * 1000).toLong()
+        val startMs = (ClipPlayback.startS(fromMs?.let { it / 1000.0 } ?: atS, c.durationS) * 1000).toLong()
         playJob?.cancel()
         _ui.update { it.copy(playback = PlaybackUi(side, src.lowRes, startMs = startMs)) }
         playJob = viewModelScope.launch {

@@ -79,7 +79,7 @@ object Routes {
     @Serializable data object Home : NavKey
     @Serializable data object Live : NavKey
     @Serializable data class Library(val category: String? = null) : NavKey
-    /** One clip; [atS]: open it playing from this point (a Performance result's run, seconds into the clip). */
+    /** One clip; [atS]: open it playing from this point (a Performance result's run, the Library timeline's line; seconds into the clip). */
     @Serializable data class Viewer(val clipId: String, val atS: Double? = null) : NavKey
     @Serializable data object Trips : NavKey
     /** One trip, by its start in Unix seconds (trips are recomputed from the GPS logs). */
@@ -204,8 +204,8 @@ fun AppNav(
                     LiveScreen(viewModel { LiveViewModel(session, c.repository.holdingWifiForLive(c.liveWifi, "phone live"), c.phoneHeat.readings(), c.library.thumbs::trimMemory) }, ::back)
                 }
                 entry<Routes.Library> { k ->
-                    val vm = viewModel { LibraryViewModel(k.category?.let(ClipCategory::fromWire), c.repository, session, c.trips, c.files, c.library.clips, transfers = c.transfers, thumbs = c.library.thumbs) }
-                    LibraryScreen(vm, c.files, ::back) { go(Routes.Viewer(it)) }
+                    val vm = viewModel { LibraryViewModel(k.category?.let(ClipCategory::fromWire), c.repository, session, c.trips, c.files, c.library.clips, transfers = c.transfers, thumbs = c.library.thumbs, prefs = c.prefs) }
+                    LibraryScreen(vm, c.files, ::back) { id, atS -> go(Routes.Viewer(id, atS)) }
                 }
                 entry<Routes.Viewer> { k ->
                     val vm = viewModel {
