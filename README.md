@@ -35,6 +35,7 @@ simulation.
 
 ## Contents
 
+- [Why update from stock](#why-update-from-stock)
 - [Features](#features)
 - [Screenshots](#screenshots)
 - [Install](#install)
@@ -46,18 +47,71 @@ simulation.
 - [Licence](#licence)
 - [Trademarks](#trademarks)
 
+## Why update from stock
+
+The A800S has a good sensor, GPS, a speaker, a screen and Wi-Fi. The stock software uses them to
+record, and little else. DTT OS keeps the 4K front and 1080p rear recording and puts the rest to work.
+
+**The short version**
+
+- 🚗 **Your dash cam on the car's screen.** Live front and rear video in Android Auto, beside the map
+  or in full screen.
+- ⏱️ **A performance meter you already own.** 0–100 km/h, ¼ mile, braking and laps, from ten GPS
+  positions a second instead of stock's two.
+- 🚨 **Speed cameras called out in time**, in English or Hindi, from the camera's own speaker.
+- 🗺️ **Find a clip by when or where it happened:** a timeline with pictures, trips on a map, and every
+  clip near a place you tap. A full 4K clip starts playing while it still downloads.
+- 🔒 **Yours alone.** No account, no cloud, no tracking. No telnet left running, and a password that
+  can't be guessed.
+
+| | Stock (2.2.31ww) | DTT OS | |
+|---|---|---|:-:|
+| **Recording** | 4K front, 1080p rear | The same, from our own open recorder | 🟡 |
+| **Rear camera** | – | Nothing in DTT OS switches it off: not heat, not a full card, not parking | ✅ |
+| **Proof of an event** | Event clips | Event clips hashed as they are written and signed by the camera, so an edit shows | 🟡 |
+| **On your clips** | 70mai's logo above the date | The DTT OS mark or none; speed and place if you want them | ✅ |
+| **Camera screen** | The stock menus | Live, Speed, Clock or Off while driving; any key saves the moment | ✅ |
+| **Live view** | In the 70mai app | In our app, with picture-in-picture; the phone keeps its own internet | ✅ |
+| **Android Auto** | Not offered | Live video and a rear-camera card | 🟡 |
+| **Performance timing** | Not offered | Acceleration, braking, ⅛ and ¼ mile, laps, with graphs and export | 🟡 |
+| **Speed-camera alerts** | Not offered | Spoken and on screen; India's list plus OpenStreetMap | 🟡 |
+| **Finding a clip** | A list to download from, and a route page | Trips, timeline and *near a place*; 4K plays while it downloads | ✅ |
+| **Account** | The 70mai app asks you to sign in | None, and nothing leaves the camera and your phone | ✅ |
+| **Hotspot password** | 8 digits | 20 random characters, made on your camera | ✅ |
+| **Remote login** | Telnet at every boot; the same SSH host keys in both firmware versions we read | None | ✅ |
+| **Source code** | Closed | Open: [MIT or Apache-2.0](#licence) (the SigmaStar media drivers stay closed) | ✅ |
+
+✅ runs on our test camera · 🟡 built and running, with road or long-run checks still to finish
+([Status](#status)).
+
+<sub>Stock column: the 2.2.31ww firmware files, [70mai's A800S page](https://70mai.com/a800s), and for the
+sign-in [70mai's own reply to users](https://dashcamtalk.com/forum/threads/70mais-privacy-policy.60705/).
+"Not offered" means that page doesn't list it.</sub>
+
+### What you give up
+
+- **Driver assistance.** Stock warns about lane departure and forward collision. DTT OS doesn't.
+- **Parking surveillance and time-lapse**, which stock offers with 70mai's hardwire kit. Our parking
+  guard is written but has not run on a camera yet; there is no time-lapse.
+- **The 70mai app**, and with it iPhone support. Our app is for Android 10 and newer.
+- **Possibly your warranty.** You can [go back to stock](#going-back-to-stock) whenever you like.
+
+If you depend on one of these today, stay on stock for now.
+
 ## Features
 
 ### 🎥 Recording you can trust
 - **`recorderd`**, our own recorder: front 4K H.265 and rear 1080p H.265 into power-safe
-  fragmented MP4, so a power cut loses at most the last half-second fragment, never the clip.
+  fragmented MP4. A power cut costs the last two to three seconds, never the clip (shown by
+  simulated cuts so far).
 - Loop recording, impact detection with locked **Event** clips, parking guard, and a
   hash-chained activity log of deletes, formats and settings changes.
 - **Incident packs:** event clips are hashed as they are written and signed by the camera, so you
   can show later that a clip was not edited.
 - The rear camera never turns off on its own: not for heat, parking, space or power.
-- Every image carries both recorders; the stock recorder stays the default while `recorderd` is
-  validated on the camera ([recorderd/README.md](recorderd/README.md)).
+- Every image carries both recorders. `recorderd` is what our test camera records with; the stock
+  recorder stays the default in the images until the last checks are done
+  ([recorderd/README.md](recorderd/README.md)).
 
 ### 📡 Live view on the phone
 - A still picture every few seconds on Home, live video on a tap: the camera's own low-resolution
@@ -84,6 +138,12 @@ simulation.
 - The phone keeps the list current (India: [netbus.in](https://netbus.in) plus OpenStreetMap) and
   sends it to the camera only when it changes ([speedcam/README.md](speedcam/README.md),
   [voice/README.md](voice/README.md)).
+
+### 🎞️ A library that finds the clip
+- By trip, on a **timeline** with a picture for every clip, or **near a place** you tap on the map.
+- Play at once from the small copy, or the full 4K file while it still downloads. Full screen, and
+  pinch to zoom.
+- The map under a clip follows the car as it plays.
 
 ### 🗺️ Trips and GPS
 - Trips, distance and hard braking, worked out **on your phone** from the camera's GPS logs, on
@@ -181,6 +241,9 @@ says how they are made.
      the Desktop Head Unit cannot connect; app/README.md "Desktop Head Unit" has the steps on a phone. -->
 
 ## Install
+
+> [!NOTE]
+> **The first public release isn't out yet.** Until then, [build from source](#build-from-source).
 
 Two parts: DTT OS goes onto the camera **once by SD card**; after that the app keeps both itself and
 the camera up to date from this repository's [GitHub Releases](https://github.com/dtechterminal/dtt-os-a800s/releases).
@@ -310,11 +373,14 @@ Each component's own README states its status, how to build and test it, and the
 
 | Part | State |
 |---|---|
-| Camera system (Phase 1) | Boots on a real camera from SD-card images: our init, Wi-Fi, API and display; the stock recorder records |
-| `recorderd` (Phase 2) | In every image behind a switch; front 4K and rear 1080p capture work on the camera; validation continues |
-| Android app | Tested end to end against a real camera on a phone, and against the simulated camera on an emulator |
-| Android Auto | Runs in the Desktop Head Unit against the simulated camera |
-| Updates and releases | Signing, packages and the release workflow are built and tested; over-the-air camera updates are still to be proven on a camera. Real releases start at 0.1.0 |
+| Camera system | Runs on our test camera every day: our init, Wi-Fi, API, screen, power and heat |
+| `recorderd` | Records front 4K and rear 1080p on our test camera. The drive of 20 December had choppy clips; the causes are fixed and a second drive is due. The images still start with the stock recorder unless it is switched on |
+| Android app | Runs on a phone (Galaxy S23 Ultra) with a real camera |
+| Android Auto | Ran in a real car on 20 December, with choppy video. The causes are fixed and a second drive is due |
+| Performance | 10 GPS positions a second measured on the camera; runs against a reference on the road are still to do |
+| Speed-camera alerts | Built and tested; the spoken distances still need checking on the road |
+| Parking guard, switching off with the ignition | Written and tested in simulation only |
+| Updates and releases | Signing, packages and the release workflow are built and tested; over-the-air camera updates are still to be proven on a camera. There is no public release yet: the first is 0.1.0 |
 
 <!-- TODO(owner): refresh this table at each release. -->
 
