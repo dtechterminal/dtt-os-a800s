@@ -269,7 +269,7 @@ esac
 [ -n "$VENC_LAYOUT" ] && echo "recorderd: venc_layout=$VENC_LAYOUT: how the NAL units are found in the encoded frames"
 # tune=KEY=VALUE[,KEY=VALUE...] in the switch file: the switches of the CPU work (--tune;
 # recorderd/README.md "Switches for the CPU work"), what recorderd leaves out to save CPU:
-#   ae=off|count|filter|pace   the vendor's exposure and white balance runs
+#   ae=off|count|pace|rest   the vendor's exposure and white balance runs
 #   display_fps=5..30          pictures a second on the camera's screen
 #   display_off_fps=5..30      the same under the opaque views
 #   engine_batch_ms=0..100     how long the engine lets inputs collect
@@ -286,7 +286,7 @@ tune_ok() {
 		item=${left%%,*}
 		left=${left#*,}
 		case $item in
-		ae=off | ae=count | ae=filter | ae=pace) ;;
+		ae=off | ae=count | ae=pace | ae=rest) ;;
 		display_fps=[5-9] | display_fps=[12][0-9] | display_fps=30) ;;
 		display_off_fps=[5-9] | display_off_fps=[12][0-9] | display_off_fps=30) ;;
 		engine_batch_ms=[0-9] | engine_batch_ms=[1-9][0-9] | engine_batch_ms=100) ;;

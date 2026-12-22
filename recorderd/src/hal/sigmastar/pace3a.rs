@@ -1,5 +1,5 @@
-//! The vendor's exposure (AE) and white balance (AWB) runs: counted, filtered, or paced in
-//! steady light (`ae` of [`crate::tune`]; README "Exposure runs").
+//! The vendor's exposure (AE) and white balance (AWB) runs: counted, paced in steady light, or
+//! at rest in it (`ae` of [`crate::tune`]; README "Exposure runs").
 //!
 //! `libcus3a.so` runs both algorithms on its thread `3A_Proc` for every front frame, under its
 //! one lock. It has two slots per algorithm, each a set of five words ([`Iface`]). Installed,
@@ -54,10 +54,20 @@ const EVERY: u64 = 3;
 const AWB_US: u64 = 200_000;
 /// The vendor's AWB computes in every third call of its run.
 const AWB_CALLS: u32 = 3;
-/// `filter`: results let through after an install and after a [`Pace3a::hold`].
-const PASS_FIRST: u32 = 10;
-/// `filter`: equal results held back in a row.
-const FILTER_ROW: u32 = 29;
+/// `rest`: runs in a row with the exposure within 2 %, paced ones among them, before AE and
+/// AWB rest: about two seconds after pacing began.
+const REST_RUNS: u32 = QUIET_RUNS + 20;
+/// At rest every so many frames have a run of both.
+const REST_EVERY: u64 = 30;
+/// At rest the brightness is looked at every so many frames, as often as pacing has runs.
+const LOOK_EVERY: u64 = 3;
+/// Equal looks in a row after which the statistics count as standing still: no picture of a
+/// sensor has the same histogram twice.
+const STALE_LOOKS: u32 = 4;
+/// No rest for this long after statistics that stood still or could not be read.
+const STALE_US: u64 = 60_000_000;
+/// Brightness classes of the statistics.
+pub const CLASSES: usize = 128;
 /// Without an AE run for this long after a switch back, while the library sees frames, pacing
 /// ends until the next start of the front.
 const GUARD_US: u64 = 500_000;
@@ -115,6 +125,48 @@ pub trait Cus3a: Send + Sync {
     fn now_us(&self) -> u64;
     /// Lets this thread sleep.
     fn sleep_us(&self, us: u64);
+    /// The picture's brightness as the ISP counted it last: pixels per class, dark first.
+    /// `false`: not to be had.
+    fn brightness(&self, classes: &mut [u16; CLASSES]) -> bool;
+}
+
+/// A picture's brightness, to compare others with.
+struct Light {
+    /// Share of the pixels in this class or a darker one.
+    below: [f32; CLASSES],
+    /// In classes.
+    mean: f32,
+}
+
+impl Light {
+    /// `None`: nothing was counted.
+    fn of(h: &[u16; CLASSES]) -> Option<Self> {
+        let all: u32 = h.iter().map(|n| u32::from(*n)).sum();
+        if all == 0 {
+            return None;
+        }
+        let mut sum = 0u32;
+        let mut below = [0.0; CLASSES];
+        for (b, n) in below.iter_mut().zip(h) {
+            sum += u32::from(*n);
+            *b = sum as f32 / all as f32;
+        }
+        let mean = below.iter().map(|b| 1.0 - b).sum();
+        Some(Self { below, mean })
+    }
+
+    /// How far the pixels of one picture are from those of the other, in classes on average:
+    /// a picture that is all a class brighter has 1, and so has one where a tenth is ten
+    /// classes brighter. Unlike the means it does not let bright and dark spots cancel out.
+    fn far(&self, other: &Self) -> f32 {
+        let pairs = self.below.iter().zip(&other.below);
+        pairs.map(|(a, b)| (a - b).abs()).sum()
+    }
+
+    /// How far is a change: 3 % of the brightness, and a quarter of a class in the dark.
+    fn limit(&self) -> f32 {
+        0.25 + self.mean * 0.03
+    }
 }
 
 /// Why the vendor's algorithms run as they are.
@@ -226,8 +278,31 @@ enum Phase {
     Full,
     /// AE's run is left out until then.
     Parked { until: u64 },
+    /// The same for longer, with looks at the brightness meanwhile.
+    Resting { until: u64 },
     /// AE is back in since then, `runs` runs had been before.
     Awake { since: u64, runs: u32 },
+}
+
+/// The light a rest began in.
+struct Rest {
+    light: Light,
+    /// AWB's gains.
+    gains: [u32; 3],
+    /// The last look, and how many in a row were the same.
+    last: [u16; CLASSES],
+    same: u32,
+}
+
+/// What a look found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    /// The light the rest began in.
+    Same,
+    /// Another.
+    Changed,
+    /// Nothing that can be used.
+    Nothing,
 }
 
 /// The pacer's side of the slots, under [`Pace3a::ctl`].
@@ -241,6 +316,12 @@ struct Ctl {
     awb_seen: u32,
     /// AE runs, and the time of the last one, when it was last parked.
     parked_at: (u32, u64),
+    /// Of how many frames one was to have a run then.
+    parked_every: u64,
+    /// While AE and AWB rest, their runs in between included.
+    rest: Option<Box<Rest>>,
+    /// No rest before then.
+    no_rest_until: u64,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -282,13 +363,12 @@ pub struct Pace3a {
     ae_last_us: AtomicU64,
     quiet: AtomicU32,
     settled: AtomicU32,
-    pass: AtomicU32,
-    held_row: AtomicU32,
+    /// AWB's gains of its last result: red, green, blue.
+    gains: [AtomicU32; 3],
 
     ae_runs: AtomicU32,
     ae_changed: AtomicU32,
     ae_same: AtomicU32,
-    ae_filtered: AtomicU32,
     ae_skipped: AtomicU32,
     awb_runs: AtomicU32,
     awb_computed: AtomicU32,
@@ -296,6 +376,20 @@ pub struct Pace3a {
     holds: AtomicU32,
     late: AtomicU32,
     guard: AtomicU32,
+    rests: AtomicU32,
+    looks: AtomicU32,
+    /// Microseconds the looks took, all together and the longest.
+    look_us: AtomicU32,
+    look_max_us: AtomicU32,
+    /// Rests ended by the light, by AWB's gains, by statistics that cannot be used.
+    woke_light: AtomicU32,
+    woke_colour: AtomicU32,
+    woke_blind: AtomicU32,
+    /// Of the last look, in thousandths of a class: the mean, how far from the rest's
+    /// beginning, and the farthest that was no change.
+    mean: AtomicU32,
+    far: AtomicU32,
+    far_max: AtomicU32,
 }
 
 fn add(c: &AtomicU32) {
@@ -371,6 +465,9 @@ unsafe extern "C" fn awb_run(data: *mut c_void, info: *const c_void, result: *mu
             p.awb.run(info, result);
             if !result.is_null() && *result.add(1) != 0 {
                 add(&p.awb_computed);
+                for (i, g) in p.gains.iter().enumerate() {
+                    g.store(*result.add(2 + i), Ordering::Relaxed);
+                }
                 break;
             }
         }
@@ -390,7 +487,6 @@ impl Drop for Held<'_> {
         let p = self.0;
         // What was set may move the exposure: steady starts anew.
         p.quiet.store(0, Ordering::Relaxed);
-        p.pass.store(PASS_FIRST, Ordering::Relaxed);
         p.holding.fetch_sub(1, Ordering::SeqCst);
         p.wake();
     }
@@ -410,6 +506,9 @@ impl Pace3a {
                 awb_in: 0,
                 awb_seen: 0,
                 parked_at: (0, 0),
+                parked_every: EVERY,
+                rest: None,
+                no_rest_until: 0,
                 thread: None,
             }),
             pacer: Mutex::new(None),
@@ -428,12 +527,10 @@ impl Pace3a {
             ae_last_us: AtomicU64::new(0),
             quiet: AtomicU32::default(),
             settled: AtomicU32::default(),
-            pass: AtomicU32::default(),
-            held_row: AtomicU32::default(),
+            gains: Default::default(),
             ae_runs: AtomicU32::default(),
             ae_changed: AtomicU32::default(),
             ae_same: AtomicU32::default(),
-            ae_filtered: AtomicU32::default(),
             ae_skipped: AtomicU32::default(),
             awb_runs: AtomicU32::default(),
             awb_computed: AtomicU32::default(),
@@ -441,6 +538,16 @@ impl Pace3a {
             holds: AtomicU32::default(),
             late: AtomicU32::default(),
             guard: AtomicU32::default(),
+            rests: AtomicU32::default(),
+            looks: AtomicU32::default(),
+            look_us: AtomicU32::default(),
+            look_max_us: AtomicU32::default(),
+            woke_light: AtomicU32::default(),
+            woke_colour: AtomicU32::default(),
+            woke_blind: AtomicU32::default(),
+            mean: AtomicU32::default(),
+            far: AtomicU32::default(),
+            far_max: AtomicU32::default(),
         }))
     }
 
@@ -476,17 +583,6 @@ impl Pace3a {
                 l.store(*v, Ordering::Relaxed);
             }
             self.settled.store(0, Ordering::Relaxed);
-        }
-        let first = get(&self.pass) > 0;
-        if first {
-            self.pass.fetch_sub(1, Ordering::Relaxed);
-        }
-        if same && !first && self.tune.ae() == Ae::Filter && get(&self.held_row) < FILTER_ROW {
-            *change = 0;
-            add(&self.ae_filtered);
-            add(&self.held_row);
-        } else {
-            self.held_row.store(0, Ordering::Relaxed);
         }
     }
 
@@ -554,13 +650,14 @@ impl Pace3a {
         self.state.store(INSTALLING, Ordering::SeqCst);
         c.phase = Phase::Full;
         c.on = [true; 2];
+        c.rest = None;
+        c.no_rest_until = 0;
         self.period_us
             .store(1_000_000 / u64::from(fps.max(1)), Ordering::Relaxed);
         self.tripped.store(false, Ordering::SeqCst);
         self.pacing.store(false, Ordering::SeqCst);
         self.quiet.store(0, Ordering::Relaxed);
         self.settled.store(0, Ordering::Relaxed);
-        self.pass.store(PASS_FIRST, Ordering::Relaxed);
         let lib = match self.lib.get() {
             Some(l) => Ok(l),
             None => open().map(|l| self.lib.get_or_init(|| l)),
@@ -675,6 +772,7 @@ impl Pace3a {
     /// Both algorithms run for every frame again.
     fn full(&self, c: &mut Ctl) -> bool {
         c.phase = Phase::Full;
+        c.rest = None;
         self.pacing.store(false, Ordering::SeqCst);
         // Both, also when the first is refused.
         let ae = self.switch(c, Algo::Ae, true);
@@ -717,6 +815,79 @@ impl Pace3a {
         false
     }
 
+    /// The brightness now, with its histogram; `None` if it cannot be had.
+    fn light(&self) -> Option<(Light, [u16; CLASSES])> {
+        let lib = self.lib.get()?;
+        let mut h = [0; CLASSES];
+        let t = lib.now_us();
+        let got = lib.brightness(&mut h);
+        let us = lib.now_us().saturating_sub(t) as u32;
+        add(&self.looks);
+        self.look_us.fetch_add(us, Ordering::Relaxed);
+        self.look_max_us.fetch_max(us, Ordering::Relaxed);
+        let light = got.then(|| Light::of(&h)).flatten()?;
+        let mean = (light.mean * 1000.0) as u32;
+        self.mean.store(mean, Ordering::Relaxed);
+        Some((light, h))
+    }
+
+    /// Compares the brightness with the one the rest began in.
+    fn compare(&self, rest: &mut Rest) -> Seen {
+        let Some((light, h)) = self.light() else {
+            return Seen::Nothing;
+        };
+        rest.same = if h == rest.last { rest.same + 1 } else { 0 };
+        rest.last = h;
+        if rest.same >= STALE_LOOKS {
+            return Seen::Nothing;
+        }
+        let far = rest.light.far(&light);
+        let thousandths = (far * 1000.0) as u32;
+        self.far.store(thousandths, Ordering::Relaxed);
+        if far > rest.light.limit() {
+            return Seen::Changed;
+        }
+        self.far_max.fetch_max(thousandths, Ordering::Relaxed);
+        Seen::Same
+    }
+
+    /// Whether AE and AWB rest from here on, or go on resting: `ae=rest`, the exposure steady
+    /// for [`REST_RUNS`], AWB's gains within 1 % and the brightness there to be looked at.
+    fn rests(&self, c: &mut Ctl, now: u64) -> bool {
+        if self.tune.ae() != Ae::Rest || get(&self.quiet) < REST_RUNS || now < c.no_rest_until {
+            c.rest = None;
+            return false;
+        }
+        let gains = [0, 1, 2].map(|i| get(&self.gains[i]));
+        if let Some(rest) = &c.rest {
+            let same = |(a, b): (&u32, &u32)| u64::from(a.abs_diff(*b)) * 100 <= u64::from(*b);
+            if gains.iter().zip(&rest.gains).all(same) {
+                return true;
+            }
+            add(&self.woke_colour);
+            self.end_rest(c);
+            return false;
+        }
+        let Some((light, last)) = self.light() else {
+            c.no_rest_until = now + STALE_US;
+            return false;
+        };
+        c.rest = Some(Box::new(Rest {
+            light,
+            gains,
+            last,
+            same: 0,
+        }));
+        add(&self.rests);
+        true
+    }
+
+    /// Back to pacing: a new rest needs as many quiet runs as the first did after that.
+    fn end_rest(&self, c: &mut Ctl) {
+        c.rest = None;
+        self.quiet.fetch_min(QUIET_RUNS, Ordering::Relaxed);
+    }
+
     /// One look of the pacer. Returns when it wants the next one (`None`: when woken).
     fn step(&self, now: u64) -> Option<u64> {
         let mut guard = locked(&self.ctl);
@@ -725,7 +896,7 @@ impl Pace3a {
         if !self.ours_still(c) {
             return None;
         }
-        let paces = self.tune.ae() == Ae::Pace
+        let paces = matches!(self.tune.ae(), Ae::Pace | Ae::Rest)
             && self.holding.load(Ordering::SeqCst) == 0
             && !self.tripped.load(Ordering::SeqCst);
         if !paces {
@@ -735,9 +906,28 @@ impl Pace3a {
         let half = period / 2;
         let runs = get(&self.ae_runs);
         let last = self.ae_last_us.load(Ordering::Relaxed);
+        if let Phase::Resting { until } = c.phase {
+            if now < until
+                && self.tune.ae() == Ae::Rest
+                && let Some(rest) = c.rest.as_mut()
+            {
+                let seen = self.compare(rest);
+                if seen == Seen::Same {
+                    return Some((now + LOOK_EVERY * period).min(until));
+                }
+                if seen == Seen::Changed {
+                    add(&self.woke_light);
+                } else {
+                    add(&self.woke_blind);
+                    c.no_rest_until = now + STALE_US;
+                }
+                self.end_rest(c);
+            }
+            c.phase = Phase::Parked { until: now };
+        }
         match c.phase {
             Phase::Parked { until } if now < until => return Some(until),
-            Phase::Parked { .. } => {
+            Phase::Parked { .. } | Phase::Resting { .. } => {
                 c.awb_in = c.awb_in.saturating_sub(1);
                 let mut ok = self.switch(c, Algo::Ae, true);
                 if c.awb_in == 0 && !c.on[Algo::Awb as usize] {
@@ -765,7 +955,7 @@ impl Pace3a {
                 let (at_runs, at) = c.parked_at;
                 let frames = (last.saturating_sub(at) + half) / period.max(1);
                 // More: the frames stopped meanwhile.
-                if frames <= 2 * EVERY {
+                if frames <= c.parked_every + EVERY {
                     let skipped = (frames as u32).saturating_sub(runs.wrapping_sub(at_runs));
                     self.ae_skipped.fetch_add(skipped, Ordering::Relaxed);
                 }
@@ -786,6 +976,11 @@ impl Pace3a {
             // It ran for every frame until now.
             c.awb_seen = get(&self.awb_runs).wrapping_sub(1);
         }
+        let every = if self.rests(c, now) {
+            REST_EVERY
+        } else {
+            EVERY
+        };
         let mut ok = self.switch(c, Algo::Ae, false);
         // Back in for a run it has not had yet: it stays.
         if c.on[Algo::Awb as usize] && get(&self.awb_runs) != c.awb_seen {
@@ -797,7 +992,14 @@ impl Pace3a {
         }
         add(&self.parks);
         c.parked_at = (runs, last);
-        let until = (last + (EVERY - 1) * period + half).max(now + half);
+        c.parked_every = every;
+        let until = (last + (every - 1) * period + half).max(now + half);
+        if c.rest.is_some() {
+            // AWB with the next AE run.
+            c.awb_in = 1;
+            c.phase = Phase::Resting { until };
+            return Some((now + LOOK_EVERY * period).min(until));
+        }
         c.phase = Phase::Parked { until };
         Some(until)
     }
@@ -982,8 +1184,8 @@ impl Pace3a {
         match self.tune.ae() {
             Ae::Off => "off",
             Ae::Count => "count",
-            Ae::Filter => "filter",
             Ae::Pace => "pace",
+            Ae::Rest => "rest",
         }
     }
 
@@ -998,7 +1200,6 @@ impl Pace3a {
             "ae_runs": n(&self.ae_runs),
             "ae_changed": n(&self.ae_changed),
             "ae_same": n(&self.ae_same),
-            "ae_filtered": n(&self.ae_filtered),
             "ae_skipped": n(&self.ae_skipped),
             "awb_runs": n(&self.awb_runs),
             "awb_computed": n(&self.awb_computed),
@@ -1006,6 +1207,18 @@ impl Pace3a {
             "holds": n(&self.holds),
             "late": n(&self.late),
             "guard": n(&self.guard),
+            "rests": n(&self.rests),
+            "looks": n(&self.looks),
+            "look_us": n(&self.look_us),
+            "look_max_us": n(&self.look_max_us),
+            "woke": {
+                "light": n(&self.woke_light),
+                "colour": n(&self.woke_colour),
+                "blind": n(&self.woke_blind),
+            },
+            "mean_milli": n(&self.mean),
+            "far_milli": n(&self.far),
+            "far_max_milli": n(&self.far_max),
         });
         if state == "vendor" {
             v["why"] = json!(WHY[usize::from(self.why.load(Ordering::SeqCst)) % WHY.len()]);
@@ -1023,6 +1236,13 @@ mi_group! {
         CUS3A_GetAlgoStatus(u32, u32);
         Sigma3AGetAeInterface(u32, *mut Iface);
         Sigma3AGetAwbInterface(u32, *mut Iface);
+    }
+}
+
+mi_group! {
+    /// The statistics, in `libmi_isp.so`: a copy of 256 bytes that the kernel keeps.
+    struct Stats {
+        MI_ISP_AE_GetHisto0HwStats(u32, *mut u16);
     }
 }
 
@@ -1060,6 +1280,8 @@ fn object_of(addr: usize) -> Option<(usize, &'static [u8; HEAD])> {
 /// The library as loaded.
 struct Vendor {
     f: Fns,
+    /// Without it nothing rests.
+    stats: Option<Stats>,
     began: std::time::Instant,
 }
 
@@ -1085,6 +1307,7 @@ pub fn open(a: &Api) -> Result<Box<dyn Cus3a>, Why> {
     }
     Ok(Box::new(Vendor {
         f,
+        stats: Stats::resolve(a).ok(),
         began: std::time::Instant::now(),
     }))
 }
@@ -1139,6 +1362,12 @@ impl Cus3a for Vendor {
     fn sleep_us(&self, us: u64) {
         std::thread::sleep(Duration::from_micros(us));
     }
+
+    fn brightness(&self, classes: &mut [u16; CLASSES]) -> bool {
+        let Some(s) = &self.stats else { return false };
+        // SAFETY: the function writes 128 halfwords, the size it names to the kernel.
+        unsafe { (s.MI_ISP_AE_GetHisto0HwStats)(CH, classes.as_mut_ptr()) == 0 }
+    }
 }
 
 #[cfg(test)]
@@ -1168,6 +1397,8 @@ mod tests {
         hunt: AtomicU32,
         turn: AtomicU32,
         awb_calls: AtomicU32,
+        /// Added to AWB's gains.
+        tint: AtomicU32,
         /// The exposure compensation set; an init forgets it.
         ev: AtomicU32,
         /// The library was started anew over an algorithm nobody released: a leak, no more.
@@ -1226,6 +1457,9 @@ mod tests {
         unsafe {
             *r = 0x18;
             *r.add(1) = u32::from(computes);
+            for i in 2..5 {
+                *r.add(i) = 1024 + get(&a.tint);
+            }
         }
     }
     unsafe extern "C" fn v_ctrl(d: *mut c_void, _: u32, param: *mut c_void) -> i32 {
@@ -1260,6 +1494,13 @@ mod tests {
         live: AtomicBool,
         /// The AE statistics fail: initialised, but not run.
         no_stats: AtomicBool,
+        /// Where in the classes the picture's middle lies, in tenths, at the exposure 10,000
+        /// for the light 10,000 (0: the histogram cannot be read), and how many hundredths of
+        /// the picture are lamps, 80 classes above it.
+        level: AtomicU32,
+        lamps: AtomicU32,
+        /// The statistics stand still.
+        frozen: AtomicBool,
         /// Calls that lock until some fail (far below 0: none does), and how many then do.
         fail_in: AtomicI64,
         fails: AtomicI64,
@@ -1278,6 +1519,9 @@ mod tests {
                 next: AtomicU64::new(1_000_000 + FRAME),
                 live: AtomicBool::new(true),
                 no_stats: AtomicBool::new(false),
+                level: AtomicU32::new(300),
+                lamps: AtomicU32::new(0),
+                frozen: AtomicBool::new(false),
                 fail_in: AtomicI64::new(-1_000),
                 fails: AtomicI64::new(1),
             });
@@ -1460,6 +1704,30 @@ mod tests {
         fn sleep_us(&self, us: u64) {
             self.run_to(self.now.load(Ordering::SeqCst) + us);
         }
+        /// The light through the shutter, spread over a few classes, with the noise of a frame.
+        fn brightness(&self, classes: &mut [u16; CLASSES]) -> bool {
+            let level = f64::from(get(&self.level));
+            let through = f64::from(get(&self.alg.light)) / f64::from(get(&self.alg.shutter));
+            let frame = match self.frozen.load(Ordering::SeqCst) {
+                true => 7,
+                false => self.next.load(Ordering::SeqCst) / FRAME,
+            };
+            let mut rng = frame.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            *classes = [0; CLASSES];
+            for i in 0..8_000u32 {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                let lamp = if i % 100 < get(&self.lamps) {
+                    80.0
+                } else {
+                    0.0
+                };
+                let at = level / 10.0 * through + (rng % 100) as f64 / 10.0 - 5.0 + lamp;
+                classes[at.clamp(0.0, 127.0) as usize] += 1;
+            }
+            level > 0.0
+        }
     }
 
     /// The model with a [`Pace3a`] whose pacer the test steps itself, in the virtual time.
@@ -1582,7 +1850,7 @@ mod tests {
             assert_eq!(r.wake, u64::MAX, "the pacer sleeps");
         }
         assert_eq!(r.n("ae_same") + 1, r.n("ae_changed"));
-        assert_eq!((r.n("parks"), r.n("ae_filtered")), (0, 0));
+        assert_eq!((r.n("parks"), r.n("looks")), (0, 0));
         assert_eq!(r.calls(), [[2, 1], [2, 1]]);
     }
 
@@ -1693,36 +1961,163 @@ mod tests {
         fn sleep_us(&self, _: u64) {
             std::thread::yield_now();
         }
+        fn brightness(&self, classes: &mut [u16; CLASSES]) -> bool {
+            self.0.brightness(classes)
+        }
     }
 
-    /// `filter`: an equal result is marked unchanged, but for the first ten and every 30th; a
-    /// new one always goes through.
+    fn woke(r: &Rig, why: &str) -> u64 {
+        r.pace.counters()["woke"][why].as_u64().unwrap()
+    }
+
+    /// `rest`, steady light: first as `pace`, after two seconds one run of each a second, with
+    /// a look at the brightness in every third frame. The noise of a frame wakes nothing.
     #[test]
-    fn filter_holds_back_equal_results() {
-        let mut r = Rig::installed("filter");
-        let f = r.frames(100);
-        let sent: Vec<usize> = (0..f.len())
-            .filter(|i| f[*i].ae.is_some_and(|(change, _)| change != 0))
-            .collect();
-        let first = sent.iter().take_while(|i| **i < 15).count();
-        assert!((8..=10).contains(&first), "{sent:?}");
-        let late: Vec<usize> = sent[first - 1..].windows(2).map(|w| w[1] - w[0]).collect();
-        assert_eq!(late, [30; 3], "{sent:?}");
-        assert_eq!(runs(&f), 100);
-        assert_eq!(r.n("ae_filtered") as usize, 100 - sent.len());
-        // The light changes: every new value is sent.
-        r.lib.alg.light.store(20_000, Ordering::SeqCst);
-        let f = r.frames(20);
-        assert!(f.iter().all(|f| f.ae.unwrap().0 == 1), "{f:?}");
-        // After a setting the first ten go through again.
-        r.lib
-            .alg
-            .light
-            .store(r.lib.alg.shutter.load(Ordering::SeqCst), Ordering::SeqCst);
+    fn rest_leaves_nearly_all_runs_out() {
+        let mut r = Rig::installed("rest");
         r.frames(40);
+        assert_eq!((r.n("rests"), r.n("looks")), (0, 0));
+        r.frames(80);
+        assert_eq!(r.n("rests"), 1);
+        let (looks, skipped) = (r.n("looks"), r.n("ae_skipped"));
+        let f = r.frames(1800);
+        assert!((59..=61).contains(&runs(&f)), "{}", runs(&f));
+        assert!((59..=61).contains(&awb(&f)), "{}", awb(&f));
+        assert!(f.iter().all(|f| f.awb != Some(0)), "each AWB run computes");
+        assert!((520..=620).contains(&(r.n("looks") - looks)));
+        assert!((1735..=1745).contains(&(r.n("ae_skipped") - skipped)));
+        assert_eq!((r.n("rests"), r.n("guard")), (1, 0));
+        assert_eq!(["light", "colour", "blind"].map(|w| woke(&r, w)), [0; 3]);
+        assert_eq!(r.calls(), [[2, 1], [2, 1]]);
+        // The mean of the model's picture is class 30, less half a class.
+        assert!((29_000..=30_500).contains(&r.n("mean_milli")));
+        // Another mode ends it.
+        r.tune.set("ae=pace").unwrap();
+        r.poke();
+        assert_eq!(runs(&r.frames(60)), 20);
+    }
+
+    /// The light changes at any phase of a rest: an AE run sees it as soon as with `pace`, and
+    /// from then on every frame has its runs until the exposure is steady.
+    #[test]
+    fn rest_follows_a_change_as_soon_as_pace_does() {
+        for i in 0..40 {
+            for light in [30_000, 10_800, 9_200, 3_000] {
+                let mut r = Rig::installed("rest");
+                r.frames(150 + i);
+                assert_eq!(r.n("rests"), 1);
+                let seen = r.n("ae_runs");
+                r.lib.alg.light.store(light, Ordering::SeqCst);
+                let f = r.frames(90);
+                let first = f.iter().position(|f| f.ae.is_some()).unwrap();
+                assert!(first <= 3, "{light}: {first} frames, {} runs", seen);
+                // Few steps to a small change: fewer runs in a row.
+                let n = if light.abs_diff(10_000) > 1_000 {
+                    40
+                } else {
+                    15
+                };
+                assert!(
+                    f[first..first + n].iter().all(|f| f.ae.is_some()),
+                    "{light}"
+                );
+                r.frames(300);
+                assert_eq!(r.lib.alg.shutter.load(Ordering::SeqCst), light);
+                assert!(runs(&r.frames(90)) <= 4, "{light}: at rest again");
+                assert_eq!(r.calls(), [[2, 1], [2, 1]]);
+            }
+        }
+    }
+
+    /// Lamps in a small part of the picture, a change the mean hides and one while the picture
+    /// is dark: each ends the rest. If the exposure stays, it is paced and rests again.
+    #[test]
+    fn rest_sees_a_change_in_a_part_of_the_picture() {
+        let mut r = Rig::installed("rest");
+        r.frames(150);
+        r.lib.lamps.store(3, Ordering::SeqCst);
+        let f = r.frames(6);
+        assert!(runs(&f) >= 1 && woke(&r, "light") == 1, "{f:?}");
+        assert!(runs(&r.frames(45)) >= 14, "paced");
+        r.frames(60);
+        assert_eq!((r.n("rests"), runs(&r.frames(60))), (2, 2));
+        // The lamps go and the rest gets as much brighter.
+        r.lib.lamps.store(0, Ordering::SeqCst);
+        r.lib.level.store(324, Ordering::SeqCst);
+        r.frames(6);
+        assert_eq!(woke(&r, "light"), 2);
+        // Night: the middle in class 6, then in class 7.
+        r.lib.level.store(60, Ordering::SeqCst);
+        r.frames(200);
+        let n = woke(&r, "light");
+        r.frames(300);
+        assert_eq!(woke(&r, "light"), n, "noise in the dark");
+        r.lib.level.store(70, Ordering::SeqCst);
+        r.frames(6);
+        assert_eq!(woke(&r, "light"), n + 1);
+    }
+
+    /// Light that keeps changing without the exposure following is never worse than `pace`.
+    #[test]
+    fn a_restless_picture_costs_no_more_runs_than_pace() {
+        let mut r = Rig::installed("rest");
+        r.frames(100);
+        let mut n = 0;
+        for i in 0..150 {
+            r.lib.level.store(300 + i % 2 * 40, Ordering::SeqCst);
+            n += runs(&r.frames(6));
+        }
+        assert!(n <= 305, "{n} runs in 900 frames");
+        assert!(woke(&r, "light") >= 5);
+    }
+
+    /// Slow drifts add up: of the light and of AWB's gains.
+    #[test]
+    fn a_rest_does_not_follow_a_drift() {
+        let mut r = Rig::installed("rest");
+        r.frames(150);
+        for i in 0..40 {
+            r.lib.level.store(300 + i, Ordering::SeqCst);
+            r.frames(12);
+        }
+        assert!(
+            (2..=5).contains(&woke(&r, "light")),
+            "{}",
+            woke(&r, "light")
+        );
+        r.frames(150);
+        for _ in 0..20 {
+            r.lib.alg.tint.fetch_add(3, Ordering::SeqCst);
+            r.frames(30);
+        }
+        assert!(
+            (2..=5).contains(&woke(&r, "colour")),
+            "{}",
+            woke(&r, "colour")
+        );
+    }
+
+    /// Statistics that stand still or cannot be read: no rest for a minute, `pace` instead.
+    #[test]
+    fn without_statistics_it_paces() {
+        let mut r = Rig::installed("rest");
+        r.lib.level.store(0, Ordering::SeqCst);
+        r.frames(200);
+        assert_eq!((r.n("rests"), r.n("looks")), (0, 1));
+        assert_eq!(runs(&r.frames(90)), 30);
+        let mut r = Rig::installed("rest");
+        r.lib.frozen.store(true, Ordering::SeqCst);
+        r.frames(200);
+        assert_eq!((r.n("rests"), woke(&r, "blind")), (1, 1));
+        assert_eq!(runs(&r.frames(90)), 30);
+        r.lib.frozen.store(false, Ordering::SeqCst);
+        r.frames(1800);
+        assert_eq!(r.n("rests"), 2);
+        assert!(runs(&r.frames(90)) <= 4);
+        // A setting ends a rest, and is followed by every frame's runs.
         r.pace.hold(|| ());
-        let f = r.frames(12);
-        assert_eq!(f.iter().filter(|f| f.ae.unwrap().0 == 1).count(), 10);
+        r.poke();
+        assert_eq!(runs(&r.frames(12)), 12);
     }
 
     /// Steady light: AE in every third frame, AWB in every sixth, each AWB run computed, the

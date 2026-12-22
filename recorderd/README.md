@@ -1241,7 +1241,7 @@ it works as it did before the switch existed, and any switch can be set back to 
 
 | Key | Values | Default | What it is for |
 |---|---|---|---|
-| `ae` | `off`, `count`, `filter`, `pace` | `off` | the vendor's exposure and white balance runs: left alone, counted, a result equal to the last one not applied again, or fewer runs in steady light ("Exposure runs") |
+| `ae` | `off`, `count`, `pace`, `rest` | `off` | the vendor's exposure and white balance runs: left alone, counted, fewer in steady light, or hardly any in it ("Exposure runs") |
 | `display_fps` | 5–30 | 30 | pictures a second fed to the panel's preview while a camera picture shows |
 | `display_off_fps` | 5–30 | 30 | the same while opaque views cover it (layout `off`); a sleeping panel keeps its own 5 |
 | `engine_batch_ms` | 0–100 | 0 | how long the engine lets inputs collect before it takes them; 0: it wakes for each |
@@ -1256,7 +1256,7 @@ unread while sound is off" (`mic_idle`).
   or a value outside the table is said in the log and none of it is set, by the launcher and by
   recorderd; recording starts all the same. recorderd logs what holds at the start:
   `recorderd: tune: ae=pace display_fps=15 display_off_fps=30 engine_batch_ms=0 mic_idle=0`.
-- `{"op":"lab_tune","set":"ae=filter"}` on the socket (framed mode; `recorderd call`) sets
+- `{"op":"lab_tune","set":"ae=rest"}` on the socket (framed mode; `recorderd call`) sets
   switches while recording and leaves the others; the list is taken whole or not at all.
   Without `set` it only shows. The reply has `values`, every switch, and `counters`, what the
   changes count (`ae`: "Exposure runs"). Bench runs only, by the rule of `lab_card_stall`: it answers
@@ -1267,14 +1267,15 @@ unread while sound is off" (`mic_idle`).
 
 `ae` (`hal/sigmastar/pace3a.rs`; feature `sigmastar`). The vendor's `libcus3a.so` runs exposure
 (AE) and white balance (AWB) for every front frame on its thread `3A_Proc`, also when nothing
-changes. **Not run on the camera yet.**
+changes. On the camera, 22 Dec 2026, a still room: `off` 130 ms/s for that thread, `pace` 53;
+38 of 31,449 AE runs changed something. `rest` has not run on the camera yet.
 
 | Value | What it does |
 |---|---|
 | `off` | at the start: nothing. No function of the library is looked up, nothing is installed. Set later in a boot that has the slots in: every frame has the vendor's run and its result, as with `count` |
 | `count` | the vendor's runs go through ours, which counts; nothing is left out or changed |
-| `filter` | an AE result equal to the last one sent on is marked unchanged. The first ten after a start or a setting, and every 30th, are sent on |
 | `pace` | once the exposure (shutter × gains) has stayed within 2 % for 15 runs: AE in every third frame, AWB every 200 ms. A run that sees it leave the 2 % brings every frame's runs back from the next frame on |
+| `rest` | as `pace`; after about two seconds of that one run of each a second, and the brightness looked at in every third frame. A change of it brings an AE run in the next frame |
 
 - **How.** The library has two slots per algorithm. At each start of the front (`iq-load`, before
   the IQ file) slot 0 gets the vendor's functions behind ours and slot 1 the same without a run.
@@ -1300,19 +1301,32 @@ changes. **Not run on the camera yet.**
   after a switch although frames come: every frame has its runs until the next start of the front.
   A library started anew under a running front: the vendor's functions run again by themselves.
 - **A/B in one boot.** `lab_tune` cannot install: put `tune=ae=count` (and `lab_card_stall=on`)
-  in `/data/recorder`, then set `ae=off`, `count`, `filter` and `pace` while recording. From then
+  in `/data/recorder`, then set `ae=off`, `count`, `pace` and `rest` while recording. From then
   on every front restart of that boot installs again, whatever `ae` is. With `ae=off` at the
   start a later value waits for the next start of the front, and the log says so.
 - **Counters**, `counters.ae`, since the process started: `state` (`vendor`, `installing`,
   `installed`), `why`, `pacing` (runs are being left out now), `ae_runs`, `ae_changed` (the vendor
-  marked a change), `ae_same` (marked, with the same values), `ae_filtered`, `ae_skipped` (frames
+  marked a change), `ae_same` (marked, with the same values), `ae_skipped` (frames
   without an AE run), `awb_runs`, `awb_computed` (the vendor's AWB computes in every third call;
   while pacing it is called until it has), `parks`, `holds`, `late` (settings made without
   frames, to be made again), `guard`.
-- **What to expect of `filter`: little.** Read in the disassembly of the kernel's `mhal.ko`: after
-  the first change of a boot it writes shutter and gain to the sensor at every result, marked
-  changed or not. `filter` saves the gain compensation and the ISP's brightness values, which
-  then stand still, so `pace` does not filter. What `pace` saves is whole runs.
+- **A look** (`rest`) is `MI_ISP_AE_GetHisto0HwStats`: 256 bytes that the kernel copies, 128
+  brightness classes with the pixels in each. It is compared with the picture the rest began
+  in, by how far the pixels are apart in classes on average, so lamps in a small part of the
+  picture count although the mean hardly moves, and a slow drift adds up. A change is more
+  than 3 % of the brightness and a quarter of a class. AWB's gains 1 % away from where the
+  rest began end it too. After any of these it is paced for two seconds; if the exposure
+  leaves its 2 %, every frame has its runs, as with `pace`. So a restless picture costs the
+  runs of `pace` and the looks.
+- **Statistics that stand still** (five equal histograms in a row) or cannot be read: no rest
+  for a minute, `pace` instead. That the kernel goes on counting while no run asks for it is
+  not proven: `woke.blind` would show it on the camera (V34).
+- **Counters of `rest`**: `rests` (begun), `looks`, `look_us` and `look_max_us` (what they took,
+  by the clock), `woke` (`light`, `colour`, `blind`), and in thousandths of a class `mean_milli`
+  and `far_milli` of the last look and `far_max_milli`, the farthest that was no change.
+- **There was a `filter`**, which marked a result equal to the last one as unchanged. It saved
+  nothing on the camera (130.9 ms/s, 130.5 without): the kernel's `mhal.ko` writes shutter and
+  gain at every result, marked or not. What saves is whole runs left out.
 
 #### The panel's frame rate
 

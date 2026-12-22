@@ -7,7 +7,7 @@
 //!
 //! | Key | Values | Default | Accessor |
 //! |---|---|---|---|
-//! | `ae` | `off`, `count`, `filter`, `pace` | `off` | [`Tune::ae`] |
+//! | `ae` | `off`, `count`, `pace`, `rest` | `off` | [`Tune::ae`] |
 //! | `display_fps` | 5–30 | 30 | [`Tune::display_fps`] |
 //! | `display_off_fps` | 5–30 | 30 | [`Tune::display_off_fps`] |
 //! | `engine_batch_ms` | 0–100 | 0 | [`Tune::engine_batch_ms`] |
@@ -61,7 +61,7 @@ const MIC_IDLE: usize = 4;
 pub const KEYS: [Key; 5] = [
     Key {
         name: "ae",
-        allowed: Allowed::Words(&["off", "count", "filter", "pace"]),
+        allowed: Allowed::Words(&["off", "count", "pace", "rest"]),
         default: 0,
     },
     Key {
@@ -93,10 +93,11 @@ pub enum Ae {
     Off,
     /// The runs are counted, nothing changes.
     Count,
-    /// A result equal to the last one is not sent to the sensor and the ISP again.
-    Filter,
     /// In steady light fewer runs. Every result is sent on, as with `count`.
     Pace,
+    /// The same, and once the light has been steady for longer hardly any, with a look at the
+    /// brightness in between.
+    Rest,
 }
 
 impl Key {
@@ -114,7 +115,7 @@ impl Key {
         }
     }
 
-    /// What it takes, for an error: `off|count|filter|pace`, `5 to 30`.
+    /// What it takes, for an error: `off|count|pace|rest`, `5 to 30`.
     fn takes(&self) -> String {
         match self.allowed {
             Allowed::Words(words) => words.join("|"),
@@ -202,8 +203,8 @@ impl Tune {
     pub fn ae(&self) -> Ae {
         match self.get(AE) {
             1 => Ae::Count,
-            2 => Ae::Filter,
-            3 => Ae::Pace,
+            2 => Ae::Pace,
+            3 => Ae::Rest,
             _ => Ae::Off,
         }
     }
@@ -330,8 +331,8 @@ mod tests {
         let t = Tune::new();
         for (word, ae) in [
             ("count", Ae::Count),
-            ("filter", Ae::Filter),
             ("pace", Ae::Pace),
+            ("rest", Ae::Rest),
             ("off", Ae::Off),
         ] {
             t.set(&format!("ae={word}")).unwrap();
@@ -398,7 +399,7 @@ mod tests {
         );
         assert_eq!(
             t.set("ae=on").unwrap_err(),
-            "ae takes off|count|filter|pace, not `on`"
+            "ae takes off|count|pace|rest, not `on`"
         );
     }
 

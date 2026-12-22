@@ -562,9 +562,9 @@ fn lab_tune_only_in_a_run_started_for_it() {
     };
     let r = c.request(&json!({"op": "lab_tune"}));
     assert_eq!(r, shown("off", 30, 0));
-    let r = c.request(&json!({"op": "lab_tune", "set": "ae=filter,display_fps=15"}));
-    assert_eq!(r, shown("filter", 15, 0));
-    assert_eq!((SWITCHES.ae(), SWITCHES.display_fps()), (Ae::Filter, 15));
+    let r = c.request(&json!({"op": "lab_tune", "set": "ae=rest,display_fps=15"}));
+    assert_eq!(r, shown("rest", 15, 0));
+    assert_eq!((SWITCHES.ae(), SWITCHES.display_fps()), (Ae::Rest, 15));
     for bad in [
         json!("mic_idle=1,display_fps=4"),
         json!("rear_fps=5"),
@@ -577,7 +577,7 @@ fn lab_tune_only_in_a_run_started_for_it() {
         assert_eq!(r["error"]["code"], "invalid_value", "{r}");
     }
     let r = c.request(&json!({"op": "lab_tune", "set": "mic_idle=1"}));
-    assert_eq!(r, shown("filter", 15, 1));
+    assert_eq!(r, shown("rest", 15, 1));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

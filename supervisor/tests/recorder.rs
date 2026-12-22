@@ -1387,8 +1387,8 @@ fn recorderd_wrapper_takes_the_cpu_switches_whole_or_not_at_all() {
         (Some("tune=ae=pace\n"), "ae=pace"),
         (Some(line.as_str()), all),
         (
-            Some("tune = ae = filter, display_fps = 15 \r\n"),
-            "ae=filter,display_fps=15",
+            Some("tune = ae = rest, display_fps = 15 \r\n"),
+            "ae=rest,display_fps=15",
         ),
         // The last line counts, and an empty one takes the switches back.
         (Some("tune=ae=pace\ntune=mic_idle=1\n"), "mic_idle=1"),
