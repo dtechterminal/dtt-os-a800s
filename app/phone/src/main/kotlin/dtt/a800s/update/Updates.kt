@@ -589,9 +589,9 @@ class Updates(
         /** PackageInstaller.STATUS_FAILURE_ABORTED. */
         const val STATUS_ABORTED = 3
         val RESULT_STAGES = setOf(CameraJob.Stage.DONE, CameraJob.Stage.ROLLED_BACK, CameraJob.Stage.FAILED)
-        const val SETUP_TITLE = "This camera needs a one-time setup over the card"
-        const val SETUP_WORDS = "Before it can take updates from the app, install DTT Dashcam on the camera once from the SD card " +
-            "(FW_DR2800.bin from os.dtechterminal.com/dashcam). The update waits on the phone and goes after that."
+        const val SETUP_TITLE = "Update this camera from the SD card"
+        const val SETUP_WORDS = "This camera can't take updates over Wi-Fi yet. Get the new version from the project's " +
+            "GitHub page and install it from the SD card, the same way as the first time."
 
         fun uploadWords(code: String): String = when (code) {
             ErrorCodes.HEAT -> "The camera is too hot to take the update. It goes when it has cooled."
