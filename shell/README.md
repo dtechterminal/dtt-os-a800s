@@ -119,6 +119,9 @@ picture), centred at the bottom in Clock and Speed, where it takes the note's pl
 camera is passed. Stopped near a camera (a red light before it, a jam) it stays: bottom left above the tape band in Stopped Live view, top right beside THIS TRIP on the trip board. Not on a board; the smallest thing that reads at a glance. It does not turn
 the panel on (View Off stays off: the voice speaks), and it goes with the alert, with alerts
 turned off, or when the feed closes. Screens `04a`, `09a`, `50a`, `51a`, `53a`.
+Too fast for that camera (`alert.over`) the badge turns red and shows its limit as a round sign, in
+the display's unit (`04b`). With no camera ahead, speedcamd's rest reminder (`rest_min`) puts `TAKE A
+BREAK` in the same place for a minute (`04c`). Both are drawn in `src/badges.rs`.
 
 Pages share one layout (`Pair`): a large code, word or QR code, a line, quieter lines, keys.
 Pairing shows the code first, as the board does (QR on K1); the approval prompt is ALLOW? with
@@ -223,7 +226,7 @@ Everything outside the process is behind two traits, `Display` (frame buffer) an
 | recorderd (**proposed**) | `/tmp/recorderd.sock` | `subscribe`; `photo`, `mark`, `mic on\|off`, `video front+rear\|front+rear-high\|front\|rear\|off\|sleep` | `recording`, `cameras`, `sd`, `gps` sections; `gsensor`, `moment_marked`, `clip_saved` events. recorderd's reply to `mark` names the moment (`moment_id`), so its `moment_marked` 30 s later and the `clip_saved` of its clips are not shown as another save; stockbridge gives no id, and a `moment_marked` within 10 s of a key is that key's. Phase 1: stockbridge |
 | netd (**proposed**) | `/tmp/netd.sock` | `subscribe`; `wifi-details` | `wifi` section, with the additive `hotspot` {`ssid`, `state`} and `home.ip`. Phase 1: stockbridge |
 | perfd | `/tmp/perfd.sock` (`--perfd`) | `subscribe live` (reconnects quietly every 2 s while perfd is stopped: it runs on demand); `hold shell 30` every 10 s while a Performance screen shows, `release shell` when it closes (the hold is what keeps an on-demand perfd running; it exits 120 s after the last one); when the hold finds no perfd, the supervisor's `{"op":"start","name":"perfd"}` (at most every 10 s) and the hold again every second until it answers; `arm`, `cancel`, `line set`, `lap start\|stop`, `speed reset`, `results 8` | `performance` section, `sample` lines (speed, timer and lap drawn at once on the Live, Test and Laps views; the rest once a second), `performance_result` events (CONTRACTS "perfd socket") |
-| speedcamd | `/tmp/speedcam.sock` (`--speedcam`) | `subscribe` | `speedcam` section {`enabled`, `cameras`, `voice`, `gps`, `alert` {`distance_m`, `type`, `limit_kmh`} or null} (CONTRACTS "Speed cameras") |
+| speedcamd | `/tmp/speedcam.sock` (`--speedcam`) | `subscribe` | `speedcam` section {`enabled`, `cameras`, `voice`, `gps`, `alert` {`distance_m`, `type`, `limit_kmh`, `over`} or null, `rest_min`} (CONTRACTS "Speed cameras") |
 | Settings | `/data/shell.json` | read/write (atomic) | below |
 | Shell socket | `/tmp/shell.sock` (`--socket`; the image: `/run/dtt/shell.sock`, mode 0660, group `dtt-ctl`) | serves | `settings` → `{"ok":true,"values":{"driving_view","driving_keys"}}`, `setting <id> <value>` → `{"ok":true}` or `{"ok":false,"error":"unknown_setting"\|"invalid_value"\|"internal"}`, saved and on the screen at once (`src/shell/remote.rs`). camweb forwards the app's *Camera screen* settings here, so this file keeps one writer. Polled with the keys and feeds; a client has 200 ms to send its line |
 

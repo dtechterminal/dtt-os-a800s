@@ -6,6 +6,7 @@
 //! in [`sim`]). Everything that talks to other services goes through [`shell::Ctl`].
 
 pub mod assets;
+pub mod badges;
 pub mod device;
 pub mod dots;
 #[cfg(feature = "sim")]

@@ -852,27 +852,39 @@ fn badge_text(distance_m: u32) -> (String, &'static str) {
 
 /// The badge with its left edge at `x`, top at `y`.
 pub fn speedcam_badge(out: &mut Vec<Widget>, x: i32, y: i32, distance_m: u32) {
+    speedcam_badge_on(out, x, y, distance_m, HAZARD, GROUND);
+}
+
+/// [`speedcam_badge`] in other colours (`badges::Badge::TooFast`).
+pub fn speedcam_badge_on(
+    out: &mut Vec<Widget>,
+    x: i32,
+    y: i32,
+    distance_m: u32,
+    ground: Rgba,
+    ink: Rgba,
+) {
     let (n, u) = badge_text(distance_m);
     let w = speedcam_badge_w(distance_m);
-    rect(out, Rect::new(x, y, w, BADGE_H), HAZARD);
+    rect(out, Rect::new(x, y, w, BADGE_H), ground);
     out.push(Widget::new(
         Rect::new(x + 16, y + (BADGE_H - 64) / 2, 64, 64),
         Kind::Icon {
             icon: Icon::SpeedCamera,
             size: 64,
-            color: GROUND,
+            color: ink,
         },
     ));
     let base = baseline(Font::Perf104, (y + (BADGE_H - 104) / 2) as f32);
     let nx = (x + 16 + 64 + 16) as f32;
-    run_at(out, Font::Perf104, nx, base, &n, GROUND);
+    run_at(out, Font::Perf104, nx, base, &n, ink);
     run_at(
         out,
         Font::Caps34,
         nx + width_f(Font::Perf104, &n) + 12.0,
         base,
         u,
-        GROUND,
+        ink,
     );
 }
 
