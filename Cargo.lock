@@ -692,6 +692,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "dtt-nav"
+version = "0.1.0"
+
+[[package]]
+name = "dtt-navpack"
+version = "0.1.0"
+dependencies = [
+ "dtt-nav",
+ "flate2",
+ "png",
+]
+
+[[package]]
 name = "dtt-release"
 version = "0.1.0"
 dependencies = [

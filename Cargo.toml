@@ -26,6 +26,8 @@ members = [
     "tools/mitrace",
     "tools/diagbundle",
     "dtt",
+    "nav",
+    "tools/navpack",
 ]
 
 [workspace.package]
