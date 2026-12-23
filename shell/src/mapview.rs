@@ -10,7 +10,7 @@ use crate::assets::Font;
 use crate::text;
 use dtt_nav::format::Error;
 use dtt_nav::geo::Pt;
-use dtt_nav::reader::{FileSource, Pack, Source};
+use dtt_nav::reader::{CardSource, Pack, Source};
 use dtt_nav::render::{self, Overlay, Theme, TileCache, View};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -83,7 +83,7 @@ impl Opener for DirOpener {
         paths.sort();
         let mut last_err = None;
         for p in paths {
-            let Ok(f) = FileSource::open(&p) else {
+            let Ok(f) = CardSource::open(&p) else {
                 continue;
             };
             match Pack::open(Box::new(f) as BoxSource, PAGE_CACHE) {

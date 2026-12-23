@@ -62,6 +62,11 @@ listed in the header with offset, length and CRC-32:
 mapping kills the process with SIGBUS; a failed `pread` is an error the screen can show. A small
 cache bounds RAM: in the shell 1 MiB of decoded tiles and 32 pages of 8 KiB.
 
+**Never held open** (`CardSource`): the shell and the follower open the pack for each block that is
+not in the cache, check that it is still the same file (length and time; vfat's inode numbers are
+not stable), and close it. A file left open would make the unmount before a card format fail
+(`EBUSY`), so a map on the screen or a route being driven would block the owner's format.
+
 **Never written while driving.** camweb stores a pack only while the car is stopped (GPS speed
 under 2 m/s, else `409 moving`; no fix counts as stopped). It arrives in signed chunks of 4 MiB
 under a temporary name, each on the card before the next is asked for, is read back whole, then

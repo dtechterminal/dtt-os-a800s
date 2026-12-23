@@ -28,7 +28,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use dtt_nav::follow::now_m;
 use dtt_nav::format::EXT;
 use dtt_nav::geo::Pt;
-use dtt_nav::reader::{FileSource, Pack, header_of};
+use dtt_nav::reader::{CardSource, Pack, header_of};
 use dtt_nav::route::Opts as RouteOpts;
 use dtt_nav::session::{self, MAX_EDGES, Navigator, State, Tick};
 use serde_json::{Value, json};
@@ -498,21 +498,13 @@ impl ToGuide {
     }
 }
 
-/// A pack file as it was when it was opened: its path, length and inode.
-type Seen = (PathBuf, u64, u64);
-
-fn seen(p: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt as _;
-    std::fs::metadata(p).ok().map(|m| (m.len(), m.ino()))
-}
-
 /// Opens the pack with `id` in `dir`: the file camweb names after the id first, then any
 /// other pack file (one copied to the card with a computer).
 fn open_pack(
     dir: &Path,
     id: &[u8; 16],
     pages: usize,
-) -> Result<(Pack<FileSource>, Seen), &'static str> {
+) -> Result<(Pack<CardSource>, CardSource), &'static str> {
     let hex: String = id.iter().map(|b| format!("{b:02x}")).collect();
     let mut paths = vec![dir.join(format!("{hex}.{EXT}"))];
     if let Ok(rd) = std::fs::read_dir(dir) {
@@ -526,20 +518,20 @@ fn open_pack(
         paths.extend(more);
     }
     for p in paths {
-        let Ok(mut src) = FileSource::open(&p) else {
+        let Ok(mut src) = CardSource::open(&p) else {
             continue;
         };
         if header_of(&mut src).is_ok_and(|h| h.id == *id) {
-            let (len, ino) = seen(&p).ok_or("the map is gone")?;
+            let file = src.clone();
             let pack = Pack::open(src, pages).map_err(|_| "the map is damaged")?;
-            return Ok((pack, (p, len, ino)));
+            return Ok((pack, file));
         }
     }
     Err("the route's map is not on the card")
 }
 
 fn worker(paths: &Paths, rx: Receiver<Fix>, to: &ToGuide) {
-    let begin = || -> Result<(Pack<FileSource>, Seen, Navigator), &'static str> {
+    let begin = || -> Result<(Pack<CardSource>, CardSource, Navigator), &'static str> {
         let len = std::fs::metadata(&paths.route)
             .map_err(|_| "the route is gone")?
             .len();
@@ -578,7 +570,7 @@ fn worker(paths: &Paths, rx: Receiver<Fix>, to: &ToGuide) {
         // still the one that was opened (a name lookup the kernel answers from memory).
         if f.t - looked >= FILE_CHECK_S {
             looked = f.t;
-            if seen(&file.0) != Some((file.1, file.2)) {
+            if file.check().is_err() {
                 return to.send(Out::Lost("the map is gone"));
             }
         }
