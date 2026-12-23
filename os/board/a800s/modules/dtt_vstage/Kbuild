@@ -1,0 +1,3 @@
+obj-m := dtt_vstage.o
+ccflags-y := -Wall -Werror -Wno-attribute-alias -Wno-missing-attributes
+ccflags-y += -DDTT_SRC=\"$(DTT_SRC)\"

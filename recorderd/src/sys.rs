@@ -347,16 +347,28 @@ pub fn uptime() -> String {
 pub static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 extern "C" fn on_stop_signal(_sig: libc::c_int) {
-    // Only an atomic store: async-signal-safe.
+    // Async-signal-safe: an atomic store, and one write(2) to the engine's bell, whose
+    // `errno` the interrupted code must not see.
     STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+    // SAFETY: the thread's own errno, valid for as long as the thread runs.
+    unsafe {
+        #[cfg(target_os = "linux")]
+        let errno = libc::__errno_location();
+        #[cfg(not(target_os = "linux"))]
+        let errno = libc::__error();
+        let kept = *errno;
+        crate::bell::ring_engine();
+        *errno = kept;
+    }
 }
 
 /// Makes SIGTERM (supervisor stop) and SIGINT set [`STOP`] instead of killing the process,
-/// so the camera run can close its files and tear the MI pipelines down.
+/// so the camera run can close its files and tear the MI pipelines down. An engine that
+/// waits out a batch sees it at once ([`crate::bell`]).
 pub fn install_stop_signals() {
     let handler: extern "C" fn(libc::c_int) = on_stop_signal;
     for sig in [libc::SIGTERM, libc::SIGINT] {
-        // SAFETY: installs a handler that only stores to an atomic.
+        // SAFETY: installs a handler that only does what a handler may.
         unsafe {
             libc::signal(sig, handler as libc::sighandler_t);
         }
@@ -458,7 +470,61 @@ pub fn thread_cpu_ns() -> u64 {
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
 }
 
-/// CPU time of one task (a thread of this process, or a kernel thread), as `/proc` gives it.
+/// The clock id of one thread's CPU time, user and system: what `pthread_getcpuclockid` gives
+/// for a thread of this process, made from its id. As the kernel's `include/linux/posix-timers.h`
+/// has it (`MAKE_THREAD_CPUCLOCK(tid, CPUCLOCK_SCHED)`): the id's complement above bit 2, bit 2
+/// set for a thread, 2 for the scheduler's time.
+pub fn thread_clock_id(tid: u32) -> i32 {
+    const CPUCLOCK_SCHED: i32 = 2;
+    const CPUCLOCK_PERTHREAD_MASK: i32 = 4;
+    (!(tid as i32) << 3) | CPUCLOCK_SCHED | CPUCLOCK_PERTHREAD_MASK
+}
+
+/// Time thread `tid` of this process has been on a CPU, nanoseconds, up to this moment (its
+/// CPU clock, [`thread_clock_id`]). The scheduler's own count, not the ticks', and there
+/// without the kernel's schedstats. `None` for a thread that has ended or belongs to another
+/// process (the kernel refuses it), and off Linux.
+pub fn thread_run_ns(tid: u32) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
+        // SAFETY: valid out-pointer; a clock id of no thread is an error, not undefined.
+        if unsafe { libc::clock_gettime(thread_clock_id(tid), &mut ts) } != 0 {
+            return None;
+        }
+        Some(ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = tid;
+        None
+    }
+}
+
+/// Where a task's CPU time ([`TaskCpu::run_ns`], else [`TaskCpu::cpu_ms`]) was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CpuSource {
+    /// The thread's CPU clock ([`thread_run_ns`]): exact.
+    CpuClock,
+    /// `schedstat`: exact but for the slice a running thread is in.
+    Schedstat,
+    /// `stat` fields 14 and 15: whoever runs at a tick is charged the whole tick (10 ms on the
+    /// camera).
+    Ticks,
+}
+
+impl CpuSource {
+    /// `cpuclock`, `schedstat` or `ticks`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::CpuClock => "cpuclock",
+            Self::Schedstat => "schedstat",
+            Self::Ticks => "ticks",
+        }
+    }
+}
+
+/// CPU time of one task (a thread of this process, or a kernel thread).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskCpu {
     /// Thread (or process) id.
@@ -468,9 +534,11 @@ pub struct TaskCpu {
     /// User plus system time, milliseconds (`stat` fields 14 and 15, kernel ticks: 10 ms on
     /// the camera). System time includes the MI ioctls the thread makes.
     pub cpu_ms: u64,
-    /// Time on a CPU, nanoseconds (`schedstat`'s first field), where the kernel keeps it:
-    /// finer than the ticks.
+    /// Time on a CPU, nanoseconds: the thread's CPU clock (threads of this process), else
+    /// `schedstat`'s first field where the kernel keeps it; finer than the ticks.
     pub run_ns: Option<u64>,
+    /// Which of them.
+    pub source: CpuSource,
     /// Page faults that needed no I/O (`stat` field 10).
     pub minflt: u64,
     /// Page faults that read from flash or the card (`stat` field 12).
@@ -541,7 +609,7 @@ pub fn parse_stat(s: &str) -> Option<(String, u32, u64)> {
 }
 
 /// Reads a small `/proc` or `/sys` file with one `read`: no `fstat`, no second read for the
-/// end of file (the sampler reads two files per thread every 10 s). `None` if it cannot be
+/// end of file (the sampler reads a file per thread every 10 s). `None` if it cannot be
 /// opened or is not UTF-8; a file longer than the buffer is cut.
 pub fn read_small<'a>(path: &str, buf: &'a mut [u8]) -> Option<&'a str> {
     use std::io::Read as _;
@@ -550,21 +618,40 @@ pub fn read_small<'a>(path: &str, buf: &'a mut [u8]) -> Option<&'a str> {
 }
 
 /// One task from its `/proc` directory (`dir` without a trailing slash); `path` is scratch.
-fn task_cpu(dir: &str, tid: u32, ms_per_tick: u64, path: &mut String) -> Option<(TaskCpu, u32)> {
+/// Its CPU time comes from `clock` ([`thread_run_ns`], only for threads of this process); if
+/// that has none, from `schedstat`; if there is none either, the ticks are all there is.
+fn task_cpu(
+    dir: &str,
+    tid: u32,
+    ms_per_tick: u64,
+    path: &mut String,
+    clock: impl Fn(u32) -> Option<u64>,
+) -> Option<(TaskCpu, u32)> {
     use std::fmt::Write as _;
     let mut buf = [0u8; 640];
     path.clear();
     let _ = write!(path, "{dir}/{tid}/stat");
     let st = parse_stat_line(read_small(path, &mut buf)?)?;
-    path.clear();
-    let _ = write!(path, "{dir}/{tid}/schedstat");
-    let run_ns = read_small(path, &mut buf).and_then(|s| s.split_whitespace().next()?.parse().ok());
+    let (run_ns, source) = match clock(tid) {
+        Some(ns) => (Some(ns), CpuSource::CpuClock),
+        None => {
+            path.clear();
+            let _ = write!(path, "{dir}/{tid}/schedstat");
+            let ns =
+                read_small(path, &mut buf).and_then(|s| s.split_whitespace().next()?.parse().ok());
+            match ns {
+                Some(ns) => (Some(ns), CpuSource::Schedstat),
+                None => (None, CpuSource::Ticks),
+            }
+        }
+    };
     Some((
         TaskCpu {
             tid,
             name: st.name,
             cpu_ms: st.ticks * ms_per_tick,
             run_ns,
+            source,
             minflt: st.minflt,
             majflt: st.majflt,
         },
@@ -596,7 +683,7 @@ pub fn threads() -> Vec<TaskCpu> {
     let t = ms_per_tick();
     let mut path = String::with_capacity(48);
     task_ids("/proc/self/task")
-        .filter_map(|tid| Some(task_cpu("/proc/self/task", tid, t, &mut path)?.0))
+        .filter_map(|tid| Some(task_cpu("/proc/self/task", tid, t, &mut path, thread_run_ns)?.0))
         .collect()
 }
 
@@ -605,7 +692,7 @@ pub fn kernel_threads() -> Vec<TaskCpu> {
     let t = ms_per_tick();
     let mut path = String::with_capacity(48);
     task_ids("/proc")
-        .filter_map(|pid| task_cpu("/proc", pid, t, &mut path))
+        .filter_map(|pid| task_cpu("/proc", pid, t, &mut path, |_| None))
         .filter(|(c, ppid)| *ppid == 2 || c.tid == 2)
         .map(|(c, _)| c)
         .collect()
@@ -635,7 +722,7 @@ pub struct TaskDelta {
     pub name: String,
     /// Thread id.
     pub tid: u32,
-    /// CPU milliseconds in the window: the finer `schedstat` time where both samples have it.
+    /// CPU milliseconds in the window: the finer [`TaskCpu::run_ns`] where both samples have it.
     pub cpu_ms: f64,
     /// Minor faults in the window.
     pub minflt: u64,
@@ -819,6 +906,7 @@ mod tests {
             name: "tick".into(),
             cpu_ms,
             run_ns: None,
+            source: CpuSource::Ticks,
             minflt,
             majflt,
         };
@@ -850,11 +938,15 @@ mod tests {
 
     #[test]
     fn cpu_since_prefers_schedstat_and_counts_new_tasks_from_zero() {
-        let t = |tid, name: &str, cpu_ms, run_ns| TaskCpu {
+        let t = |tid, name: &str, cpu_ms, run_ns: Option<u64>| TaskCpu {
             tid,
             name: name.into(),
             cpu_ms,
             run_ns,
+            source: match run_ns {
+                Some(_) => CpuSource::Schedstat,
+                None => CpuSource::Ticks,
+            },
             minflt: 0,
             majflt: 0,
         };
@@ -883,6 +975,93 @@ mod tests {
             assert!(!threads().is_empty());
         } else {
             assert!(threads().is_empty());
+        }
+    }
+
+    /// The clock id is the kernel's `MAKE_THREAD_CPUCLOCK(tid, CPUCLOCK_SCHED)`, and the
+    /// kernel's own macros take the thread, the per-thread bit and the kind out of it again.
+    #[test]
+    fn a_thread_clock_id_is_what_the_kernel_takes_apart() {
+        assert_eq!(thread_clock_id(1), -10);
+        assert_eq!(thread_clock_id(1234), -9874);
+        for tid in [1, 7, 299, 32_768, 4_194_304] {
+            let id = thread_clock_id(tid);
+            assert_eq!(!(id >> 3), tid as i32); // CPUCLOCK_PID
+            assert_ne!(id & 4, 0); // CPUCLOCK_PERTHREAD
+            assert_eq!(id & 3, 2); // CPUCLOCK_WHICH: CPUCLOCK_SCHED
+        }
+    }
+
+    /// The CPU clock first, then `schedstat`, then the ticks alone.
+    #[test]
+    fn a_task_without_a_cpu_clock_falls_back_to_schedstat_and_then_to_ticks() {
+        let dir = std::env::temp_dir().join(format!("recorderd-task-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("31")).unwrap();
+        std::fs::write(
+            dir.join("31/stat"),
+            "31 (osd) S 1 0 0 0 -1 0 4 0 1 0 5 6 0 0 20 0\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("31/schedstat"), "98000000 500 12\n").unwrap();
+        let read = |clock: Option<u64>| {
+            let d = dir.to_str().unwrap();
+            let (t, _) = task_cpu(d, 31, 10, &mut String::new(), |_| clock).unwrap();
+            assert_eq!(t.cpu_ms, 110);
+            (t.source, t.run_ns)
+        };
+        assert_eq!(
+            read(Some(101_500_000)),
+            (CpuSource::CpuClock, Some(101_500_000))
+        );
+        assert_eq!(read(None), (CpuSource::Schedstat, Some(98_000_000)));
+        std::fs::remove_file(dir.join("31/schedstat")).unwrap();
+        assert_eq!(read(None), (CpuSource::Ticks, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// On a real kernel: the id is `pthread_getcpuclockid`'s, another thread of this process
+    /// is read exactly, and a thread that is not ours is refused.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_kernel_gives_the_cpu_time_of_another_thread_of_this_process() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // SAFETY: gettid has no arguments; pthread_getcpuclockid gets a valid out-pointer.
+        let (tid, id) = unsafe {
+            let mut id: libc::clockid_t = 0;
+            assert_eq!(
+                libc::pthread_getcpuclockid(libc::pthread_self(), &mut id),
+                0
+            );
+            (libc::syscall(libc::SYS_gettid) as u32, id)
+        };
+        assert_eq!(thread_clock_id(tid), id);
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let stop = &stop;
+            s.spawn(move || {
+                // SAFETY: gettid has no arguments.
+                tx.send(unsafe { libc::syscall(libc::SYS_gettid) } as u32)
+                    .unwrap();
+                while thread_cpu_ns() < 30_000_000 {}
+                tx.send(thread_cpu_ns() as u32).unwrap();
+                while !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            });
+            let other = rx.recv().unwrap();
+            let own = u64::from(rx.recv().unwrap());
+            let ns = thread_run_ns(other).expect("a thread of this process");
+            assert!(ns >= own, "{ns} < {own}");
+            let mine = threads();
+            let t = mine.iter().find(|t| t.tid == other).unwrap();
+            assert_eq!(t.source, CpuSource::CpuClock);
+            assert!(t.run_ns.unwrap() >= ns);
+            stop.store(true, Ordering::Relaxed);
+        });
+        // Process 1 is another process's thread.
+        if std::process::id() != 1 {
+            assert_eq!(thread_run_ns(1), None);
         }
     }
 }

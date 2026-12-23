@@ -109,6 +109,12 @@ fn recover_with(
         return Ok((FileOutcome::Deleted, None));
     }
     if layout.is_clean() {
+        // A file that was written directly has clusters behind its end until it is closed
+        // ([`crate::stage`]); a cut leaves them there. Setting the size it has frees them,
+        // and changes nothing in any other file.
+        let modified = f.metadata()?.modified()?;
+        f.set_len(layout.file_len)?;
+        f.set_modified(modified)?;
         return Ok((FileOutcome::Clean, Some(layout)));
     }
     f.set_len(layout.valid_len)?;

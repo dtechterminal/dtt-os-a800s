@@ -22,7 +22,8 @@ cargo test -p recorderd --all-features       # adds the S7 encryption test
 cargo clippy -p recorderd --all-targets --all-features -- -D warnings
 cargo test -p recorderd --features sigmastar # adds the backend's pure parts (burn-in, tuning maths,
                                              # the VENC reader and the cached ring read against
-                                             # stand-in MI functions and a model of the memory)
+                                             # stand-in MI functions and a model of the memory,
+                                             # the exposure runs against a model of libcus3a.so)
 recorderd/build.sh                           # the camera binary (sigmastar, glibc 2.30, zigbuild)
 recorderd/build.sh --musl                    # static ARMv7 musl binary without cameras (build check)
 cargo run --release -p recorderd -- sim --sd /tmp/sd --data /tmp/data --seconds 300 \
@@ -40,11 +41,12 @@ recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock] [--s
     [--audio-socket /tmp/recorderd-audio.sock [--audio-socket-group G]] [--seconds N] \
     [--gps /dev/ttyS3|none] [--gps-hz 2|5|10] [--gsensor /dev/i2c-2|none] [--sd-quota-mb N] \
     [--no-osd] [--perfd-socket /tmp/perfd.sock|none] [--osd-format argb4444|i8|i4|i4hi] \
-    [--writeback paced|kernel]                            # quota: loop tests in a test folder
+    [--writeback paced|kernel] [--tune KEY=VALUE[,...]]   # quota: loop tests in a test folder
 recorderd hw-test [--seconds N] [--out DIR] [--no-iq] [--no-osd] [--no-jpeg] [--no-mic] \
     [--rear-display N]                                    # bench capture of every stream
 recorderd hw-test --osd-load worst|idle [--osd-format F] [--rgn-bench] [--seconds N]
                                                           # the burn-in's CPU ("Overlay budget")
+recorderd hw-test --venc-layout [--seconds N]             # packs against a scan ("NAL units without a scan")
 recorderd ab-test [--variants "stock,sharper,night label:id=v,id=v"] [--settle S] [--seconds N]
 recorderd mi-probe [--sys-init]                           # read-only MI structure check
 recorderd rear-probe [--seconds N] [--i2c BUS[:ADDR]|scan] [--vif]
@@ -72,7 +74,7 @@ The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the
 | `tests/activity_full.rs` | `/data` full (a limit on the size of files, which cuts a write in the middle of a line): the recorder starts and records, the status says why the log has no entry, and the chain goes on whole once there is room. |
 | `tests/card_errors.rs` | A write that really fails (the clip's descriptor is replaced with one that cannot be written): one failure costs the front about a GOP and starts the next clip set early; a front that fails every write starts a clip set every 10 s and records again when the card does. `sd.state` is `error` while the front fails, though the rear is written, and goes back by itself; the activity log has one `fault` entry for all of it. |
 | `tests/loop_storage.rs` | Oldest-first deletion keeps the 64 MB floor and never touches Event clips; a card with only protected clips left stops recording with `loop_ok: false` and a `low_space` event; a slow card shows in `write_latency_ms`, `sd.state: slow` and a `slow_writes` event. A loop pass on 1,400 clip sets and stock and own Parking, Lapse and Event sets beside them lists names and sizes no file (a counter in the one place `storage` sizes a file, and a card that counts how often it is asked for its space: once, and once per deleted set), and opens only the files whose head decides whether the loop may delete them (a second counter: the stock Parking and Lapse sets older than the set that goes, never an Event or a `Normal` one); what it freed is the card's own figure. The reserve: with 5 % of the card above what the recording needs, each pass deletes one clip set until it is reached and the later passes list nothing; with a quota it is 5 % of the quota; when only protected clips keep the card short of it, recording goes on with `loop_ok: true` and no `low_space` event, the card is listed once per clip set and not with each 10 s pass. A deletion for the reserve leaves ten minutes of closed loop clip sets: a full card whose other files leave less than 5 % free keeps every set it has just recorded, and one with 12 old sets gives up two and keeps ten, says so in `pipeline.loop` (`reserve_held`, `keep_sets`, `loop_sets`) and once in the activity log; space the recording itself needs is still taken from the oldest set. `sd.protected_bytes` is sized after a change (a mark, the protected clip's close, its manifest) and otherwise once a minute, not with each status. |
-| `tests/ipc.rs` | The reference client for camweb (framed mode: hello, status with and without `detail`, subscribe, live view of the front and of the rear assembled into fMP4s that ffprobe plays, stills with ETags, settings, mark, delete of an open file, heat) and for shell (line mode). A request over 128 KiB is refused; connections that send nothing, or half a request, are closed after 10 s and give their places back, while one that has asked before may idle. A viewer that joins in the middle of a GOP, while the publishing thread is held, gets meta, init and the 13 access units since the key frame at once for each camera, goes on without a hole, and its fMP4 plays. |
+| `tests/ipc.rs` | The reference client for camweb (framed mode: hello, status with and without `detail`, subscribe, live view of the front and of the rear assembled into fMP4s that ffprobe plays, stills with ETags, settings, mark, delete of an open file, heat) and for shell (line mode). A request over 128 KiB is refused; connections that send nothing, or half a request, are closed after 10 s and give their places back, while one that has asked before may idle. `lab_card_stall` and `lab_tune` are `unavailable` unless the recorder was started for a bench run; then `lab_tune` shows every switch with the counters and sets a list whole or not at all. A viewer that joins in the middle of a GOP, while the publishing thread is held, gets meta, init and the 13 access units since the key frame at once for each camera, goes on without a hole, and its fMP4 plays. |
 | `tests/powerd.rs` | Against a stand-in powerd: heat steps and parking from powerd's `subscribe`, and `prepare_shutdown` answered with `ready` within the deadline, after every file is closed and playable. |
 | `tests/slow_card.rs` | CAMERA-ISSUES R20 regression: marks, a gsensor protect and a card that is slow in two windows, with the card writer thread and a small writer budget. The card is slow in the recording's time (a write is held for 4.8 s of it, and takes 400 ms of real time for the instruments) and keeps up with everything outside the windows, so what is dropped does not depend on the test host. No engine input waits for a held write: the recording's clock goes on between inputs only, so one that waited would stop it; nothing is dropped before the first window, and the clip set that starts after the second has all three files with every frame; drops are whole GOPs, low-resolution first, counted per stream and reported; every file passes a test-side reference-chain check (a frame follows the previous one or starts a later GOP) and decodes without one ffprobe error; the protected sets' manifests verify and the clean-stop mark is written after the writer drained. Every status has the writer's `write` and `fdatasync` times apart and the frame ledger's equation for every stream (fed = written + in flight + not recorded + dropped, nothing unaccounted); with `detail` each term has its reasons, they add up to it, and the ledger's writer drops are the per-stream counters; after the stop nothing is in flight and what the ledger calls written is the number of frames in the files. The card writer's queue carries card work only (S08): with a JPEG encoder that takes 1.5 s per thumbnail, and with a still request holding the encoder, neither of which ends before the test has looked, the engine comes to the look, a barrier returns and all the video so far is on the card; the encodes ran on the `thumb` thread, nothing is dropped, and both thumbnails are on the card under their clips' names. No limit on the time of a card op or an engine input: that is the test host's disk. With an encoder the test holds until it lets go: a barrier returns with both just-encoded thumbnails whole on the card, Not an event moves them to `Normal` with their clips and leaves nothing in `Event`, and a `prepare_shutdown` stop writes neither. |
 | `tests/feed_gop.rs` | R20: an engine that stalls 250 ms of every 300 ms makes the feed threads drop at the queue; what reaches the engine is whole-GOP prefixes per stream, the low-resolution stream drops first, and the per-stream counters match; the feeds' own counters (`ledger::FEEDS`) hold every frame taken, and the ledger's queue drops are those counters. |
@@ -80,10 +82,18 @@ The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the
 | `tests/live_from_feed.rs` | Live view from the feed threads (S05), on real feed threads and the simulation's streams in real time. With an engine that stalls 250 ms of every 300 ms and a queue that drops GOPs of the front low stream, a viewer of each camera still gets every access unit in order, each before the source hands out the next and seven during every stall, half of them within half a frame period of the source (under 1 ms on the development Mac). A viewer that joins mid-GOP while the stream is stopped has the parameter sets and the GOP so far at once, goes on with the next frame when the stream does, and what it got plays. |
 | `tests/feed_errors.rs` | Feed threads never end on an error of their source (`run_threads`, real time). Streams whose reads fail every few calls, as a failed `MI_VENC_GetStream` does, and a microphone and a G-sensor that fail too, still deliver everything: every error is counted per feed (`pipeline.feed_errors`), the engine's pipeline line names the feeds, the counts and the newest error, the ledger explains every frame, and written equals the frames in the files. A source that only fails is called at most 20 times a second, the engine is told once a second, and its feed thread ends when the queue is gone. |
 | `tests/d18_rear_feed.rs` | D18 on the camera's path: the rear channel dies at 3 s, so every read of it fails. The engine reports the fault once and restarts the channel; the rear's feed thread is still there, delivers again, and the rear records into the next clip set. The failed reads are counted (at most 20 a second) and named in the pipeline line; every file decodes. Before, the first failed read ended the thread and the rear recorded nothing more until the reboot. |
-| `tests/feed_rear_absent.rs` | R20 with R19: a rear camera that is not recorded still reaches the engine (the picture guard counts its bytes), but uses none of the queue budget, makes no other stream drop, and what the queue cannot take of it is not counted as a drop: the ledger counts it as not recorded, never as lost. |
+| `tests/feed_rear_absent.rs` | R20 with R19: a rear camera that is not recorded still reaches the engine without `engine_batch_ms` (the picture guard counts its bytes), but uses none of the queue budget, makes no other stream drop, and what the queue cannot take of it is not counted as a drop: the ledger counts it as not recorded, never as lost. |
+| `tests/engine_batch.rs` | `engine_batch_ms` ("Engine in batches"), with batches of a minute so that nothing is a matter of milliseconds: an input that rings nobody stays in the queue and goes in front of the next one that rings. Answered at once: every socket command, also those that take several steps of the card writer (photo, mark of an old time, Not an event for 4 clips, delete of 8, format), powerd's heat step, ACC and `prepare_shutdown`, PMU and card events, a power loss, the fix that sets the clock, the tick, every presence read, and a queue that holds 4 MiB. An impact under way ends the batches until it is reported. 20,000 commands, each sent 0 to 25 us after the answer to the last, lose no ring. A sender whose queue is gone rings nobody. |
+| `tests/engine_batch_ends.rs` | SIGTERM ends a batch at once; without a bell the engine wakes for each input, for good. |
+| `tests/rear_kept.rs` | `engine_batch_ms` with a rear that is not recorded: without the switch its frames reach the engine; with it they stay in the feed once the engine has found no camera, counted for the ledger (`kept_in_feed`) and for the picture guard, which finds the camera by them; a frame that ends a rear fault reaches the engine, and so does every one from the first presence read on that finds a camera. |
+| `tests/rear_behind.rs` | `engine_batch_ms` and an engine that is behind its queue: at its start with the camera on the cable, with a camera plugged in meanwhile (and a last read that says there is none), and with one only the picture guard finds. The rear's clips hold the same frames as without the switch, with no gap and every reference. |
+| `tests/mic_unsaved.rs` | `mic_idle` and a setting that cannot be saved: the microphone follows the setting in use, by a patch and by the factory reset. |
+| `tests/batched_run.rs` | `engine_batch_ms=100` and `mic_idle=1` on the camera's path (`run_threads`, real time): every front frame is in a file, a rear plugged in twice is recorded each time, no drop, no gap, ledger `ok`; the engine makes at most ten passes a second and one per ring. The microphone is read with sound on, and with sound off without the switch; with the switch it is not read while sound is off (`feeds.audio.state` `idle`), and read again at once when the setting or the switch changes. |
 | `tests/feed_read_mode.rs` | `pipeline.feeds.<stream>.read` from the feed's start ("Cached ring read"). Four sources that deliver nothing (as the rear source does while the rear camera has no channel): right after `start_media_feeds` each stream shows the read its source was asked for (`verify`, `cached`, and `direct` for a source without a ring), whether the cached mapping is there, and the ring's size, with `fed` 0. Before, all four read `direct`, `false` and a ring of 0 bytes until a first access unit or error. |
 | `tests/stamp_speed.rs` | The stamp's speed follows every GPS fix: a fix whose speed reads differently on the stamp goes to the backend between the once-a-second frames, a fix that reads the same does not, nor any while not recording or with the speed off. |
+| `src/hal/panel.rs` (unit tests) | The panel's video path against a recorder of the chain's calls (CAMERA-ISSUES R18): 1000 layout changes at the default rates bind and unbind nothing, `sleep` and back is one call each, a front or rear restart unfeeds and feeds, the rear switches only its overlay channel, stall reports. The rates of `display_fps` and `display_off_fps`: each layout has its own, a call only when the rate changes, a switch set while recording counts at once (or after the restart under way), the rear's feed follows `display_fps` and no layout, a bind that fails at a lower rate and a stall there end at 30 until a switch changes, and nothing is bound during the stall. |
 | `tests/encryption.rs` | S7 prototype: round trip, cut files open to a playable prefix, tampering, reordering and record transplant are detected. |
+| `hal/sigmastar/pace3a.rs` (unit tests, feature `sigmastar`) | The exposure runs against a model of `libcus3a.so` in virtual time: its lock (a callback that takes it fails), two slots, statuses, init and release, settings lost while not initialised. `off` looks nothing up; an install changes no result; one that fails at any call, gets no frames or is stopped leaves the vendor's; `filter`'s ten and 30th; in steady light exactly every third AE and every sixth AWB; a change brings every frame back at once, a drift under 2 % a step too; two more runs after new values; a setting in every phase reaches the algorithm, one made while no frames come as soon as they do (also by the real thread); nothing is parked before the first settings; the guard, a refused switch, a front without frames, a library started anew; 24 front restarts release what was started exactly once; the pacer thread ends. |
 
 ## Architecture
 
@@ -103,8 +113,9 @@ feeder of each camera's live stream publishes it ("Live view from the feed threa
 |---|---|
 | source feeders: `venc-front-main`, `venc-front-low`, `venc-rear-main` (`venc-rear-low`), `audio-in`, `gps-in`, `motion-in`, `pmu-in` | block on the HAL, push inputs; video and audio are dropped (counted per stream) if the queue is full or holds 16 MB of media (8 MB for low-resolution streams), whole GOPs at a time (`pipeline.rs`), never blocked. The video and audio feeders count what they take (`ledger.rs`). The feeder of each camera's live stream (`venc-front-low`; `venc-rear-main`, or `venc-rear-low` where the backend has one) converts each access unit for live view and publishes it before it offers it to the queue (`live.rs`). An error of the source never ends a feeder: it is counted, the engine reports it, and the source is called again 50 ms later ("Feed errors and channel restarts"); a feeder ends only with its source or with the queue |
 | `tick` (`runner.rs`) | one tick a second into the queue; every 10 s the per-thread CPU table (`sampler.rs`) |
+| `pace3a` (`hal/sigmastar/pace3a.rs`) | only with `ae` switched on: switches the vendor's exposure and white balance runs off and on in steady light, about 20 wakes a second; asleep otherwise ("Exposure runs") |
 | `preflight` (`preflight.rs`) | once at the start: reads what the system is set to, logs the preflight line, and after the bring-up the kernel-thread line; then it ends |
-| engine (`engine.rs`) | muxing, clip sets, rotation, loop decisions, events, protection, status; queues every card operation and, behind a protected fragment's write, its hasher job with the same buffers (no SHA-256 on this thread); at a fragment cut it builds the `moof` and the `mdat` header and copies no sample ("Fragments: one `writev`, no copy at the cut"); drops whole GOPs from the files when the writer holds `writer_bytes` (64 MiB with paced write-back, 32 MiB with the kernel's; low-resolution streams three quarters of it) |
+| engine (`engine.rs`) | wakes for each input, or with `engine_batch_ms` for a queue's worth at a time ("Engine in batches"); muxing, clip sets, rotation, loop decisions, events, protection, status; queues every card operation and, behind a protected fragment's write, its hasher job with the same buffers (no SHA-256 on this thread); at a fragment cut it builds the `moof` and the `mdat` header and copies no sample ("Fragments: one `writev`, no copy at the cut"); drops whole GOPs from the files when the writer holds `writer_bytes` (64 MiB with paced write-back, 32 MiB with the kernel's; low-resolution streams three quarters of it) |
 | `card-writer` (`writer.rs`) | every write, fsync, rename and delete on the card, in order; a fragment goes to the kernel with `writev` from the buffers its samples were collected in, 64 a call; a clip set's files are synced in one burst behind the leading stream's fragment (front, rear, low-resolution, then the journal lines); a loop pass reads the card's free space and, only when space is short, lists names; hasher jobs are passed on after the writes queued before them, with the fragment's buffers while the hasher holds under 8 MiB; Incident journal lines, appended once the bytes they name are synced; I/O priority realtime 4 (best effort 0 if refused). Simulations run it in the engine thread unless `SimSpec::writer_thread` |
 | `thumb` (`thumb.rs`) | the hardware JPEG of each clip's thumbnail, under the lock the phone's still requests share; hands the bytes to the engine, which queues their write; nice 10. Simulations with the card work in line encode where the clip is opened |
 | `hasher` (`incident.rs`) | SHA-256 of every protected fragment, from memory as it is written or read back from the card (fragments from before the impact, and those that did not fit in memory), whole-file hashes, manifest signing; opens a clip only for one read turn; best-effort 7 I/O priority, nice 10 |
@@ -115,9 +126,9 @@ feeder of each camera's live stream publishes it ("Live view from the feed threa
 Modules: `hal` (traits, `sim`, `sigmastar` stub) · `h265` (NAL, parameter sets, SPS) · `mp4`
 (write/parse fMP4) · `clip` (one file) · `recovery` · `storage` (names, sets, loop, latency) ·
 `incident` · `activity` · `gps` · `gsensor` · `settings` · `policy` (D18 rates) · `identity` ·
-`live` · `ipc` · `powerd` · `presence` (rear camera on the cable) · `runner` · `writer` (card I/O thread) · `thumb` (thumbnail encodes off the card writer) · `pipeline` (GOP-aligned
+`live` · `ipc` · `powerd` · `presence` (rear camera on the cable) · `runner` · `bell` (wakes the engine between two batches) · `writer` (card I/O thread) · `thumb` (thumbnail encodes off the card writer) · `pipeline` (GOP-aligned
 drops, stall telemetry) · `ledger` (frame ledger, feed counters) · `sampler` (per-thread CPU) ·
-`preflight` (system settings at the start) · `labrestart` (forced restarts, bench runs) · `simulation` · `sys` (fsync, ioprio, nice, statvfs,
+`preflight` (system settings at the start) · `labrestart` (forced restarts, bench runs) · `tune` (switches for the CPU work) · `simulation` · `sys` (fsync, ioprio, nice, statvfs,
 `/proc` readers) · `crypto` (S7, feature) · `timefmt`.
 
 ### Drops and stalls (CAMERA-ISSUES R20)
@@ -231,7 +242,8 @@ camera yet: what it costs there is an estimate (roughly 15 to 20 times the Mac's
   - `not_recorded`, by design and never a loss (detail `not_recorded_by`): `not_recording`
     (recording off, no card), `rear_not_recorded` (no rear camera on the cable), `no_file`
     (the stream has no file in the clip set yet and starts at its next key frame),
-    `queue_full` (a frame of a rear that is not recorded met a full queue);
+    `queue_full` (a frame of a rear that is not recorded met a full queue), `kept_in_feed` (the
+    same with `engine_batch_ms`: its feed did not send it; "Engine in batches");
   - `dropped`, each a loss with a name (detail `dropped_by`): `queue` and `writer` (the GOP
     gates), `params_rotate` (new parameter sets closed the file), `fault` (after a stream
     fault, until the stream joins the next clip set), `write_error`, `write_failed` and
@@ -257,7 +269,8 @@ camera yet: what it costs there is an estimate (roughly 15 to 20 times the Mac's
   parking). The merged simulation has no feed threads: there `fed` is what the engine
   received (`from_feeds: false`).
 - **Feeds** (detail, `pipeline.feeds.<stream>`; counted by the feed threads, atomics only). `state`
-  (`running`, `retrying` after an error of the source until its next frame, `ended`,
+  (`running`, `retrying` after an error of the source until its next frame, `idle` while the
+  microphone is left unread (`mic_idle`), `ended`,
   `closed`), `fed`, `bytes`, `errors` (errors the source returned; each call was made
   again); `ring.max_bytes` and `ring.max_frames`, the most the encoder's
   ring held when the feed looked (`MI_VENC_Query`), against `ring.capacity_bytes`
@@ -266,9 +279,10 @@ camera yet: what it costs there is an estimate (roughly 15 to 20 times the Mac's
   and after an MI error); `duplicates`, access units left out because the encoder handed
   the one before out again; `empty_wakes`, wake-ups that brought no frame; `read`, the copy
   out of the encoder's ring: `copied_bytes`, `copy_ms`, `copy_mb_s` (of the copy alone),
-  `scan_ms` (the search for the key NAL unit), and how the ring is read: `mode`, `cached`,
+  `scan_ms` (finding the NAL units and writing their lengths), and how the ring is read: `mode`, `cached`,
   `cached_bytes`, `fallbacks`, `mismatches`, `inv_ms`, `inv_max_us`, `maps`, `mapped_bytes`
-  ("Cached ring read" below); `seq`, the
+  ("Cached ring read" below); `layout`, where the NAL units came from and what the checks
+  found ("NAL units without a scan" below); `seq`, the
   gaps in `MI_VENC_GetStream`'s frame number (`gaps`, `missing`, `resets`), or `"unknown"`
   if the number never moves; `pts`, the steps in the presentation times as the feed got
   them; `capture_ms`, recorderd's clock minus the presentation time (a histogram from 5 ms
@@ -290,11 +304,17 @@ camera yet: what it costs there is an estimate (roughly 15 to 20 times the Mac's
   thread, asked for or not). Per
   thread name: `ms_per_s`, the same at 1.0 GHz (`at_1ghz`: times the window's mean clock,
   `mean_khz`, from cpufreq's `time_in_state` or else `scaling_cur_freq` read once a second),
-  the window's minor and major page faults, and totals since the thread started (`total_ms`
-  from `schedstat` where the kernel keeps it; `total_stat_ms` from fields 14 and 15 of
-  `/proc/<pid>/task/<tid>/stat`, the figure a shell reads). The sampler's own cost is the
-  `tick` row, and `sample_ms` is the last sample's wall time (budget 0.5 ms/s; estimated
-  0.2–0.3 ms/s from about 60 small `/proc` reads per sample).
+  the window's minor and major page faults, and totals since the thread started (`total_ms`;
+  `total_stat_ms` from fields 14 and 15 of `/proc/<pid>/task/<tid>/stat`, the figure a shell
+  reads). `source` says what the CPU times are: `cpuclock`, each thread's own CPU clock
+  (`clock_gettime` on the id `pthread_getcpuclockid` gives), the scheduler's count in
+  nanoseconds, which the camera's kernel keeps though `schedstat` is compiled out of it; if
+  the kernel refuses those, `schedstat`, else `ticks`, 10 ms at a time to whoever runs at the
+  tick, and the log says so once (`mixed`: a thread ended during the sample). Only a thread of
+  the same process can read these clocks, so the exact figures of recorderd's threads are
+  here and nowhere else. The sampler's own cost is the `tick` row, and `sample_ms` is the last
+  sample's wall time (budget 0.5 ms/s; estimated 0.2 ms/s from a clock and a small `/proc`
+  read per thread).
 - **Preflight** (`preflight.rs`; detail `pipeline.preflight`). Once at the start, on its
   own thread, what the system is really set to:
   `recorderd: preflight: card /dev/mmcblk0p1 on /mnt/mmc vfat (rw,noatime,…), cluster 32768 B, statvfs at start 3512.4 ms; scheduler mmcblk0 "noop [deadline] cfq"; cpufreq ondemand 400000-1200000 kHz (hardware 400000-1200000, now 1008000); vm dirty_ratio 20 dirty_background_ratio 10 …; schedstat yes; 1000 clock reads 143 us`
@@ -564,7 +584,8 @@ microphone's reads, a bind. An unbind is different: `MI_SYS_UnBindChnPort` waits
 lock until the tasks of the port it unbinds are finished, asleep 10 ms at a time, and
 nothing in the code ends that wait. recorderd unbinds when it restarts a camera's chain
 (every bind of that camera, and its preview), when the panel goes to `sleep` and when it
-comes back (one unbind and one bind each), when a preview is built again after a display
+comes back (one unbind and one bind each), when the layout changes between two that have
+different rates (`display_fps`, `display_off_fps`), when a preview is built again after a display
 stall, and when a stream's frame rate changes. So while the rear chain is restarted a
 front feed can sit in `MI_SYS_FlushInvCache` with a pack in hand for as long as an unbind
 takes, up to twice a pack, while the encoder goes on filling its ring (an estimated 0.4 to
@@ -573,6 +594,74 @@ which shows as that stream's `pts.missing` and not as a drop of the recorder. On
 camera the longest invalidate through twenty restarts of either chain and forty switches of
 the panel was 7.2 ms (V26 D, 22 Dec 2026), and no frame was missing that the direct read
 kept. Nothing in the code limits the wait: a chain that is truly stuck was not tried.
+
+### NAL units without a scan
+
+An MP4 sample has each NAL unit behind its length where the encoder's bytes have a start
+code, so recorderd must know where every NAL unit begins. Until S21 it searched all bytes
+for start codes, on the engine thread and for live view again on the feed thread, and copied
+the access unit into a second buffer. Now the feed thread finds the NAL units once, without
+reading the slice, writes the lengths over the start codes in the buffer the ring was copied
+into, and the clip, the hasher and live view share that buffer (`nalus.rs`; its module text
+has the reasoning).
+
+- **The layout.** The parameter sets in front of the slice are walked with the ordinary
+  search (about 100 bytes, key frames only). Behind the first slice's header a NAL unit can
+  only begin at a pack's first bytes or where a pack's `info` names one, and each such place
+  is looked at, a start code that lies across two packs too. It is used only if everything
+  in it holds on that access unit: `00 00 00 01` in front of every NAL unit, valid headers,
+  no stray zero before a start code, slices last, packs that add up to the bytes.
+- **The fallback.** Otherwise the access unit is scanned as before and counted
+  (`fallbacks`; the first five are described in the log).
+- **The check.** A second slice inside a pack that nothing mentions cannot be seen that way.
+  recorderd never asks the encoder for more than one slice a frame (`MI_VENC` has a call for
+  it, which is not made). As a guard the first 64 access units after every (re)open of a
+  channel are scanned as well, then one key frame in 256 and one other frame in 256. One
+  difference (`mismatches`, `NAL layout: MISMATCH` in the log) and that stream is scanned for
+  the rest of the boot (`"scanning": true`). An encoder that began to split its slices in the
+  middle of a run would have up to 255 frames written with two slices under one length before
+  the check sees it.
+- **The samples** are byte for byte those of before for `hvc1` and `hev1`: `hvc1` begins
+  behind the parameter sets in the same buffer. Start codes of three bytes or stray zeros
+  need a new buffer (`rebuilt`); parameter sets behind a slice are cut out by a copy.
+- **The key flag** comes from the same layout (a VPS, or the first slice's type).
+- **Budgets.** The queues count whole buffers, the parameter sets an `hvc1` sample leaves
+  out among them, once each: a clip's buffer that live view still shows is the card writer's
+  or the hasher's to count, and live view holds at most one GOP of them, where it had copies
+  of its own before.
+- **Not converted**: what `VencSource::read` gives the stills, `hw-test` and `ab-test`. A
+  JPEG or an `.h265` file stays as the encoder wrote it.
+
+What the encoder says of its packs was read from the camera's library (`libmi_venc.so`,
+the same file in all firmware here, by disassembly; no run on the camera yet):
+`MI_VENC_GetStream` sets `offset` and `nal_count` of every pack to 0 and then fills `info`,
+`nal_count` and `nal_type` of the first pack only, by searching the first 1500 bytes of it
+for start codes until the first slice. So `info` never tells more than the walk does, and it
+says nothing of further slices. It is checked all the same. `nal_type`, and the length of the
+last NAL unit named, are written only when that search meets the slice: in a frame that wraps
+round the ring inside its parameter sets they are an earlier frame's. `verify` does not
+compare them there, and does not expect a NAL unit to be named whose type lies in the next
+pack.
+
+**Switch**, in `/data/recorder`, read at recorderd's start and passed on as `--venc-layout`:
+
+| Line | Effect |
+|---|---|
+| none, or `venc_layout=trust` | as above |
+| `venc_layout=scan` | every byte is searched, still once and without the second copy |
+| `venc_layout=verify` | lab images only: every byte is searched and compared with what the packs say. The clips are made from the search. `recorderd hw-test --venc-layout` compares the same way without recording (and writes no `.h265` files) |
+
+**Status**, `pipeline.feeds.<stream>.layout` (detail): `mode`; `trusted`, access units that
+were not scanned; `checked`, those whose layout was compared with a scan; `fallbacks`;
+`mismatches`; `scanning`; `scanned`, all access units read in full, whatever the reason;
+`rebuilt`. With `verify` also `verify`: `units` compared, `wrong` (the layout from the packs
+held and was not the scan's) and `unproven` (it did not hold); `packs`, `max_packs`, `nals`,
+`max_nals`, `nal_types`, `short_codes` (start codes of three bytes), `continued` (packs that
+do not begin with a NAL unit: a frame that wraps), `offsets` (packs whose `offset` is not 0),
+`no_info` (packs that say nothing), and what the scan did not confirm: `count_bad`,
+`info_bad`, `type_bad`. The first three access units of each stream are described in the log.
+Whether `seq` advances is in the feed's `seq`. The check on the camera is RECORDERD-VALIDATION
+V27.
 
 ### Incident hashing: the hasher and the journal
 
@@ -709,11 +798,11 @@ so each was mapped, page-faulted and unmapped. Now no sample is copied there.
   through the same iterator the write uses (`Parts::iter`: the head, then every sample), so
   a digest from memory is the digest of the bytes in the file. Its 8 MiB budget counts the
   buffers' bytes.
-- **What stays.** Each access unit is still copied once on the engine thread, into its MP4
-  sample (`hevc_sample` in `push_video`); the plan removes that in S21. A viewer's live
-  fragments are one access unit in one buffer (`fragment`), which builds its `moof` once
-  now too. There is no buffer pool: the sample buffers come from malloc and are freed by
-  the thread that used them last, the card writer or the hasher.
+- **Since S21** no access unit is copied on the engine thread at all: a sample is a part of
+  the buffer the encoder read made ("NAL units without a scan"). A viewer's live fragments
+  are one access unit copied once behind its head. There is no buffer pool: the buffers come
+  from malloc and are freed by the thread that used them last (the card writer, the hasher,
+  or live view when its GOP ends).
 - **Status** (detail). `pipeline.writer.writev`: `fragments` written, the `writev` `calls`
   and `buffers` they took, `max_buffers` (most in one fragment) and `short` (calls the
   kernel cut short; the rest went with the next call). `pipeline.engine.steps`: one row per
@@ -723,8 +812,8 @@ so each was mapped, page-faulted and unmapped. Now no sample is copied there.
   `n`, `mean_ms`, `max_ms` and the runs of 5 ms and of 20 ms or more (`over_5_ms`,
   `over_20_ms`; 20 ms is the plan's budget for an engine step). `pipeline.engine.slowest`
   names only the step of the one slowest input, so it cannot say how long a cut took once
-  something else is slower. `fragment` is one access unit into its clip: its conversion to
-  an MP4 sample and, when one is due, the cut. `cut` is the cut alone: the head, and the
+  something else is slower. `fragment` is one access unit into its clip and, when one is
+  due, the cut. `cut` is the cut alone: the head, and the
   fragment handed to the card writer (with the card work in line, as in a simulation, the
   write too). The times are wall time on the engine thread.
 
@@ -734,19 +823,17 @@ to 0.94 ms the old way (median of 40 cuts, four runs; the worst single cut 4.2 m
 1.2 to 1.7 µs now (worst 7.8 µs). Nothing of this has run on the camera. The plan's
 estimates for it: 30 to 45 ms per cut before and under 2 ms after, 24 to 40 ms/s of copying
 and 9 to 20 MB of short-lived memory less. `pipeline.engine.steps.cut` and the process's
-`VmHWM` are how it is checked there (RECORDERD-VALIDATION V24). The access unit that makes
-a cut due is the next key frame, and its own conversion (a scan for start codes and a copy,
-both still there) is in the same `fragment` step: for a 700 kB key frame an estimated 4 to
-8 ms on the camera, not measured. So `fragment`'s longest run can stay above the plan's
-5 ms with the cut gone; `cut` says which it is.
+`VmHWM` are how it is checked there (RECORDERD-VALIDATION V24). Until S21 the conversion of the key frame that makes a cut due
+(a scan for start codes and a copy, an estimated 4 to 8 ms for 700 kB) was in the same
+`fragment` step.
 
 The page faults this saves are an estimate as well, and no pass criterion. The two buffers
 that are gone were always mapped. What remains comes from malloc, and whether glibc takes a
 150 kB sample from its heap or maps it depends on its mmap threshold, which moves at run
 time: 128 KiB at the start, raised to the size of each mapped buffer that is freed, up to
 512 KiB on 32-bit. A key frame above 512 KiB is mapped and faulted in every time whatever
-the threshold, once as the access unit on its feed thread and once as the sample on the
-engine thread, about 170 faults each for 700 kB. recorderd does not pin the thresholds:
+the threshold, on its feed thread, about 170 faults for 700 kB (until S21 once more as the
+sample on the engine thread). recorderd does not pin the thresholds:
 `mallopt(M_MMAP_THRESHOLD)` cannot go past 512 KiB there and also stops the trim threshold
 from adapting, and what that does to the resident memory of a camera with about 30 MB
 available has not been measured. The thread table's minor faults are written down for each
@@ -1115,6 +1202,261 @@ the run with 64 MiB recorderd's peak was 51 MB resident, with 167 MB available).
 The plan's third part, a larger buffer for the 4K encoder's ring, is left out of this
 stage.
 
+### Direct card writing
+
+The processor touched every video byte twice on its way to the card: a copy out of the
+encoder's ring and one into the page cache. With `card_io=direct` in `/data/recorder`
+(`--card-io direct`) the chip's copy engine does both, and the card takes the bytes from
+our memory with `O_DIRECT`. For the front and rear main files; the small stream is written as before. It
+needs the kernel module `dtt_vstage` (os/board/a800s/modules/dtt_vstage/README.md), which
+is in lab images only. The default is `cached`.
+
+- **Frames** (`stage.rs`). A feed has the engine copy each access unit into a block of 1 MiB
+  and then gives the encoder its buffer back. The first and last 16 bytes of every piece are
+  compared with the encoder's. A block is free again when nobody holds a frame in it. No
+  free block, a refused copy or wrong bytes: the feed copies that frame itself. After three
+  bad copies in a row it always does.
+- **Fragments.** The card writer has the engine join a fragment in one of two output blocks
+  and writes it in pieces of 1 MiB less 8 KiB. The processor copies only what is under 16 KiB.
+- **Lengths.** The init segment and every fragment are a multiple of 4096 bytes. A `free` box
+  at the end of the `moov` and of each `moof` fills them up. The file is still `moof`, `mdat`,
+  `moof`: all our readers pass over a box they do not know inside those.
+- **Clusters** are asked for 32 MiB ahead and given back when the file is closed. After a
+  power cut the card recovery gives them back.
+- **Falling back.** If the module refuses anything about a file, or its sizes are not what they should be,
+  the rest of that file goes through the page cache, and the file is byte for byte the same.
+  An error of the card itself is one, as before.
+- **A writer that is behind.** A direct write is one request that has to end before the next is
+  asked for. While another program keeps the card's queue full, each waits behind all of it: with
+  the acceptance run's `dd` beside it the queue reached 57 MiB and 1,754 low-resolution frames
+  were dropped (22 Dec 2026; none through the page cache). So with more than 12 MiB queued the
+  rest of that file goes through the page cache; the next clip begins directly again.
+- **What it costs.** Up to 48 MiB of memory from the start, in place of the same frames on the
+  heap, and at most 4 KiB more per fragment.
+
+Status, `pipeline.stage` (`null` without it): `blocks`, `free` and `min_free`; `frames` and
+`bytes` the engine copied; `full` (no free block), `long` (over a block), `bad`; `writes` and
+`write_bytes`; `left` (files that fell back); `active` is false once the feeds copy
+themselves.
+
+### Switches for the CPU work
+
+What recorderd may leave out to use less CPU has a switch each (`tune.rs`). Without a switch
+it works as it did before the switch existed, and any switch can be set back to that.
+
+| Key | Values | Default | What it is for |
+|---|---|---|---|
+| `ae` | `off`, `count`, `pace`, `rest` | `off` | the vendor's exposure and white balance runs: left alone, counted, fewer in steady light, or hardly any in it ("Exposure runs") |
+| `display_fps` | 5–30 | 30 | pictures a second fed to the panel's preview while a camera picture shows |
+| `display_off_fps` | 5–30 | 30 | the same while opaque views cover it (layout `off`); a sleeping panel keeps its own 5 |
+| `engine_batch_ms` | 0–100 | 0 | how long the engine lets inputs collect before it takes them; 0: it wakes for each |
+| `mic_idle` | 0, 1 | 0 | 1: the microphone is not read while sound recording is off |
+| `feed_batch_ms` | 0–100 | 0 | how long a video feed leaves frames in the encoder's ring once it has emptied it; 0: it wakes for each |
+
+Each switch has its section below: "Exposure runs" (`ae`), "The panel's frame rate"
+(`display_fps`, `display_off_fps`), "Engine in batches" (`engine_batch_ms`; the video feeds'
+`feed_batch_ms` too) and "Microphone unread while sound is off" (`mic_idle`).
+
+- `recorderd run --tune ae=pace,display_fps=15`, or `tune=ae=pace,display_fps=15` in
+  `/data/recorder`, which `dtt-recorderd` passes on, in every image. A list with an unknown key
+  or a value outside the table is said in the log and none of it is set, by the launcher and by
+  recorderd; recording starts all the same. recorderd logs what holds at the start:
+  `recorderd: tune: ae=pace display_fps=15 display_off_fps=30 engine_batch_ms=0 mic_idle=0 feed_batch_ms=0`.
+- `{"op":"lab_tune","set":"ae=rest"}` on the socket (framed mode; `recorderd call`) sets
+  switches while recording and leaves the others; the list is taken whole or not at all.
+  Without `set` it only shows. The reply has `values`, every switch, and `counters`, what the
+  changes count (`ae`: "Exposure runs"). Bench runs only, by the rule of `lab_card_stall`: it answers
+  `unavailable` unless recorderd runs with `--lab-card-stall` ("Card stall on request").
+- The status with detail has the same `values` and `counters` as `pipeline.tune`.
+
+### Exposure runs
+
+`ae` (`hal/sigmastar/pace3a.rs`; feature `sigmastar`). The vendor's `libcus3a.so` runs exposure
+(AE) and white balance (AWB) for every front frame on its thread `3A_Proc`, also when nothing
+changes. On the camera, 22 Dec 2026, a still room: `off` 130 ms/s for that thread, `pace` 53;
+38 of 31,449 AE runs changed something. `rest` has not run on the camera yet.
+
+| Value | What it does |
+|---|---|
+| `off` | at the start: nothing. No function of the library is looked up, nothing is installed. Set later in a boot that has the slots in: every frame has the vendor's run and its result, as with `count` |
+| `count` | the vendor's runs go through ours, which counts; nothing is left out or changed |
+| `pace` | once the exposure (shutter × gains) has stayed within 2 % for 15 runs: AE in every third frame, AWB every 200 ms. A run that sees it leave the 2 % brings every frame's runs back from the next frame on |
+| `rest` | as `pace`; after about two seconds of that one run of each in three seconds, and the brightness looked at in every third frame. A change of it brings an AE run in the next frame |
+
+- **How.** The library has two slots per algorithm. At each start of the front (`iq-load`, before
+  the IQ file) slot 0 gets the vendor's functions behind ours and slot 1 the same without a run.
+  With slot 1 in use the library skips the algorithm, reads no statistics and writes nothing to
+  the sensor. The thread `pace3a` switches between the two, half a frame after a run; it sleeps
+  in the other modes. The install restarts the vendor's algorithms once, before the settings.
+- **After new values two more runs always follow** before one is left out: the kernel applies
+  shutter and gain when each is due, and sends both to the sensor only when a result comes.
+- **Settings.** While a run is left out, or in the frame after a switch, a setting would go to the
+  kernel instead of the algorithm. The IQ load, `picture_ready` and the picture part of
+  `VencControl::tune` therefore run in `Pace3a::hold`: both algorithms in use and initialised,
+  nothing left out until it returns. It costs at most a few frames' wait. (`mi-probe` is another
+  process and only reads.) At the start of the front the hold begins before the install.
+- **A setting while the front delivers no frames.** After a switch only a frame initialises the
+  algorithm. If none comes within 200 ms the setting is made all the same, the log says so once,
+  and `pace3a` makes the newest picture settings again as soon as both algorithms are
+  initialised; nothing is left out until then. The reply says `live`, as without pacing. A front
+  restart sets the picture itself.
+- **What ends it by itself**, each with one log line, `recorderd: 3a: …`: another build of the
+  library (the build id where it is loaded, and the place of each function; no file is read), a
+  function that is missing, no run within 2 s of either step of the install, or a refused call:
+  the vendor's own functions stay or go back, `state` `vendor` with `why`. No AE run for 500 ms
+  after a switch although frames come: every frame has its runs until the next start of the front.
+  A library started anew under a running front: the vendor's functions run again by themselves.
+- **A/B in one boot.** `lab_tune` cannot install: put `tune=ae=count` (and `lab_card_stall=on`)
+  in `/data/recorder`, then set `ae=off`, `count`, `pace` and `rest` while recording. From then
+  on every front restart of that boot installs again, whatever `ae` is. With `ae=off` at the
+  start a later value waits for the next start of the front, and the log says so.
+- **Counters**, `counters.ae`, since the process started: `state` (`vendor`, `installing`,
+  `installed`), `why`, `pacing` (runs are being left out now), `ae_runs`, `ae_changed` (the vendor
+  marked a change), `ae_same` (marked, with the same values), `ae_skipped` (frames
+  without an AE run), `awb_runs`, `awb_computed` (the vendor's AWB computes in every third call;
+  while pacing it is called until it has), `parks`, `holds`, `late` (settings made without
+  frames, to be made again), `guard`.
+- **A look** (`rest`) is `MI_ISP_AE_GetHisto0HwStats`: 256 bytes that the kernel copies, 128
+  brightness classes with the pixels in each. It is compared with the picture the rest began
+  in, by how far the pixels are apart in classes on average, so lamps in a small part of the
+  picture count although the mean hardly moves, and a slow drift adds up. A change is more
+  than 3 % of the brightness and a quarter of a class. AWB's gains 1 % away from where the
+  rest began end it too. After any of these it is paced for two seconds; if the exposure
+  leaves its 2 %, every frame has its runs, as with `pace`. So a restless picture costs the
+  runs of `pace` and the looks.
+- **Statistics that stand still** (five equal histograms in a row) or cannot be read: no rest
+  for a minute, `pace` instead. That the kernel goes on counting while no run asks for it is
+  not proven: `woke.blind` would show it on the camera (V34).
+- **Counters of `rest`**: `rests` (begun), `looks`, `look_us` and `look_max_us` (what they took,
+  by the clock), `woke` (`light`, `colour`, `blind`), and in thousandths of a class `mean_milli`
+  and `far_milli` of the last look and `far_max_milli`, the farthest that was no change.
+- **There was a `filter`**, which marked a result equal to the last one as unchanged. It saved
+  nothing on the camera (130.9 ms/s, 130.5 without): the kernel's `mhal.ko` writes shutter and
+  gain at every result, marked or not. What saves is whole runs left out.
+
+#### The panel's frame rate
+
+`display_fps` is the rate at which VPE port 1 is bound to DIVP 12, the panel's preview
+(`hal/panel.rs`), while the layout has a picture, `rear` included; `display_off_fps` the rate
+for `off` (menus, the Speed and Clock views). `sleep` stays at 5. Recording, live view and
+Android Auto take other outputs and keep theirs.
+
+- The preview is bound again (one unbind, one bind) only when the rate changes: at the
+  defaults for `sleep` and back, as before; with the two rates different also each time a menu
+  opens or closes, and every unbind holds `MI_SYS`'s lock ("The `MI_SYS` lock"). Two equal
+  rates leave the menus without a call.
+- A front restart feeds the preview at the layout's rate at once, `sleep` too (before, at 30
+  and then again at 5).
+- `lab_tune` applies at once to the running panel, before it answers; while a camera restarts,
+  at the end of the restart; during a display stall, at the next `video` request after it.
+- `status` `display.out`: `fps` and `rear_fps` are what the previews are bound at (0: not fed).
+- **Falling back.** A bind that fails at a lower rate is made again at 30, and a stall that MI
+  reports while the preview is fed slower than 30 (`sleep` apart) changes nothing while it
+  lasts; after either, both rates are left aside for 30 until one of them is changed. It is
+  said once (`recorderd: display: display_fps=15 and display_off_fps=10 are left aside for 30
+  fps …`) and `display.out.rate_error` has the reason.
+- At 1080p60 the bind is still told 30 for the source, as before, so the panel probably gets
+  twice the number set. Not checked.
+
+**The delay it adds.** Calculated, not measured. The panel takes a new picture every 67 ms at
+15 and every 100 ms at 10, against 33 ms: what it shows is up to that much older than the
+chain itself makes it, on average 17 ms more than today at 15 and 33 ms at 10, at most 33 and
+67 ms. The shell's frame buffer reaches the panel with the video frames, so menus and the
+clock have the same delay.
+
+The rear full screen has more, because the rear's pictures do not arrive together with the
+front's. From reading `mi_vdisp.ko` (2.2.31ww; not seen running): VDISP puts a canvas out when
+the front's picture has arrived, or 33 ms after the last one if something wakes it; a channel
+with nothing new is repeated from the canvas before, not black; and of the overlay channel it
+keeps up to three pictures, shows the oldest first and takes no more. With 25 rear pictures a
+second against 15 canvases those three places would fill, the picture would be up to 200 ms
+old, and DIVP 13 would hold on to buffers of the rear DIVP, whose output the rear encoder
+records. So below 25 the rear preview's own feed (DIVP 1 → DIVP 13) has the rate of
+`display_fps` too. It is bound at that rate once, whatever the layout, and again only when the
+switch is changed while recording. A rear picture is then at most 147 ms old at 15 (80 ms to
+the next one taken, 67 ms to the next canvas) and 220 ms at 10, against 73 ms today, plus one
+canvas if VDISP has a second one waiting; to that comes what the camera, the decoder and the
+panel take, as today. For someone who reverses by that picture: at 5 km/h the car goes 10 cm
+in the 74 ms more at 15, 20 cm in the 147 ms more at 10.
+
+  changes count (`engine` and `mic`, below). Bench runs only, by the rule of `lab_card_stall`:
+  it answers `unavailable` unless recorderd runs with `--lab-card-stall` ("Card stall on
+  request").
+- The status with detail has the same `values` and `counters` as `pipeline.tune`.
+
+### Engine in batches
+
+The engine woke for every input: 228 times a second in the profile of 22 December (front, low
+stream, sound, G-sensor, a rear without a camera), most of them to add one sample to a fragment.
+With `engine_batch_ms=N` it takes everything the queue holds and then sleeps N ms (`runner.rs`
+`run_engine`). Nobody is blocked on the queue then, so a feed's send wakes nobody. Order, queue
+depth, byte budget and drop rules are the same; at 100 ms the queue holds about 0.6 MiB more, of
+16. What is timed keeps its time: a frame has its presentation time, a motion sample and a GPS
+sentence the time they were taken, and the clock is set from that.
+
+Who cannot wait sends with `send_now`, which rings the engine's bell (`bell.rs`) behind the send:
+
+| Rings | Why |
+|---|---|
+| every socket command | somebody waits for the answer |
+| powerd's heat, parking, ACC and `prepare_shutdown` | its deadline |
+| PMU events and power loss, a card taken out or put in | files must close |
+| every read of the rear decoder (2 a second) | frames of a rear that is not recorded are not kept for later |
+| the tick (1 a second), the RMC sentence of each fix (2 a second, 10 in Performance mode) | the stamp's clock and speed, a running format; the clock |
+| SIGTERM and SIGINT, the end of `--seconds` | the stop |
+| the queue's growth past 4 MiB, a change of a switch | |
+
+Nothing else rings: media, G-sensor samples, other GPS sentences and the errors of a feed's
+source wait up to N ms. While the card writer has a step of a request (photo, mark, Not an event,
+delete), or an impact has begun and its 300 ms peak window is open, the engine wakes for each
+input as without the switch (`Engine::takes_each_input`): each step's result is taken with the
+next input, and the clips are protected at the same sample as before. Other results of the card
+writer, the hasher and the thumbnail helper wait for the next batch; nobody waits for them.
+
+The bell is a pipe: the engine empties it, then the queue, then polls it. A ring that comes
+after the last look into the queue ends the poll, so no wake-up is lost (`Bell::pass` has the
+argument). If there is no pipe, or it cannot be polled, the log says so once
+(`recorderd: engine_batch_ms: …; the engine wakes for each input again`) and it does.
+
+`feed_batch_ms=N` does the same one step earlier: a video feed takes all the frames the encoder's
+ring holds, then sleeps N ms instead of waking for each (`venc.rs` `take`, `runner.rs`
+`feed_batch`). The ring holds several times 100 ms of the stream, and the driver may keep 24 frames
+in it (`venc.rs` `FRAMES_HELD`; its own limit is 3, exactly 100 ms, and cost 6,378 frames in the
+load test of 22 Dec). Each frame is still taken by
+itself (query, get, copy, release), so what is saved is the wake-ups. A feed wakes for each frame
+for its first 300, after an error of its source, and while somebody watches its stream live; a
+viewer who comes during the sleep gets the cached GOP at once and the next frames up to N ms
+later. A frame reaches a file up to N ms later, so a power cut costs that much more; its
+presentation time is the encoder's.
+
+With `engine_batch_ms` frames of a rear without a camera on the cable stay in their feed: counted as
+fed and `kept_in_feed`, shown in live view as before, their bytes added to the picture guard's at
+the next presence read. Only while the engine has judged every read of the decoder that was sent,
+has decided that there is no camera, and the last read found none (`runner.rs` `rear_stays`). An
+engine that is behind (its start, a slow card) knows less than its queue holds, and the frames then
+go behind the read that may have them recorded, as without the switch. If a rear stream has a
+fault they are sent, since only a frame that reaches the engine ends it.
+
+`counters.engine` of `lab_tune` and of `pipeline.tune`: `passes` (wake-ups with the switch on),
+`inputs` they took and `max_inputs` of one, `rings` (also counted without the switch), `given_up`.
+
+### Microphone unread while sound is off
+
+With `audio` off the feed read the microphone all the same, 16 frames a second, and the engine
+dropped them. With `mic_idle=1` the feed sleeps while the setting is off (`runner.rs`; the engine
+says so at its start and at each change, saved or not) and looks once a second for a stop. The device stays on:
+MI_AI calls on a disabled one crashed the library. So when sound is turned on, up to 8 frames from
+before wait in it: the source takes them without waiting and drops those that ended before that
+moment (`hal/sigmastar/audio.rs`), and says
+`recorderd: microphone: read again after a pause: 4 old frames dropped, the first new one after 31 ms`
+(figures made up). If no frame comes for 2 s it says that and gives `mic_idle` up for the run: the
+microphone stays read, as without the switch. The feed's state is `idle` meanwhile, and the pause
+is no gap in its times. `counters.mic`: `paused`, `pauses`, `kept_read` (given up).
+
+Sound starts with the next clip after it is turned on, as before: a clip without a sound track gets
+none.
+
+
 ### Forced restarts (bench runs only)
 
 `recorderd run --lab-restart-front S[,EVERY,COUNT]` and `--lab-restart-rear S[,EVERY,COUNT]`
@@ -1176,7 +1518,7 @@ services ask for it. Nothing here has run on the camera yet.
 
 ### HAL
 
-`hal/mod.rs`: `VideoSource` (Annex-B access units with PTS and key flag per stream: front main
+`hal/mod.rs`: `VideoSource` (access units as `nalus::NalUnits` with PTS and key flag per stream: front main
 4K, front low-res, rear main 1080p, optional rear low-res), `AudioSource` (AAC or PCM),
 `JpegEncoder` (thumbnail, small/large still, photo), `EncoderControl` (`set_rate`, `restart`;
 there is deliberately no way to switch a channel off, D18), `GpsPort` (NMEA lines), `MotionSensor`
@@ -1535,7 +1877,7 @@ One command per line (≤ 256 bytes), one JSON line back: `{"ok":true,…}` or
 | `photo` | `{"ok":true,"clip_id":…}`; JPEG from both cameras into `Photo/<Camera>` |
 | `mark` | `{"ok":true,"moment_id":…,"clip_ids_pending":true}`; 30 s before and after |
 | `mic on` / `mic off` | the `audio` setting; takes effect from the next clip |
-| `video front+rear` / `video front+rear-high` / `video front` / `video rear` / `video off` / `video sleep` | what the screen's video layer shows (the rear picture at CONTRACTS "Rear picture-in-picture"); recording is unaffected. With `--display` no layout change touches the MI chain: the front preview is bound at start and stays bound, `off` relies on the shell's opaque views (CAMERA-ISSUES R18). `sleep` is `off` with the panel blanked: VPE port 1 → DIVP 12 is bound again at 5 fps instead of 30 (one unbind, one bind; the rest of the chain stays), and any other layout binds it back at 30 before it answers (`status` `display.out.slow`, `sleeps`; `hal/panel.rs`). `rear` answers `unsupported` unless `run --display --display-rear` built the rear full screen (below; `unavailable` while the rear camera restarts or its preview failed); the inset layouts show the front alone. A layout with a picture answers `unavailable` while the preview is down or a display stall is active |
+| `video front+rear` / `video front+rear-high` / `video front` / `video rear` / `video off` / `video sleep` | what the screen's video layer shows (the rear picture at CONTRACTS "Rear picture-in-picture"); recording is unaffected. With `--display` no layout change but one to another frame rate touches the MI chain: the front preview is bound at start and stays bound, `off` relies on the shell's opaque views (CAMERA-ISSUES R18). `sleep` is `off` with the panel blanked: VPE port 1 → DIVP 12 is bound again at 5 fps instead of 30 (one unbind, one bind; the rest of the chain stays), and any other layout binds it back at its rate before it answers: 30, or what `display_fps` and `display_off_fps` say ("The panel's frame rate"; `status` `display.out.slow`, `sleeps`, `fps`; `hal/panel.rs`). `rear` answers `unsupported` unless `run --display --display-rear` built the rear full screen (below; `unavailable` while the rear camera restarts or its preview failed); the inset layouts show the front alone. A layout with a picture answers `unavailable` while the preview is down or a display stall is active |
 
 `display` in `status` (both modes; not an API.md section): `layout` (the last `video` asked for,
 or `null`) and `out`, `null` without `--display`, else `running`, `preview`
@@ -1545,7 +1887,8 @@ the last 30 s), `module`, `stuck_ms`, `since_s_ago`, `last_report_s_ago`, `repor
 `null`), `stalls` (since start), `restart_reports` (reports within 15 s of a front restart,
 not counted as stalls), `rear` (the rear full screen: `off` without `--display-rear`,
 `waiting` for the rear camera, `ready`, `shown`, `suspended` during a rear restart, `failed`
-with `rear_error`) and `rear_switches` (VDISP channel 16 calls since start). The first report of each stall is logged as `recorderd: display stalled:
+with `rear_error`), `rear_switches` (VDISP channel 16 calls since start), `slow` and `sleeps`
+(`sleep`), and `fps`, `rear_fps` and `rate_error` ("The panel's frame rate"). The first report of each stall is logged as `recorderd: display stalled:
 …`; recorderd reads them from `/dev/kmsg`.
 
 ### Rear full screen on the camera display (`--display-rear`)
@@ -1561,6 +1904,7 @@ bind or unbind). Channel 0 and the front preview are never touched, so VDISP alw
 front as a source (CAMERA-ISSUES R18). A rear restart (the no-video watchdog) hides the rear and
 unbinds DIVP 1 → DIVP 13 before the rear pipeline is destroyed, and binds it again after. Any
 failed rear call leaves the rear `failed` (refused, the front shows) until the next rear restart.
+Its rate and its delay with `display_fps` below 25: "The panel's frame rate".
 Code: `hal/panel.rs` (the state machine, unit tests), `hal/sigmastar/display.rs` (MI calls).
 
 What only the camera can show: that VDISP composites channel 16 over channel 0 at the whole
@@ -1645,6 +1989,7 @@ live-stream framing of API.md §7, so camweb forwards live frames unchanged.
 | `heat` | `step` | `step`; normally from powerd, kept for tests and Phase 1 tooling |
 | `video` | `layout` | as in line mode |
 | `prepare_shutdown` | `reason` | `closed`; as powerd's handshake |
+| `lab_tune` | `set`? (`KEY=VALUE[,KEY=VALUE…]`) | bench runs only ("Switches for the CPU work"): `values`, `counters`; `invalid_value` and nothing set if any of the list is wrong; `unavailable` as `lab_card_stall` |
 | `lab_card_stall` | `ms`? (1–10000) | bench runs only ("Card stall on request"): `pending_ms`, `stalls`, `held_ms`; `unavailable` unless recorderd runs with `--lab-card-stall` |
 
 Settings ids: `clip_length_s` (60/120/180), `audio`, `gsensor_sensitivity`,
@@ -2004,8 +2349,8 @@ and the phone, which draws its own overlay, so a burned-in stamp would show twic
   `--perfd-socket`, default `/tmp/perfd.sock`) only while recording with the setting on. It
   never sends `hold` and never asks the supervisor to start perfd: perfd runs on demand (the
   shell's Timing screen, the app, an armed test or a lap session keep it), and a subscriber
-  alone does not. While perfd is not there the feed tries again every 2 s and shows no card; a
-  closed feed hides the card at once. `--perfd-socket none` leaves it out.
+  alone does not. While perfd is not there the feed tries again every 2 s (looking
+  twice a second whether the run ended) and shows no card; a closed feed hides the card at once. `--perfd-socket none` leaves it out.
 
   **Drawing.** The card's speed, timer and delta change at the sample rate (10 Hz, or what
   perfd's lease gives); the painter keeps the card's ARGB4444 bitmap and redraws only those
@@ -2087,8 +2432,8 @@ and the phone, which draws its own overlay, so a burned-in stamp would show twic
 
   `osd_load` per format: `"under_budget": true` with `"pct_of_one_core"` below 2 proves the
   budget for that format. `pct_of_one_core` is `total_ms_per_s` / 10: the `osd` and
-  `perf-feed` threads' CPU over 60 s of the worst case (from `/proc/self/task/<tid>/stat`,
-  `schedstat` where the kernel keeps it) plus what the kernel threads used beyond a quiet
+  `perf-feed` threads' CPU over 60 s of the worst case (from their CPU clocks, as
+  `pipeline.threads`) plus what the kernel threads used beyond a quiet
   minute without burn-in (`kernel_threads_extra`, which also catches unrelated noise, so it
   errs high). `--osd-load idle` gives the parked case. `rgn_bench` gives MI_RGN's own cost
   per format and region size: CPU µs per canvas update writing nothing, a 4K digit and the

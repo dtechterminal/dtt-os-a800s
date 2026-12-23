@@ -2,6 +2,7 @@
 //! RFC 6381 codec string, and the sample check the recovery pass uses.
 
 use std::fmt::Write as _;
+use std::ops::Range;
 
 /// NAL unit types used here (ITU-T H.265 Table 7-1).
 pub mod nal {
@@ -32,6 +33,12 @@ pub fn is_irap(n: &[u8]) -> bool {
 /// True for a VCL NAL (a slice).
 pub fn is_vcl(n: &[u8]) -> bool {
     nal_type(n).is_some_and(|t| t < 32)
+}
+
+/// True for a NAL type that starts a decodable picture (BLA, IDR, CRA: 16–21) or is a VPS,
+/// which the encoder puts in front of one.
+pub fn is_key_type(t: u8) -> bool {
+    (nal::IRAP_FIRST..=21).contains(&t) || t == nal::VPS
 }
 
 /// A valid NAL header: forbidden bit 0, `nuh_layer_id` 0 (single layer), and
@@ -70,8 +77,9 @@ pub fn find_start_code(b: &[u8], from: usize) -> Option<usize> {
     }
 }
 
-/// Splits an Annex-B byte stream into NAL units (start codes and trailing zero bytes removed).
-pub fn split_annex_b(b: &[u8]) -> Vec<&[u8]> {
+/// Where the NAL units of an Annex-B byte stream lie, start codes and the zero bytes before
+/// the next one left out. Reads every byte ([`find_start_code`]).
+pub fn nal_ranges(b: &[u8]) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let Some(first) = find_start_code(b, 0) else {
         return out;
@@ -83,14 +91,19 @@ pub fn split_annex_b(b: &[u8]) -> Vec<&[u8]> {
             end -= 1;
         }
         if end > start {
-            out.push(&b[start..end]);
+            out.push(start..end);
         }
         start = i + 3;
     }
     if start < b.len() {
-        out.push(&b[start..]);
+        out.push(start..b.len());
     }
     out
+}
+
+/// Splits an Annex-B byte stream into NAL units (start codes and trailing zero bytes removed).
+pub fn split_annex_b(b: &[u8]) -> Vec<&[u8]> {
+    nal_ranges(b).into_iter().map(|r| &b[r]).collect()
 }
 
 /// VPS, SPS and PPS of a stream.
@@ -106,7 +119,7 @@ pub struct ParamSets {
 
 impl ParamSets {
     /// Collects the parameter sets of one access unit; `None` unless all three are present.
-    pub fn from_nals(nals: &[&[u8]]) -> Option<Self> {
+    pub fn from_nals<'a>(nals: impl IntoIterator<Item = &'a [u8]>) -> Option<Self> {
         let mut ps = Self::default();
         for n in nals {
             match nal_type(n) {

@@ -225,13 +225,14 @@ below was taken from firmware 2.2.31ww and the official app's DR2800 configurati
 * **Status:** sampled every 2 s (recording, SD with the 64 MB rule, new Event and Photo files,
   activity, temperatures: SoC from `/sys/class/mstar/msys/TEMP_R`, battery from the ip6303 `NTC`;
   recording from `/tmp/rec_status`, `"1\0"` when recording) and every 10 s (cameras, mode, audio, Wi-Fi), pushed as changed
-  sections on the events stream.
+  sections on the events stream. With recorderd as the recorder the sampler rests while nothing
+  uses it, see *recorderd as the recorder*.
 * **Clip listing:** `GET /api/v1/files` opens no recording. A page reads each recording folder
   and each sidecar folder of its clips once, asks for the size and date of its own files, and
   reads the first kilobyte of each saved clip's manifest (`reason`). Clip lengths it does not
   know are left out and read afterwards on a thread that exists only for that: one clip at a
   time, newest first, 100 ms apart, nice 19 and idle I/O class, at most 400 waiting. It goes by
-  the status's `sd.state` (sampled every 2 s; recorderd's own, while with cardv nothing says
+  the status's `sd.state` (sampled every 2 s, also when nothing else uses the status; recorderd's own, while with cardv nothing says
   `slow`): while that is `slow` no further clip is opened (after 30 s of it the waiting ones are
   dropped), and in any state but `ok`, `full` and `slow` the clip being read is closed at its next
   read and the rest are dropped. `format_sd` does the same first, waits up to 2 s for the file to
@@ -451,6 +452,15 @@ With `-recorderd /tmp/recorderd.sock` (the recorder switch's services file, os/R
 | events sampler | `status`: the `recording`, `cameras`, `sd` and `gps` sections, and `heat_step` (powerd's, which camweb's user cannot ask): updates are refused from step 2. `thermal.step` and ending live view at step 2 stay off behind `recorder::HEAT_STEP_TO_CLIENTS`: live view goes on in a hot camera (DECISIONS D24) |
 | live view | `live` (as `-recorderd-live`) |
 | screen settings (ctl `settings`, `setting <id> <value>`) | `settings_get`/`settings_patch`, the text typed by the schema |
+
+**The sampler rests while nobody looks** (22 Dec 2026). A round asks recorderd for its status and
+lists the Event and Photo folders. It runs every 2 s with an events client, a live viewer or a
+download, while the clock has no source, after a clock jump, and when the card goes or comes back
+(checked every 2 s: the history has `card_removed`). Otherwise a reader asks for one round first and
+waits at most 1 s for it: `GET /status`, a new events connection, live view, an update upload or
+install, the diagnostics bundle. After that second the state before it is served, said once in the
+log. Clips saved while nobody was connected are replayed to a resumed events connection as before,
+with the time of that round. The 1 s ticker always runs, so pairing and sign-in windows close on time.
 
 `hello.features` adds `still`, `thumbs`, `clip_index`, `moments`, `not_event` and `incident`. recorderd's errors pass through with their code, details and `Retry-After`; recorderd not answering is 503 `recorder_unavailable`: after 5 s, or 35 s for Not an event and delete, which are answered when the card has done them.
 

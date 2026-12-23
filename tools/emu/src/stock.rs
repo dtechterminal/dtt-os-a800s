@@ -255,7 +255,7 @@ fn sd_update(o: &Opts, flash: &Path, built: &phase0::Built, r: &mut Report) -> R
     r.check(
         env_ok,
         &format!(
-            "environment: PackTime, the initrd variables and the boot-slot variables as the script sets them ({env_what}); bootargs, mtdparts kept"
+            "environment: PackTime, the initrd variables and the boot-slot variables as the script sets them ({env_what}); bootargs (but for that heap), mtdparts kept"
         ),
         &diff,
     );

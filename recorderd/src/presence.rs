@@ -35,6 +35,7 @@ use std::time::Duration;
 
 use crate::engine::Input;
 use crate::hal::Clock;
+use crate::runner::send_rear_read;
 
 /// The decoder word for "connected" (cardv and the tp9950 driver).
 pub const STATUS_CONNECTED: u32 = 2;
@@ -179,7 +180,13 @@ impl Presence {
         }
     }
 
-    /// Counts a rear main access unit (for the picture guard).
+    /// Nothing is on the cable, and the last read gives no reason to expect a camera soon:
+    /// neither its status nor the picture guard has begun to speak for one.
+    pub fn absent(&self) -> bool {
+        self.state == Rear::NotConnected && !matches!(self.run, Some((true, _)))
+    }
+
+    /// Counts a rear main access unit, or the bytes of several (for the picture guard).
     pub fn note_bytes(&mut self, n: usize) {
         self.bytes = self.bytes.saturating_add(n as u64);
     }
@@ -260,7 +267,8 @@ pub fn spawn_poller(
         .spawn(move || {
             while !stop.load(Ordering::Relaxed) {
                 let status = signal.status();
-                if tx.send(Input::RearSignal(clock.mono_us(), status)).is_err() {
+                // At once: a camera that is back is recorded from this read on.
+                if !send_rear_read(&tx, clock.mono_us(), status) {
                     return;
                 }
                 std::thread::sleep(POLL_EVERY);

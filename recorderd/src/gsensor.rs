@@ -127,6 +127,12 @@ impl Detector {
         self.log_peak.take().map_or(self.last_g, |(a, _)| a)
     }
 
+    /// Whether an impact has begun and its peak window is still open: one of the next readings
+    /// reports it.
+    pub fn in_impact(&self) -> bool {
+        self.open.is_some()
+    }
+
     /// Feeds one reading. Returns an impact once its peak window has passed.
     pub fn push(&mut self, s: &MotionSample) -> Option<Impact> {
         self.last_g = s.accel_g;

@@ -179,6 +179,11 @@ impl Lengths {
         matches!(g.card(), Card::Free | Card::Slow) && !g.closed()
     }
 
+    /// Whether the thread that reads lengths runs.
+    pub fn busy(&self) -> bool {
+        self.lock().running
+    }
+
     /// Announces a clip about to be opened; `None` when none may be.
     pub(crate) fn open(&self) -> Option<Open<'_>> {
         let mut g = self.lock();

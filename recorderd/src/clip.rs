@@ -39,9 +39,10 @@
 //! The I/O itself goes through [`Io`] ([`crate::writer`]): on the camera the card writer
 //! thread does it in order, so this type only builds fragments and keeps the file's layout.
 //!
-//! No sample is copied at the fragment cut (the engine thread): [`ClipWriter::flush`] builds
-//! the `moof` and the `mdat` header, about 0.5 kB, and the buffers the samples were collected
-//! in go to the card writer behind it as they are ([`Parts`]). Until S14 every recorded byte
+//! No sample is copied here (the engine thread). A pending sample is a reference into the
+//! buffer the encoder read made ([`NalUnits::sample`]; until S21 a copy), and at the fragment
+//! cut [`ClipWriter::flush`] builds the `moof` and the `mdat` header, about 0.5 kB, and those
+//! buffers go to the card writer behind it as they are ([`Parts`]). Until S14 every recorded byte
 //! was copied twice more there, into two new buffers of a fragment's size.
 //!
 //! No SHA-256 runs here either: a flagged clip queues a hasher job behind each fragment's
@@ -57,8 +58,9 @@ use crate::hal::{AudioCodec, AudioConfig, AudioFrame, StreamId, StreamKind};
 use crate::incident::{FragmentBytes, Job, JournalOp, LiveHash};
 use crate::mp4::VIDEO_TIMESCALE;
 use crate::mp4::write::{
-    HevcEntry, Parts, Run, Sample, TrackParts, TrackSpec, fragment_parts, hevc_sample, init_segment,
+    HevcEntry, Parts, Run, Sample, TrackParts, TrackSpec, aligned_init, aligned_parts,
 };
+use crate::nalus::{NalUnits, SampleBytes};
 use crate::pipeline::FrameCount;
 use crate::writer::{BURST_OTHERS, Io, Op, SyncAfter, WorkerEnv};
 
@@ -131,7 +133,8 @@ pub struct WriteStat {
     /// its slices are part of it.
     pub write_ms: f64,
     /// Of the `write`, the waits for the write-back of earlier slices, milliseconds (0
-    /// unless the write-back is paced, and for a fragment too small to make a wait due).
+    /// unless the write-back is paced, and for a fragment too small to make a wait due). A
+    /// fragment written directly ([`crate::stage`]) waits for the card all along.
     pub wait_ms: f64,
     /// The `fdatasync` of the fragment's own file, milliseconds (0 if none ran).
     pub sync_ms: f64,
@@ -143,7 +146,7 @@ pub struct WriteStat {
 struct PendingVideo {
     pts_us: u64,
     key: bool,
-    data: Vec<u8>,
+    data: SampleBytes,
 }
 
 struct AudioTrack {
@@ -277,7 +280,9 @@ impl ClipWriter {
         if let Some(a) = &audio {
             tracks.push(TrackSpec::Audio(a.clone()));
         }
-        let init = init_segment(&tracks);
+        // A file that is written directly is a multiple of the card's unit after every op.
+        let align = io.align(stream);
+        let init = aligned_init(&tracks, align);
         let id = io.next_id();
         let init_len = init.len() as u64;
         // A clip flagged from its first byte: the init segment is its fragment 0 (about 1 kB,
@@ -429,13 +434,13 @@ impl ClipWriter {
         self.unsynced = 0;
     }
 
-    /// Adds one access unit (Annex-B). Cuts a fragment first when the pending samples span
-    /// the fragment duration.
+    /// Adds one access unit; its buffer is shared, not copied. Cuts a fragment first when the
+    /// pending samples span the fragment duration.
     pub fn push_video(
         &mut self,
         pts_us: u64,
         key: bool,
-        annexb: &[u8],
+        au: &NalUnits,
         at: &str,
     ) -> io::Result<Option<WriteStat>> {
         let pts_us = pts_us.max(self.last_pts_us);
@@ -454,11 +459,10 @@ impl ClipWriter {
         if self.video.is_empty() {
             self.frag_start_us = pts_us;
         }
-        let nals = h265::split_annex_b(annexb);
         self.video.push(PendingVideo {
             pts_us,
             key,
-            data: hevc_sample(&nals, self.cfg.entry),
+            data: au.sample(self.cfg.entry),
         });
         self.last_pts_us = pts_us;
         Ok(stat)
@@ -561,7 +565,7 @@ impl ClipWriter {
                     track_id: 2,
                     base_decode_time: base,
                     run,
-                    data: a.frames.drain(..n).map(|f| f.data).collect(),
+                    data: a.frames.drain(..n).map(|f| f.data.into()).collect(),
                 });
             }
         }
@@ -570,7 +574,8 @@ impl ClipWriter {
         }
         self.seq += 1;
         // The same buffers for the write and, if the clip is flagged, for the hasher.
-        let bytes = Arc::new(fragment_parts(self.seq, tracks));
+        let align = self.io.align(self.stream);
+        let bytes = Arc::new(aligned_parts(self.seq, tracks, align));
         self.unsynced += 1;
         let every = self.sync_every();
         let sync = match self.role {
@@ -660,9 +665,8 @@ fn open_journal(io: &Io, hash: &LiveHash, media: &Path, clip: u64) {
 }
 
 /// Parameter sets and SPS of a key frame, if it carries them.
-pub fn key_params(annexb: &[u8]) -> Option<(ParamSets, SpsInfo)> {
-    let nals = h265::split_annex_b(annexb);
-    let ps = ParamSets::from_nals(&nals)?;
+pub fn key_params(au: &NalUnits) -> Option<(ParamSets, SpsInfo)> {
+    let ps = ParamSets::from_nals(au.nals())?;
     let sps = h265::parse_sps(&ps.sps)?;
     Some((ps, sps))
 }

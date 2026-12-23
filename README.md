@@ -416,6 +416,7 @@ Third-party material keeps its own licence:
 | Fonts: Google Sans and Google Sans Flex (app and camera screen), Roboto (camera screen) | SIL Open Font License 1.1; Roboto Apache-2.0 (texts in `shell/assets/fonts/` and the app's `assets/licenses/`) |
 | Voice clips, rendered with Kokoro-82M | Apache-2.0 ([voice/README.md](voice/README.md)) |
 | Map styles (`@versatiles/style`) and map data | MIT with CC0 metadata; map data © OpenStreetMap contributors, ODbL |
+| Our kernel modules (`os/board/a800s/modules/`, lab images only) | GPL-2.0, text in each module's `COPYING` |
 | GPL and other open-source components of the firmware image (Buildroot userland) | Their own licences, listed per release in `dtt-os-X.Y.Z-legal-manifest.csv`; their source archives are to be attached to each release |
 | Rust and Android dependencies | MIT, Apache-2.0 or BSD, with the exceptions in [docs/DECISIONS.md](docs/DECISIONS.md) (UniFFI, MPL-2.0) and [app/README.md › Licences](app/README.md#licences) |
 

@@ -86,7 +86,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
-use std::io::{self, IoSlice, Write};
+use std::io::{self, IoSlice, Seek as _, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -95,11 +95,12 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::clip::WriteStat;
-use crate::hal::{CardStep, Space, Storage, StreamId};
+use crate::hal::{CardStep, Space, Storage, StreamId, StreamKind};
 use crate::incident::{Job, JournalOp, Journals, Link};
 use crate::ledger::{CARD_US, Hist, HistSnap};
 use crate::mp4::write::Parts;
 use crate::pipeline::{AUDIO_SLOT, Slowest, slot};
+use crate::stage::{self, Gather, Stage};
 use crate::storage::LoopOutcome;
 
 /// Default budget of the writer queue: media bytes waiting for the card before the engine
@@ -484,7 +485,7 @@ impl Op {
     fn bytes(&self) -> u64 {
         match self {
             Op::Create { init, .. } => init.len() as u64,
-            Op::Write { bytes, .. } => bytes.len() as u64,
+            Op::Write { bytes, .. } => bytes.held() as u64,
             _ => 0,
         }
     }
@@ -996,6 +997,62 @@ struct OpenClip {
     end: u64,
     /// Paced write-back: the page boundary up to which the card was asked to take the file.
     started_to: u64,
+    /// Written directly ([`crate::stage`]): the descriptor for that, and up to where the file
+    /// has clusters.
+    direct: Option<Direct>,
+}
+
+struct Direct {
+    file: File,
+    allocated: u64,
+}
+
+impl OpenClip {
+    /// Writes `chunk` at `pos`, the file's end: directly, or, from the first thing about that
+    /// which is refused, through the page cache. An error is one of the card.
+    fn put(&mut self, stage: &Stage, chunk: &[u8], pos: u64) -> io::Result<()> {
+        use std::os::unix::fs::FileExt as _;
+        let end = pos + chunk.len() as u64;
+        if let Some(d) = &mut self.direct {
+            let dev = stage.dev();
+            let ready = (|| {
+                if d.allocated < end {
+                    let ahead = stage::AHEAD.max(chunk.len());
+                    d.allocated = dev.prealloc(&self.file, ahead)?.allocated;
+                }
+                dev.raise(&self.file, end)
+            })();
+            match ready {
+                // Never over bytes that are there, never beyond what was asked for.
+                Ok(s) if s.size == pos && s.mapped == end => {
+                    match d.file.write_all_at(chunk, pos) {
+                        // The kernel does not take this write directly; the card is well.
+                        Err(e) if e.raw_os_error() == Some(libc::EINVAL) => {
+                            self.leave_direct(stage, &e.to_string(), pos)?;
+                        }
+                        r => return r,
+                    }
+                }
+                Ok(s) => {
+                    let why = format!("sizes {s:?} for {pos} to {end}");
+                    self.leave_direct(stage, &why, pos)?;
+                }
+                Err(e) => self.leave_direct(stage, &e.to_string(), pos)?,
+            }
+        }
+        self.file.write_all_at(chunk, pos)
+    }
+
+    /// Back to the page cache at `pos`, the file's end; what lies behind it is given back.
+    fn leave_direct(&mut self, stage: &Stage, why: &str, pos: u64) -> io::Result<()> {
+        eprintln!(
+            "recorderd: {}: through the page cache from here on: {why}",
+            self.rel
+        );
+        stage.left();
+        self.direct = None;
+        self.file.set_len(pos)
+    }
 }
 
 /// Bytes of a clip that the card was asked to take and that were not waited for yet.
@@ -1081,6 +1138,12 @@ pub struct Worker {
     /// Who paces the write-back.
     writeback: Writeback,
     pacer: Pacer,
+    /// Joins the fragments of files that are written directly.
+    gather: Option<Gather>,
+    /// Media bytes queued above which a file leaves the direct way.
+    direct_behind: u64,
+    /// Whether the card's file system takes direct writes: asked at the first file.
+    direct_ok: Option<bool>,
     /// Tests: the wait for a range of this clip fails, as a card that did not take it, and so
     /// does the first sync of its file.
     #[cfg(test)]
@@ -1351,6 +1414,70 @@ impl Worker {
         Ok(waited)
     }
 
+    /// One fragment of a file that is written directly. False: not such a file, or no longer:
+    /// with more than `direct_behind` queued the rest of the file goes through the page cache.
+    /// A direct write is one request the card has to finish before the next is asked for. While
+    /// somebody else keeps the card's queue full, each waits behind all of that, and the writer
+    /// falls further behind; from the page cache many requests wait side by side.
+    fn write_direct(&mut self, id: u64, bytes: &Parts, offset: u64) -> io::Result<bool> {
+        let (Some(g), Some(f)) = (&mut self.gather, self.files.get_mut(&id)) else {
+            return Ok(false);
+        };
+        if f.direct.is_none() {
+            return Ok(false);
+        }
+        let stage = g.stage().clone();
+        let queued = self.stats.queued.load(Ordering::Relaxed);
+        if queued > self.direct_behind {
+            let why = format!("{} KiB wait for the card", queued >> 10);
+            f.leave_direct(&stage, &why, offset)?;
+            f.file.seek(SeekFrom::Start(offset))?;
+            return Ok(false);
+        }
+        let mut pos = offset;
+        g.join(bytes.iter(), |chunk| {
+            let t = Instant::now();
+            f.put(&stage, chunk, pos)?;
+            pos += chunk.len() as u64;
+            self.stats.slice.add(t.elapsed().as_micros() as u64);
+            Ok(())
+        })?;
+        if f.direct.is_some() {
+            stage.wrote(bytes.len());
+        } else {
+            // Later fragments are appended at the descriptor's own position.
+            f.file.seek(SeekFrom::Start(pos))?;
+        }
+        f.started_to = f.started_to.max(pos & !(PAGE_BYTES - 1));
+        Ok(true)
+    }
+
+    /// The new file `path` for direct writes, if the stage is there and the card takes them.
+    fn direct_for(&mut self, stream: StreamId, path: &Path, len: u64) -> Option<Direct> {
+        if stream.kind != StreamKind::Main || !len.is_multiple_of(stage::ALIGN as u64) {
+            return None;
+        }
+        let dev = self.gather.as_ref()?.stage().clone();
+        let ok = *self.direct_ok.get_or_insert_with(|| {
+            let r = path.parent().map_or(Ok(()), |d| dev.dev().check_dir(d));
+            match &r {
+                Ok(()) => eprintln!("recorderd: the card takes direct writes"),
+                Err(e) => eprintln!("recorderd: no direct writes to this card: {e}"),
+            }
+            r.is_ok()
+        });
+        if !ok {
+            return None;
+        }
+        match dev.dev().open_direct(path) {
+            Ok(file) => Some(Direct { file, allocated: 0 }),
+            Err(e) => {
+                eprintln!("recorderd: {}: no direct writes: {e}", path.display());
+                None
+            }
+        }
+    }
+
     /// The files a burst syncs behind its leader `own`, in the order given.
     fn sync_others(&mut self, own: u64, sync: SyncAfter) {
         if let SyncAfter::Burst(others) = sync {
@@ -1382,7 +1509,10 @@ impl Worker {
     ) -> io::Result<WriteStat> {
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         let t = Instant::now();
+        let direct = self.write_direct(id, bytes, offset)?;
         let wait_ms = match self.writeback {
+            // All of a direct write is the wait for the card.
+            _ if direct => ms(t.elapsed()),
             Writeback::Paced => self.write_paced(id, bytes, offset)?,
             Writeback::Kernel => {
                 let f = self
@@ -1468,8 +1598,12 @@ impl Worker {
             .remove(&id)
             .ok_or_else(|| io::Error::other("file not open"))?;
         self.pacer.forget(id);
-        f.file.sync_all()?;
         let end = f.end;
+        if f.direct.as_ref().is_some_and(|d| d.allocated > end) {
+            // The clusters behind the end go back.
+            f.file.set_len(end)?;
+        }
+        f.file.sync_all()?;
         drop(f);
         step(&self.storage, &CardStep::Synced { clip: id, len: end });
         step(&self.storage, &CardStep::Closed { clip: id });
@@ -1511,6 +1645,7 @@ impl Worker {
                     crate::sys::sync_dir(d);
                 }
                 let len = init.len() as u64;
+                let direct = self.direct_for(stream, &abs, len);
                 self.files.insert(
                     id,
                     OpenClip {
@@ -1522,6 +1657,7 @@ impl Worker {
                         // The page the init segment ends in is filled by the first
                         // fragment.
                         started_to: len & !(PAGE_BYTES - 1),
+                        direct,
                     },
                 );
                 let created = CardStep::Created {
@@ -1694,6 +1830,8 @@ pub struct Io {
     mode: Mode,
     stats: Arc<IoStats>,
     writeback: Writeback,
+    /// Main files are written directly: their length stays a multiple of [`stage::ALIGN`].
+    staged: bool,
 }
 
 /// What a writer is made with.
@@ -1705,7 +1843,16 @@ pub struct WorkerEnv {
     pub hasher: Option<Link>,
     /// Who paces the write-back (paced by the writer unless asked otherwise).
     pub writeback: Writeback,
+    /// Where main files are joined for direct writes; `None`: through the page cache.
+    pub stage: Option<Arc<Stage>>,
+    /// Media bytes queued above which a file is not written directly any more; `None`:
+    /// [`DIRECT_BEHIND`].
+    pub direct_behind: Option<u64>,
 }
+
+/// About three seconds of the front camera: more than a sync or a busy moment of the card
+/// makes, and well under what makes the queue drop low-resolution frames.
+pub const DIRECT_BEHIND: u64 = 12 << 20;
 
 impl WorkerEnv {
     fn worker(self, events: mpsc::Sender<Event>, stats: Arc<IoStats>) -> Worker {
@@ -1721,6 +1868,9 @@ impl WorkerEnv {
             gps: None,
             writeback: self.writeback,
             pacer: Pacer::default(),
+            gather: self.stage.and_then(Gather::new),
+            direct_behind: self.direct_behind.unwrap_or(DIRECT_BEHIND),
+            direct_ok: None,
             #[cfg(test)]
             wait_fails: None,
             #[cfg(test)]
@@ -1736,11 +1886,12 @@ impl Io {
     pub fn direct(env: WorkerEnv) -> (Self, mpsc::Receiver<Event>) {
         let (etx, erx) = mpsc::channel();
         let stats: Arc<IoStats> = Arc::default();
-        let writeback = env.writeback;
+        let (writeback, staged) = (env.writeback, env.stage.is_some());
         let io = Self {
             mode: Mode::Direct(Arc::new(Mutex::new(env.worker(etx, stats.clone())))),
             stats,
             writeback,
+            staged,
         };
         (io, erx)
     }
@@ -1752,7 +1903,7 @@ impl Io {
         let (tx, rx) = mpsc::channel::<Op>();
         let stats: Arc<IoStats> = Arc::default();
         let st = stats.clone();
-        let writeback = env.writeback;
+        let (writeback, staged) = (env.writeback, env.stage.is_some());
         let mut w = env.worker(etx, stats.clone());
         std::thread::Builder::new()
             .name("card-writer".into())
@@ -1778,9 +1929,20 @@ impl Io {
                 mode: Mode::Thread(tx),
                 stats,
                 writeback,
+                staged,
             },
             erx,
         ))
+    }
+
+    /// What the length of the init segment and of each fragment of a file of `stream` has to
+    /// be a multiple of.
+    pub fn align(&self, stream: StreamId) -> usize {
+        if self.staged && stream.kind == StreamKind::Main {
+            stage::ALIGN
+        } else {
+            1
+        }
     }
 
     /// Whether ops run at once in the caller's thread.
@@ -2663,7 +2825,7 @@ mod tests {
         let want: Vec<u8> = bufs.concat();
         let filled = bufs.iter().filter(|b| !b.is_empty()).count();
         let head = bufs.remove(0);
-        let parts = Parts::new(head, bufs);
+        let parts = Parts::new(head, bufs.into_iter().map(Into::into).collect());
         assert_eq!(parts.len(), want.len());
         let op = Op::Write {
             id,
@@ -2918,7 +3080,7 @@ mod tests {
         let each = rest / samples.max(1);
         let mut bufs: Vec<Vec<u8>> = (1..samples).map(|k| fill(each, k)).collect();
         bufs.push(fill(rest - each * (samples.max(1) - 1), samples));
-        let parts = Parts::new(head, bufs);
+        let parts = Parts::new(head, bufs.into_iter().map(Into::into).collect());
         assert_eq!(parts.len(), len);
         parts
     }
@@ -3035,6 +3197,7 @@ mod tests {
                 storage: Some(steps.clone()),
                 hasher: None,
                 writeback,
+                ..WorkerEnv::default()
             };
             let (io, ev) = if threaded {
                 Io::thread(env).unwrap()
@@ -3601,6 +3764,7 @@ mod tests {
                 storage: Some(steps.clone()),
                 hasher: None,
                 writeback,
+                ..WorkerEnv::default()
             })
             .unwrap();
             let id = io.next_id();

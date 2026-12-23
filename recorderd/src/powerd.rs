@@ -21,6 +21,7 @@ use serde_json::Value;
 
 use crate::engine::{Command, Input};
 use crate::hal::{Clock, PmuEvent};
+use crate::runner::send_now;
 
 /// Default socket path.
 pub const SOCKET: &str = "/tmp/powerd.sock";
@@ -87,7 +88,7 @@ fn session(
                 let mut inputs = Vec::new();
                 on_sections(&v["data"], seen, clock.mono_us(), &mut inputs);
                 for i in inputs {
-                    if tx.send(i).is_err() {
+                    if !send_now(tx, i) {
                         return Ok(false);
                     }
                 }
@@ -96,10 +97,8 @@ fn session(
                 let reason = v["reason"].as_str().unwrap_or("request").to_owned();
                 let deadline = v["deadline_ms"].as_u64().unwrap_or(3000);
                 let (rtx, rrx) = mpsc::channel();
-                if tx
-                    .send(Input::Command(Command::PrepareShutdown { reason }, rtx))
-                    .is_err()
-                {
+                let stop = Input::Command(Command::PrepareShutdown { reason }, rtx);
+                if !send_now(tx, stop) {
                     return Ok(false);
                 }
                 // Answer within the deadline even if the engine is slow: powerd powers off

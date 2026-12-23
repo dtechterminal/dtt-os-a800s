@@ -2,8 +2,10 @@
 //! watchdog; every path is listed in [`PATHS`] with what is known about it and the probe that
 //! confirms it in Phase 0.
 
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write as _};
+use std::os::unix::fs::{FileExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 
 use crate::daemon::Sample;
@@ -120,22 +122,48 @@ pub fn first_number(s: &str) -> Option<f64> {
 }
 
 /// sysfs sensors under a root (`/` on the camera; a fake tree in tests).
+///
+/// The files stay open and are read again at offset 0, which runs the driver's `show` again
+/// (Linux Documentation/filesystems/sysfs.txt); opening them walked nine directories and links
+/// up to 13 times a second. A driver that is unloaded makes the read fail (`ENODEV`), and the
+/// path is opened again.
 pub struct SysfsSensors {
     root: PathBuf,
+    open: BTreeMap<&'static str, File>,
+}
+
+/// The number at the start of `f`, which must still have its name.
+fn read_open(f: &File) -> Option<f64> {
+    // Only for trees that are no sysfs: a removed file would go on giving its last value.
+    if f.metadata().ok()?.nlink() == 0 {
+        return None;
+    }
+    let mut b = [0u8; 256];
+    let n = f.read_at(&mut b, 0).ok()?;
+    first_number(std::str::from_utf8(&b[..n]).ok()?)
 }
 
 impl SysfsSensors {
     /// Sensors relative to `root`.
     pub fn new(root: impl Into<PathBuf>) -> SysfsSensors {
-        SysfsSensors { root: root.into() }
+        SysfsSensors {
+            root: root.into(),
+            open: BTreeMap::new(),
+        }
     }
 
-    fn num(&self, name: &str) -> Option<f64> {
-        let p = self.root.join(path(name).trim_start_matches('/'));
-        std::fs::read_to_string(p)
-            .ok()
-            .as_deref()
-            .and_then(first_number)
+    /// The value, from the open file if that works. Only a file that gave a number stays open:
+    /// anything else is opened anew each time (Linux 4.9 answers every later read at 0 with
+    /// nothing after one empty one, fs/seq_file.c).
+    fn num(&mut self, name: &'static str) -> Option<f64> {
+        if let Some(v) = self.open.get(name).and_then(read_open) {
+            return Some(v);
+        }
+        self.open.remove(name);
+        let f = File::open(self.root.join(path(name).trim_start_matches('/'))).ok()?;
+        let v = read_open(&f)?;
+        self.open.insert(name, f);
+        Some(v)
     }
 }
 
@@ -283,6 +311,7 @@ pub fn probe(root: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::fd::AsRawFd as _;
 
     #[test]
     fn parses_numbers() {
@@ -319,6 +348,52 @@ mod tests {
         assert_eq!(fast.dc, Some(true));
         let text = probe(&root);
         assert!(text.contains("4120") && text.contains("absent"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The files stay open between reads: new values are seen, and so is a file that goes away
+    /// and comes back, one that was empty, one whose read fails, and one that is there late.
+    #[test]
+    fn open_files_follow_the_drivers() {
+        let root = std::env::temp_dir().join(format!("powerd-reopen-{}", std::process::id()));
+        let ip = root.join(IP6303.trim_start_matches('/'));
+        std::fs::create_dir_all(&ip).unwrap();
+        let mut s = SysfsSensors::new(&root);
+        assert_eq!(
+            s.read(true),
+            Sample {
+                thermal: true,
+                ..Default::default()
+            }
+        );
+        // The driver is loaded later.
+        let dc = ip.join("DC");
+        std::fs::write(&dc, "1\n").unwrap();
+        std::fs::write(ip.join("NTC"), "47\n").unwrap();
+        assert_eq!(s.read(true).dc, Some(true));
+        let fd = |s: &SysfsSensors| s.open["dc"].as_raw_fd();
+        let first = fd(&s);
+        // A new value, through the same open file.
+        std::fs::write(&dc, "0\n").unwrap();
+        assert_eq!(s.read(false).dc, Some(false));
+        assert_eq!(fd(&s), first);
+        // Unloaded: no value, not the last one. Loaded again: read again.
+        std::fs::remove_file(&dc).unwrap();
+        assert_eq!(s.read(false).dc, None);
+        assert!(!s.open.contains_key("dc"));
+        std::fs::write(&dc, "1\n").unwrap();
+        assert_eq!(s.read(false).dc, Some(true));
+        // Empty or no number: None, and the next value counts.
+        std::fs::write(&dc, "").unwrap();
+        assert_eq!(s.read(false).dc, None);
+        std::fs::write(&dc, "0\n").unwrap();
+        assert_eq!(s.read(false).dc, Some(false));
+        // An open file whose reads fail (as ENODEV after the driver went) is opened again.
+        let broken = OpenOptions::new().append(true).open(&dc).unwrap();
+        assert!(broken.read_at(&mut [0u8; 8], 0).is_err());
+        s.open.insert("dc", broken);
+        assert_eq!(s.read(false).dc, Some(false));
+        assert_eq!(s.read(true).ntc_c, Some(47.0));
         let _ = std::fs::remove_dir_all(&root);
     }
 

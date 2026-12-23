@@ -1,0 +1,38 @@
+#!/bin/sh
+# dtt-lab-i2c-sleep: loads our kernel module that lets the motion sensor's I2C reads sleep
+# instead of spinning (board/a800s/modules/dtt_i2c_sleep/README.md). LAB IMAGES ONLY:
+# post-build.sh installs both. Nothing runs it at boot; a reboot ends it.
+#
+#   dtt-lab-i2c-sleep on|off|status     on and off are safe while the recorder runs
+#
+# status prints the module's counters: transfers (done here), passed (other chips and shapes,
+# left to the stock driver), fallbacks (went wrong here, done again by the stock driver; with 5
+# the stock driver has the bus for good, until off and on), polls (extra waits: many of them
+# for each transfer mean the bus is slower than calculated).
+KO=/usr/lib/dtt_i2c_sleep.ko
+SYS=/sys/module/dtt_i2c_sleep
+
+status() {
+	[ -d $SYS ] || { echo "off"; return 0; }
+	echo "on"
+	for f in transfers passed fallbacks polls; do echo "$f $(cat $SYS/parameters/$f)"; done
+	[ "$(cat $SYS/parameters/fallbacks)" -lt 5 ] || echo "gave up: the stock driver has the bus"
+}
+
+case ${1:-} in
+on)
+	[ -d $SYS ] && { status; exit 0; }
+	[ "$(uname -r)" = 4.9.84 ] || { echo "not the stock kernel 4.9.84: $(uname -r)" >&2; exit 1; }
+	insmod $KO || { dmesg | grep dtt_i2c_sleep | tail -n 1 >&2; exit 1; }
+	status
+	;;
+off)
+	[ ! -d $SYS ] || rmmod dtt_i2c_sleep || exit 1
+	status
+	;;
+status) status ;;
+*)
+	echo "usage: dtt-lab-i2c-sleep on|off|status" >&2
+	exit 2
+	;;
+esac

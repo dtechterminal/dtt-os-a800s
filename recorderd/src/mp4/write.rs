@@ -2,6 +2,7 @@
 
 use crate::h265::{ParamSets, SpsInfo};
 use crate::hal::{AudioCodec, AudioConfig};
+use crate::nalus::SampleBytes;
 
 use super::{FLAGS_NON_SYNC, FLAGS_SYNC, VIDEO_TIMESCALE};
 
@@ -240,6 +241,11 @@ pub fn ftyp() -> Vec<u8> {
 
 /// `ftyp` + `moov` for the tracks, with track ids 1, 2, … in order.
 pub fn init_segment(tracks: &[TrackSpec]) -> Vec<u8> {
+    aligned_init(tracks, 1)
+}
+
+/// [`init_segment`] of a length that is a multiple of `align`: a `free` box ends its `moov`.
+pub fn aligned_init(tracks: &[TrackSpec], align: usize) -> Vec<u8> {
     let ftyp = ftyp();
     let mvhd = fbx(
         b"mvhd",
@@ -272,6 +278,10 @@ pub fn init_segment(tracks: &[TrackSpec]) -> Vec<u8> {
     }
     let trex_refs: Vec<&[u8]> = trex.iter().map(Vec::as_slice).collect();
     moov.push(bx(b"mvex", &trex_refs));
+    let len = ftyp.len() + 8 + moov.iter().map(Vec::len).sum::<usize>();
+    let mut pad = Vec::new();
+    free(&mut pad, padding(len, align));
+    moov.push(pad);
     let refs: Vec<&[u8]> = moov.iter().map(Vec::as_slice).collect();
     let mut out = ftyp;
     out.extend_from_slice(&bx(b"moov", &refs));
@@ -328,7 +338,7 @@ pub struct TrackParts {
     pub run: Run,
     /// The sample bytes, in order, in any number of buffers (one per video sample or audio
     /// frame as the clip writer collects them).
-    pub data: Vec<Vec<u8>>,
+    pub data: Vec<SampleBytes>,
 }
 
 /// The bytes of one fragment in file order, not joined into one buffer: the head (`moof` and
@@ -341,15 +351,22 @@ pub struct TrackParts {
 /// fragment's size per stream and second, each above glibc's mmap threshold.
 pub struct Parts {
     head: Vec<u8>,
-    samples: Vec<Vec<u8>>,
+    samples: Vec<SampleBytes>,
     len: usize,
 }
 
 impl Parts {
     /// `head`, then `samples` in order.
-    pub fn new(head: Vec<u8>, samples: Vec<Vec<u8>>) -> Self {
-        let len = head.len() + samples.iter().map(Vec::len).sum::<usize>();
+    pub fn new(head: Vec<u8>, samples: Vec<SampleBytes>) -> Self {
+        let len = head.len() + samples.iter().map(|s| s.len()).sum::<usize>();
         Self { head, samples, len }
+    }
+
+    /// Bytes of memory the buffers take: [`Parts::len`], and the parameter sets that lie
+    /// unused in front of a key frame's sample. What the queues' budgets count. (A buffer
+    /// live view shares is counted here only.)
+    pub fn held(&self) -> usize {
+        self.head.len() + self.samples.iter().map(SampleBytes::held).sum::<usize>()
     }
 
     /// Bytes in all buffers together: the fragment's length in the file.
@@ -367,7 +384,7 @@ impl Parts {
     /// sign of a card that takes no more.
     pub fn iter(&self) -> impl Iterator<Item = &[u8]> + Clone {
         std::iter::once(self.head.as_slice())
-            .chain(self.samples.iter().map(Vec::as_slice))
+            .chain(self.samples.iter().map(|s| &**s))
             .filter(|b| !b.is_empty())
     }
 
@@ -418,11 +435,38 @@ fn close(out: &mut [u8], at: usize) {
     out[at..at + 4].copy_from_slice(&n);
 }
 
+/// Bytes a `free` box needs so that `len` and it are a multiple of `align`: 0, or at least the
+/// 8 of an empty one.
+fn padding(len: usize, align: usize) -> usize {
+    match len.next_multiple_of(align) - len {
+        n @ 1..8 => n + align,
+        n => n,
+    }
+}
+
+/// A `free` box of `n` bytes in all (none for 0).
+fn free(out: &mut Vec<u8>, n: usize) {
+    if n > 0 {
+        let at = open(out, b"free");
+        out.resize(at + n, 0);
+        close(out, at);
+    }
+}
+
 /// The head of a fragment: its `moof` (one `traf` per track) and the header of the `mdat`
 /// that holds the tracks' bytes in the same order. Written once, into one buffer with room
 /// for `extra` more bytes: the box sizes and the `trun` data offsets, which need the `moof`'s
 /// length, are filled in once it is known.
-fn head<'a>(seq: u32, tracks: impl Iterator<Item = RunHead<'a>> + Clone, extra: usize) -> Vec<u8> {
+///
+/// `align`: the head and the bytes behind it together are a multiple of this long (1: as long
+/// as they are). A `free` box at the end of the `moof` makes up the difference: readers pass
+/// over a box they do not know there, and the file stays `moof`, `mdat`, `moof`.
+fn head<'a>(
+    seq: u32,
+    tracks: impl Iterator<Item = RunHead<'a>> + Clone,
+    extra: usize,
+    align: usize,
+) -> Vec<u8> {
     // At most: moof 8, mfhd 16, the mdat header 8; per track traf 8, tfhd 28, tfdt 20,
     // trun 20 and 12 a sample.
     let cap = 32
@@ -483,6 +527,8 @@ fn head<'a>(seq: u32, tracks: impl Iterator<Item = RunHead<'a>> + Clone, extra: 
         close(&mut out, traf);
         data_len += t.data_len;
     }
+    let pad = padding(out.len() + 8 + data_len, align);
+    free(&mut out, pad);
     close(&mut out, moof);
     // A track's bytes start past the moof, the mdat header and the tracks before it.
     let data = out.len() + 8;
@@ -495,8 +541,7 @@ fn head<'a>(seq: u32, tracks: impl Iterator<Item = RunHead<'a>> + Clone, extra: 
 }
 
 /// `moof` + `mdat` for the given tracks (one `traf` each, data in the same order), in one
-/// buffer. Live view builds a viewer's fragments with it, one access unit each; clips are
-/// written from [`fragment_parts`].
+/// buffer. Clips and live view use [`fragment_parts`].
 pub fn fragment(seq: u32, tracks: &[TrackRun]) -> Vec<u8> {
     let data_len: usize = tracks.iter().map(|t| t.data.len()).sum();
     let runs = tracks.iter().map(|t| RunHead {
@@ -505,7 +550,7 @@ pub fn fragment(seq: u32, tracks: &[TrackRun]) -> Vec<u8> {
         run: &t.run,
         data_len: t.data.len(),
     });
-    let mut out = head(seq, runs, data_len);
+    let mut out = head(seq, runs, data_len, 1);
     for t in tracks {
         out.extend_from_slice(&t.data);
     }
@@ -515,13 +560,19 @@ pub fn fragment(seq: u32, tracks: &[TrackRun]) -> Vec<u8> {
 /// [`fragment`] without copying a sample: the same bytes as [`Parts`], the head built here
 /// and every buffer of `tracks` moved behind it in order.
 pub fn fragment_parts(seq: u32, tracks: Vec<TrackParts>) -> Parts {
+    aligned_parts(seq, tracks, 1)
+}
+
+/// [`fragment_parts`] of a length that is a multiple of `align`, for a file that is written
+/// directly ([`crate::stage`]).
+pub fn aligned_parts(seq: u32, tracks: Vec<TrackParts>, align: usize) -> Parts {
     let runs = tracks.iter().map(|t| RunHead {
         track_id: t.track_id,
         base_decode_time: t.base_decode_time,
         run: &t.run,
-        data_len: t.data.iter().map(Vec::len).sum(),
+        data_len: t.data.iter().map(|d| d.len()).sum(),
     });
-    let head = head(seq, runs, 0);
+    let head = head(seq, runs, 0, align);
     let mut samples = Vec::with_capacity(tracks.iter().map(|t| t.data.len()).sum());
     for t in tracks {
         samples.extend(t.data);

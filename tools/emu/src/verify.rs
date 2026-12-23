@@ -105,11 +105,24 @@ pub(crate) fn env_diff(a: &EnvVars, b: &EnvVars) -> Vec<String> {
     d
 }
 
+/// Kernel arguments with the media heap of `size`, the rest as it is.
+fn with_heap(args: &str, size: u64) -> String {
+    let heap = fwpack::bootenv::HEAP_PREFIX;
+    args.split(' ')
+        .map(|w| match w.starts_with(heap) {
+            true => format!("{heap}0x{size:X}"),
+            false => w.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// What an SD install may change in the environment: PackTime and the stock initrd
 /// variables, and the boot-slot variables (fwpack `bootenv`), each set to exactly the value
-/// the image's script writes. bootargs and mtdparts are kept. Returns (ok, what the image
+/// the image's script writes. mtdparts is kept, and so is bootargs, except for the media heap
+/// size when the script sets one (`fwpack pack --mma-heap`). Returns (ok, what the image
 /// leaves, the differences).
-pub(crate) fn sd_env_check(
+pub fn sd_env_check(
     env0: &EnvVars,
     env1: &EnvVars,
     script: &str,
@@ -120,7 +133,23 @@ pub(crate) fn sd_env_check(
         Ok(x) => x,
         Err(e) => return (false, "no boot-slot environment".into(), e),
     };
-    let vars = fwpack::bootenv::vars(&env, len);
+    let mut vars = fwpack::bootenv::vars(&env, len);
+    // The script's bootargs as U-Boot stores them, and what they may change.
+    let parts = env0.get("mtdparts").map_or("", String::as_str);
+    let mut heap = String::new();
+    if let Some((_, Some(a))) = vars.iter_mut().find(|(k, _)| k == "bootargs") {
+        *a = a.replace("$(mtdparts)", parts);
+        let size = env.heap().unwrap_or_default();
+        let old = env0.get("bootargs").map_or("", String::as_str);
+        if with_heap(old, size) != *a {
+            return (
+                false,
+                "bootargs that change more than the media heap".into(),
+                diff.join("\n"),
+            );
+        }
+        heap = format!(", media heap {size:#x}");
+    }
     let stock = ["PackTime", "filesize", "initrd_size", "fileaddr"];
     let key = |l: &str| -> String {
         l[2..]
@@ -136,10 +165,10 @@ pub(crate) fn sd_env_check(
     }) && vars.iter().all(|(k, v)| env1.get(k) == v.as_ref());
     let what = match env.mode() {
         fwpack::bootenv::Mode::Ab => {
-            format!("A/B boot script, slot A ({len:#x} bytes) confirmed, no trial")
+            format!("A/B boot script, slot A ({len:#x} bytes) confirmed, no trial{heap}")
         }
         fwpack::bootenv::Mode::Stock => {
-            format!("70mai's bootcmd (not armed), slot A ({len:#x} bytes), no trial")
+            format!("70mai's bootcmd (not armed), slot A ({len:#x} bytes), no trial{heap}")
         }
     };
     (ok, what, diff.join("\n"))
@@ -901,7 +930,7 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     r.check(
         env_ok,
         &format!(
-            "environment: PackTime, the initrd variables and the boot-slot variables as the script sets them ({env_what}); bootargs, mtdparts kept"
+            "environment: PackTime, the initrd variables and the boot-slot variables as the script sets them ({env_what}); bootargs (but for that heap), mtdparts kept"
         ),
         &diff,
     );
@@ -1386,40 +1415,14 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     r.section("5. dtt-updater arm (first switch to our boot script)");
     let customer = part("customer");
     let slot_b = 0x900000u64;
-    let mtd_arm = built
-        .parts
-        .iter()
-        .map(|p| {
-            if p.name == "customer" {
-                format!(
-                    "{:#x}({}),{:#x}(ROOTFS_B)",
-                    customer.size - slot_b,
-                    p.name,
-                    slot_b
-                )
-            } else if p.offset == built.parts[0].offset {
-                format!("{:#x}@{:#x}({})", p.size, p.offset, p.name)
-            } else if p.name == "UBI" {
-                format!("-({})", p.name)
-            } else {
-                format!("{:#x}({})", p.size, p.name)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    // After an A/B SD install, the table exactly as updater/README.md gives it to `arm` (the
-    // one the SD script put in dtt_args): any other spelling would be a change to write.
-    let mtd_arm = if ab {
-        fwpack::bootenv::MTDPARTS
-            .trim_start_matches("nand0:")
-            .to_string()
-    } else {
-        mtd_arm
-    };
+    // The table exactly as updater/README.md gives it to `arm` (the one an A/B SD script puts in
+    // dtt_args). The same table in hex makes the kernel command line longer than U-Boot's bootm
+    // takes, and arm refuses it.
     let arm = format!(
-        "dtt-updater arm --slot-a-len {:#x} --slot-a-sha256 {} --mtdparts 'nand0:{mtd_arm}' 2>&1",
+        "dtt-updater arm --slot-a-len {:#x} --slot-a-sha256 {} --mtdparts '{}' 2>&1",
         slot.len(),
-        sha(&slot)
+        sha(&slot),
+        fwpack::bootenv::MTDPARTS
     );
     let (code, out) = sh(q, &arm);
     let armed = if ab {
