@@ -71,6 +71,11 @@ pub enum BootReport {
     Trial(Slot),
     /// A pending slot install did not come up; U-Boot fell back.
     RolledBack { failed_slot: Slot, version: String },
+    /// Slot A was installed from the SD card since the updater last looked (`PackTime`
+    /// changed): the SD script reset the boot slots to it (tools/fwpack `bootenv`; armed with
+    /// the default image, not armed with `--boot-env stock`). A pending install, the
+    /// recorded version and slot A's service overrides were dropped.
+    SdInstall { armed: bool },
 }
 
 fn parse_u64(env: &EnvVars, k: &str) -> u64 {
@@ -210,6 +215,17 @@ impl Updater<'_> {
         self.layout.pkg.dir.join(slot.letter()).join("bin")
     }
 
+    /// Removes the service overrides of `slot`; none there is fine.
+    fn clear_overrides(&self, slot: Slot) -> Result<()> {
+        let dir = self.pkg_bin_dir(slot);
+        match std::fs::remove_dir_all(&dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                err(Code::Io, format!("clear {}: {e}", dir.display()))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The binary the supervisor runs for `name` in `slot`: the override if one is
     /// installed, else the image's own.
     pub fn service_binary(&self, name: &str, slot: Slot) -> PathBuf {
@@ -264,7 +280,8 @@ impl Updater<'_> {
             }
             if c.name == SLOT_COMPONENT {
                 let target = status.running.other();
-                self.install_slot(target, &content, &m)?;
+                let packtime = env.get("PackTime").cloned().unwrap_or_default();
+                self.install_slot(target, &content, &m, packtime, &env)?;
                 progress("restarting", 100);
                 return Ok(Outcome::RebootRequired(target));
             }
@@ -281,16 +298,27 @@ impl Updater<'_> {
         Ok(Outcome::Restarted(restarted))
     }
 
-    fn install_slot(&mut self, target: Slot, content: &[u8], m: &Manifest) -> Result<()> {
+    fn install_slot(
+        &mut self,
+        target: Slot,
+        content: &[u8],
+        m: &Manifest,
+        packtime: String,
+        env: &EnvVars,
+    ) -> Result<()> {
         let cfg = self.layout.slot(target).clone();
+        // The trial's variables first: a kernel command line that would not fit fails here,
+        // before the slot is erased.
+        let trial = slots::trial_changes(&self.layout, env, target, content.len() as u64)?;
         let info = self.flash.find(&cfg.partition)?;
         let part = guard::check_writable(&info, &self.layout.writable_partitions())?;
         let len = content.len() as u64;
         if len > cfg.max_bytes || len > info.size {
             return err(Code::NoSpace, "slot image too large");
         }
-        // Overrides installed for the old content of this slot must not apply to the new image.
-        let _ = std::fs::remove_dir_all(self.pkg_bin_dir(target));
+        // Overrides installed for the old content of this slot must not apply to the new image:
+        // one that cannot be removed stops the install here, before the slot is erased.
+        self.clear_overrides(target)?;
         self.flash.write_image(&part, &mut &content[..], len)?;
         let mut back = Vec::with_capacity(content.len());
         self.flash.read_image(&info, len, &mut back)?;
@@ -306,9 +334,10 @@ impl Updater<'_> {
             sha256: crate::hex(&Sha256::digest(content)),
             size_bytes: len,
         });
+        // The pending install belongs to this SD install of slot A (boot_check).
+        st.packtime = packtime;
         self.state.save(&st)?;
-        self.env
-            .apply(&slots::trial_changes(&self.layout, target, len))
+        self.env.apply(&trial)
     }
 
     fn install_service(
@@ -374,16 +403,30 @@ impl Updater<'_> {
     pub fn boot_check(&mut self) -> Result<BootReport> {
         let env = self.env.load()?;
         let status = BootStatus::read(&env, &self.cmdline);
+        let mut st = self.state.load()?;
+        if self.sd_install_seen(&env, &mut st)? {
+            return Ok(BootReport::SdInstall {
+                armed: status.armed,
+            });
+        }
         if !status.armed {
             return Ok(BootReport::NotArmed);
         }
         if status.in_trial() {
             return Ok(BootReport::Trial(status.running));
         }
-        let mut st = self.state.load()?;
-        if let Some(p) = st.pending.clone()
-            && p.slot != status.running.letter()
-        {
+        let Some(p) = st.pending.clone() else {
+            return Ok(BootReport::Normal);
+        };
+        if p.slot != status.running.letter() {
+            if status
+                .trial
+                .is_some_and(|(s, n)| s.letter() == p.slot && n == self.layout.boot.tries)
+            {
+                // Every try is left: U-Boot takes one before it boots the slot, so the camera
+                // has not rebooted since the install (the updater restarted). The trial is on.
+                return Ok(BootReport::Normal);
+            }
             // The trial slot is not running and not confirmed: it failed.
             st.pending = None;
             st.last_error = Some("rolled_back".into());
@@ -397,7 +440,47 @@ impl Updater<'_> {
                 version: p.version,
             });
         }
+        // The pending slot runs confirmed: the state was not saved after confirm()'s
+        // environment write (a power cut, a full /data). Finish it, if the running image is the
+        // one that was pending: an SD reinstall that kept its PackTime leaves another one here.
+        if p.counter == self.release.counter {
+            let (counter, floor) = (st.counter, st.floor.max(p.min_counter));
+            self.set_confirmed(&mut st, status.running, counter, floor);
+            if let Err(e) = self.state.save(&st) {
+                // The next boot tries again; updates must work meanwhile.
+                eprintln!("dtt-updater: finish the confirm: {}", e.message);
+            }
+        }
         Ok(BootReport::Normal)
+    }
+
+    /// Whether slot A was installed from the SD card since the state was last saved: only
+    /// the SD script changes `PackTime`. It rewrote slot A and reset the boot slots to it
+    /// (`dtt_slot=a`, no `dtt_try`; tools/fwpack `bootenv`), so what the state says about the
+    /// slots no longer holds: drops the pending install (its slot was erased or never boots),
+    /// the recorded version (the running image's `release.json` is the truth again), the last
+    /// error and slot A's service overrides (they were for the old image). The counter and
+    /// floor stay: anti-rollback does not go back with an SD install. Records `PackTime`.
+    fn sd_install_seen(&mut self, env: &EnvVars, st: &mut State) -> Result<bool> {
+        let packtime = env.get("PackTime").cloned().unwrap_or_default();
+        if st.packtime == packtime {
+            return Ok(false);
+        }
+        // Nothing recorded yet (a state from before this field, or a new /data): record only.
+        let reset = !st.packtime.is_empty();
+        if reset {
+            st.pending = None;
+            st.version.clear();
+            st.last_error = None;
+            st.services.retain(|_, r| r.slot != Slot::A.letter());
+            // Only logged: failing here would also keep a trial from being confirmed.
+            if let Err(e) = self.clear_overrides(Slot::A) {
+                eprintln!("dtt-updater: {}", e.message);
+            }
+        }
+        st.packtime = packtime;
+        self.state.save(st)?;
+        Ok(reset)
     }
 
     /// Confirms a trial boot (one environment write). Call when every critical
@@ -412,38 +495,52 @@ impl Updater<'_> {
         // (if /data survived) carries min_counter.
         let pending = st
             .pending
-            .take()
+            .as_ref()
             .filter(|p| p.slot == status.running.letter());
         let counter = self.release.counter.max(st.counter);
-        let new_floor = floor.max(pending.as_ref().map(|p| p.min_counter).unwrap_or(0));
+        let new_floor = floor.max(pending.map_or(0, |p| p.min_counter));
         self.env
             .apply(&slots::confirm_changes(status.running, counter, new_floor))?;
-        st.counter = counter;
-        st.floor = new_floor;
-        st.version = self.release.version.clone();
-        st.last_error = None;
-        // Overrides recorded for the other slot no longer run.
-        st.services.retain(|_, r| r.slot == status.running.letter());
+        self.set_confirmed(&mut st, status.running, counter, new_floor);
         self.state.save(&st)?;
         Ok(true)
     }
 
+    /// The state once the running image, in `slot`, is the confirmed one.
+    fn set_confirmed(&self, st: &mut State, slot: Slot, counter: u64, floor: u64) {
+        st.pending = None;
+        st.counter = counter.max(self.release.counter);
+        st.floor = floor;
+        st.version = self.release.version.clone();
+        st.last_error = None;
+        // Overrides recorded for the other slot no longer run.
+        st.services.retain(|_, r| r.slot == slot.letter());
+    }
+
     /// First switch from the stock `bootcmd` to ours. Slot A is the running image;
     /// its length and SHA-256 come from the installer (os/README.md).
+    ///
+    /// On a camera that is armed already (an SD install arms it, tools/fwpack `bootenv`) it
+    /// checks the same: slot A holds that image, and every variable `arm` writes has its
+    /// value. Only variables that differ are written (one write, none if all match). Returns
+    /// their names.
     pub fn arm(
         &mut self,
         slot_a_len: u64,
         slot_a_sha256: &str,
         mtdparts: Option<&str>,
         extra: &str,
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
         let env = self.env.load()?;
         let status = BootStatus::read(&env, &self.cmdline);
-        if status.armed {
-            return Ok(());
-        }
         if status.running != Slot::A {
             return err(Code::NotArmed, "arm only from slot A");
+        }
+        if status.armed && (status.confirmed != Slot::A || status.trial.is_some()) {
+            return err(
+                Code::Busy,
+                "slot B is confirmed or a trial is pending: arm only on a confirmed slot A",
+            );
         }
         let a = self.layout.slot(Slot::A).clone();
         if slot_a_len == 0 || slot_a_len > a.max_bytes {
@@ -458,13 +555,14 @@ impl Updater<'_> {
                 "slot A content does not match the given SHA-256",
             );
         }
-        self.env.apply(&slots::arm_changes(
-            &self.layout,
-            &env,
-            slot_a_len,
-            mtdparts,
-            extra,
-        ))
+        let changes: Vec<_> = slots::arm_changes(&self.layout, &env, slot_a_len, mtdparts, extra)?
+            .into_iter()
+            .filter(|(k, v)| env.get(k) != v.as_ref())
+            .collect();
+        if !changes.is_empty() {
+            self.env.apply(&changes)?;
+        }
+        Ok(changes.into_iter().map(|(k, _)| k).collect())
     }
 }
 

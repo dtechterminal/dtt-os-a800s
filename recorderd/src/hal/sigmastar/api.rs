@@ -160,6 +160,8 @@ mi_api! {
     MI_VENC_GetStream(u32, *mut VencStream, i32);
     MI_VENC_ReleaseStream(u32, *mut VencStream);
     MI_VENC_RequestIdr(u32, u8);
+    MI_VENC_GetMaxStreamCnt(u32, *mut u32);
+    MI_VENC_SetMaxStreamCnt(u32, u32);
     MI_VENC_GetJpegParam(u32, *mut VencJpegParam);
     MI_VENC_SetJpegParam(u32, *const VencJpegParam);
     MI_VENC_GetRcParam(u32, *mut c_void);
@@ -204,8 +206,15 @@ mi_api! {
 
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 
-/// Opens the libraries in `lib_dir` and resolves [`Api`], once per process.
+/// Opens the libraries in `lib_dir` and resolves [`Api`], once per process. Refused (and not
+/// remembered) unless the subcommand allowed the MI libraries ([`super::dl::allow_mi_libraries`]).
 pub fn api(lib_dir: &std::path::Path) -> io::Result<&'static Api> {
+    if !super::dl::mi_libraries_allowed() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "this subcommand does not load the MI libraries (only run, mi-probe, hw-test and ab-test do)",
+        ));
+    }
     API.get_or_init(|| {
         Libs::open(lib_dir)
             .and_then(Api::resolve)

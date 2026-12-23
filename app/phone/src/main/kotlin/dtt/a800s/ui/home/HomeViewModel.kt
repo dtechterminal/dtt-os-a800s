@@ -14,6 +14,8 @@ import dtt.a800s.camera.FileQuery
 import dtt.a800s.camera.logic.KnownSettings
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.ui.haptics.HapticEvent
+import dtt.a800s.ui.library.ThumbnailCache
 import dtt.a800s.ui.trips.TripsRepository
 import dtt.a800s.update.HomeUpdateCard
 import dtt.a800s.update.UpdateCards
@@ -50,6 +52,10 @@ class HomeViewModel(
     private val trips: TripsRepository?,
     nowMs: () -> Long,
     private val clock: () -> Instant = Instant::now,
+    /** The recent events' pictures; null: none (tests). */
+    val thumbs: ThumbnailCache? = null,
+    /** Waits until the Library's lists and pictures are in; false: the link went first ([dtt.a800s.ui.library.LibraryStore.quiet]). */
+    private val quiet: suspend () -> Boolean = { true },
 ) : ViewModel() {
 
     val picture = PictureController(session, repo, viewModelScope, nowMs).also { it.start() }
@@ -57,6 +63,9 @@ class HomeViewModel(
     private val extras = MutableStateFlow(HomeUi())
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
+    private val _outcomes = MutableSharedFlow<HapticEvent>(extraBufferCapacity = 4)
+    /** The camera took or refused what the user asked for, to be felt. */
+    val outcomes: SharedFlow<HapticEvent> = _outcomes.asSharedFlow()
 
     private val updateCard: kotlinx.coroutines.flow.Flow<HomeUpdateCard?> = updates?.let { u -> combine(u.record, u.progress) { r, p -> UpdateCards.home(r, p) } }
         ?: kotlinx.coroutines.flow.flowOf(null)
@@ -92,7 +101,8 @@ class HomeViewModel(
 
     private suspend fun refreshExtras() {
         refreshEvents()
-        trips?.let { t ->
+        // The week's distance needs the GPS logs (tens of MB): not while the clips and pictures are on their way.
+        if (quiet()) trips?.let { t ->
             val weekAgo = clock().minusSeconds(7 * 86_400)
             runCatching { t.trips() }.getOrNull()?.let { list ->
                 extras.value = extras.value.copy(weekDistanceM = list.filter { it.start > weekAgo }.sumOf { it.distanceM })
@@ -109,9 +119,6 @@ class HomeViewModel(
         extras.value = extras.value.copy(recentEvents = ev)
     }
 
-    /** The clip's camera thumbnail (Recent events row); null when the camera has none. */
-    suspend fun thumbnail(c: Clip): ByteArray? = c.files.firstOrNull { it.thumb }?.let { f -> runCatching { repo.thumbnail(f.path) }.getOrNull() }
-
     fun setForeground(v: Boolean) = picture.setForeground(v)
     fun setSheetRaised(v: Boolean) = picture.setSheetRaised(v)
     fun setOnScreen(v: Boolean) = picture.setOnScreen(v)
@@ -126,13 +133,16 @@ class HomeViewModel(
         _messages.tryEmit("Locking this moment…")
     }
 
-    fun setMic(on: Boolean) = act("Mic") { KnownSettings.setAudio(repo, on) }
+    fun setMic(on: Boolean) = act("Mic", done = null) { KnownSettings.setAudio(repo, on) }
 
-    private fun act(what: String, block: suspend () -> Unit) {
+    /** [done]: null where the touch itself said it all (a switch). */
+    private fun act(what: String, done: HapticEvent? = HapticEvent.Success, block: suspend () -> Unit) {
         viewModelScope.launch {
             try {
                 block()
+                done?.let(_outcomes::tryEmit)
             } catch (e: CameraApiException) {
+                _outcomes.tryEmit(HapticEvent.Error)
                 _messages.tryEmit("$what failed: ${e.code}")
             }
         }

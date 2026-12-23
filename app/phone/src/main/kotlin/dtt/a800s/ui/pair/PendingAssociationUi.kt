@@ -13,6 +13,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dtt.a800s.ui.common.BoardIcons
 import dtt.a800s.ui.common.groupShape
+import dtt.a800s.ui.haptics.onClick
+import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.Txt
 import android.content.IntentSender
@@ -140,7 +142,7 @@ private fun SimulatedChooser(name: String, answer: (Boolean) -> Unit) {
 private fun ChooserButton(text: String, shape: androidx.compose.ui.graphics.Shape, bg: androidx.compose.ui.graphics.Color, fg: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
     androidx.compose.foundation.layout.Box(
         androidx.compose.ui.Modifier.fillMaxWidth().height(56.dp).clip(shape).background(bg)
-            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick),
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = rememberHaptics().onClick(action = onClick)),
         contentAlignment = androidx.compose.ui.Alignment.Center,
     ) { Txt(text, Dt.style(16f, 600), color = fg) }
 }

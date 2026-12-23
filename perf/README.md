@@ -88,9 +88,13 @@ Which features would need it always on: telemetry sidecars (they cover a clip on
 - a test is armed or running;
 - a lap session is open.
 
-Otherwise the chip stays at 2 Hz and the accelerometer is read at 8 Hz, only for the sidecar's per-fix mean.
+Otherwise the chip stays at 2 Hz.
 
-**Accelerometer.** It is read at the chip's own output rate, 32 Hz with cardv's configuration. Duplicate samples are skipped. perfd never writes a chip register: cardv's G-sensor owns them.
+A lap session that nobody stops does not hold them for ever: 60 minutes without a crossing of the line, before the first one or since the last, end it. What was saved after its last lap stays exactly as it is, and `performance_result` is sent for it. Only when that save failed are the laps saved at the end, without what was driven after the last one.
+
+**Accelerometer.** It is read at the chip's own output rate, 32 Hz with cardv's configuration, for as long as perfd runs (also in the 120 s before an idle exit). Each read is due one period after the last one was due, and the loop sleeps until then. Duplicate samples are skipped. perfd never writes a chip register: cardv's G-sensor owns them.
+
+**No GPS.** After 2 s without a line from the mux the last fix no longer counts: the section shows no fix, an armed test waits for GPS, and a start line is refused with `no_fix`. A running test (which a 3 s gap ends) and a lap session are left alone.
 
 **Heat.** perfd subscribes to powerd for `thermal`:
 - From step 2, a watcher's hold no longer keeps the 10 Hz.
@@ -147,6 +151,7 @@ Once running:
 - cardv's own `$P…` commands pass to the chip, except `$PCAS00`, `$PCAS02` and `$PCAS04`.
 - Every step rolls back on failure, so cardv keeps the real UART. The node is restored on exit.
 - Line speed: the chip starts at 9600 baud after power-on, and cardv switches it to 115200 with `$PCAS01,5` soon after it starts. The mux opens the UART at 9600, forwards cardv's `$PCAS01` at the old speed, then follows it. If no line with a good checksum arrives for 3 s, it tries the other of 9600 and 115200. The first lab15 image opened the UART at 115200: the mux got no lines, cardv got no GPS, and the chip never got the 2 Hz rate.
+- After a read of the chip the mux waits before the next, so a burst of sentences takes a few reads: 25 ms while nobody has a lease above 2 Hz (at 115200 baud at most 288 bytes, the tty keeps 4 KiB), 5 ms with one. Lines arrive later by at most that (`Mux::batch`).
 
 **Clients.** Up to 8 at once on `/tmp/gps.sock` (root; 0660 group `gps` when `/etc/group` has it, as in the camera image, so speedcamd reads it as its own user; else 0600; CONTRACTS "GPS mux socket"). A `gps` member can also send `rate` and `mode` (volatile chip settings); speedcamd only subscribes. A
 second always-on reader, such as the planned speed-camera alerts, connects the way perfd does:

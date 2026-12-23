@@ -4,8 +4,7 @@
 //! - GPS from the mux socket (`/tmp/gps.sock`, [`crate::muxd`]): NMEA lines → fixes → the
 //!   [`Engine`]. It holds a 10 Hz lease only while performance mode is wanted (a client's
 //!   `hold`, an armed or running test, a lap session), else the chip stays at its 2 Hz.
-//! - The MC3413 (read only): 32 Hz while performance mode is wanted, 8 Hz otherwise (for the
-//!   telemetry sidecar's per-fix mean).
+//! - The MC3413 (read only) at its own output rate, 32 Hz, for as long as perfd runs.
 //! - Telemetry sidecars for the recorder's clips ([`Sidecars`], [`Watcher`]).
 //! - Results to `DTT/Performance` ([`Store`]); after a test (and a new best lap) it asks the
 //!   recorder to lock the current clip (`mark` on `/tmp/recorderd.sock`; in Phase 1
@@ -24,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use dtt_core::events::EventKind;
-use dtt_core::performance::{LapLine, TestSetup, kind};
+use dtt_core::performance::{LapLine, ResultSummary, TestSetup, kind};
 use dtt_core::telemetry::{AccelInfo, Mark};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -38,6 +37,9 @@ use crate::watch::Watcher;
 const MAX_CLIENTS: usize = 16;
 const MAX_LINE: usize = 256;
 const MAX_OUT: usize = 128 * 1024;
+/// Without a line from the GPS for this long, its last fix no longer counts (the chip sends at
+/// least twice a second).
+const GPS_LOST: Duration = Duration::from_secs(2);
 
 /// Daemon options.
 #[derive(Debug, Clone)]
@@ -54,9 +56,12 @@ pub struct Opts {
     pub accel: bool,
     /// Write telemetry sidecars (off once the recorder writes them itself).
     pub sidecars: bool,
-    /// Added to the system clock to get camera local time (0 when the clock runs local time,
-    /// as in Phase 1).
+    /// Added to the system clock to get camera local time, besides the zone file's offset
+    /// (bench runs).
     pub clock_offset_s: i64,
+    /// The zone file camweb keeps (docs/CONTRACTS.md "Camera clock": the system clock holds
+    /// UTC; local time is it plus this offset). Read every 10 s; missing: UTC.
+    pub zone_file: Option<PathBuf>,
     /// GPS receiver name for sidecar headers.
     pub receiver: Option<String>,
     /// A clock to use instead of the system clock (camera local ms; the simulator's).
@@ -125,6 +130,7 @@ impl Default for Opts {
             accel: true,
             sidecars: true,
             clock_offset_s: 0,
+            zone_file: Some(dtt_core::clock::ZONE_FILE.into()),
             receiver: None,
             clock: None,
             settings: Some("/data/perfd.json".into()),
@@ -198,6 +204,8 @@ pub struct Daemon {
     holds: HashMap<String, Instant>,
     settings: Settings,
     session_id: Option<String>,
+    /// The lap session's last save failed: the card does not have all of its laps.
+    lap_unsaved: bool,
     best_lap: Option<f64>,
     pending_lap: Option<(i64, u32, f64, String, bool)>,
     last_state: Value,
@@ -205,6 +213,8 @@ pub struct Daemon {
     next_tick: Instant,
     next_cleanup: Instant,
     started: Instant,
+    /// The zone file's offset and when it was read.
+    zone: std::cell::Cell<(Option<Instant>, i64)>,
     #[cfg(target_os = "linux")]
     chip: Option<Chip>,
     chip_errors: u32,
@@ -232,6 +242,23 @@ fn realtime_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+/// `poll`'s timeout for `d`, rounded up to the millisecond: rounded down, the last part of a
+/// millisecond before a deadline was a busy loop of timeouts of 0.
+fn poll_ms(d: Duration) -> libc::c_int {
+    d.as_micros().div_ceil(1000) as libc::c_int
+}
+
+/// The accelerometer's next read after the one due at `due` and made at `now`: a period after
+/// `due`, so that late wake-ups do not add up to a lower rate than the chip's. More than one
+/// period late, the count starts again from `now`: the missed samples are gone.
+fn next_read(due: Instant, now: Instant, period: Duration) -> Instant {
+    if now > due + period {
+        now + period
+    } else {
+        due + period
+    }
+}
+
 fn fail(e: CmdError) -> Value {
     json!({"ok": false, "error": e.code, "message": e.message})
 }
@@ -242,11 +269,192 @@ fn bad(msg: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::nmea::Fix;
+    use dtt_core::media::{Camera, Category};
+
     #[test]
     fn group_lookup() {
         let g = "root:x:0:\ndtt-ctl:x:2001:camweb,netd\nmedia:x:2002:\n";
         assert_eq!(super::group_id(g, "dtt-ctl"), Some(2001));
         assert_eq!(super::group_id(g, "dtt"), None);
+    }
+
+    #[test]
+    fn poll_waits_until_the_deadline() {
+        let us = std::time::Duration::from_micros;
+        assert_eq!(super::poll_ms(us(0)), 0);
+        assert_eq!(super::poll_ms(us(1)), 1);
+        assert_eq!(super::poll_ms(us(31_000)), 31);
+        assert_eq!(super::poll_ms(us(31_250)), 32);
+    }
+
+    /// 32 Hz reads, each made up to a few milliseconds after it was due: still 32 a second. A
+    /// long stall is not followed by a burst.
+    #[test]
+    fn late_reads_do_not_lower_the_rate() {
+        let ms = std::time::Duration::from_millis;
+        let period = std::time::Duration::from_secs_f64(1.0 / 32.0);
+        let start = std::time::Instant::now();
+        let mut due = start;
+        for i in 0..320 {
+            due = super::next_read(due, due + ms(i % 10), period);
+        }
+        assert!((due - start).abs_diff(ms(10_000)) < ms(1));
+        let now = due + ms(500);
+        due = super::next_read(due, now, period);
+        assert_eq!(due, now + period);
+    }
+
+    /// 2026-12-18T10:00:00Z.
+    const T0: f64 = 1_797_588_000.0;
+
+    /// A daemon with a subscribed client (what it is told stays in `out`) and an open session.
+    fn lap_daemon(tag: &str) -> (Daemon, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("perfd-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut d = Daemon::new(Opts {
+            sd: dir.join("sd"),
+            socket: dir.join("p.sock"),
+            gps_socket: dir.join("none.sock"),
+            recorder_socket: None,
+            accel: false,
+            zone_file: None,
+            clock: Some(Default::default()),
+            settings: None,
+            powerd_socket: None,
+            ..Opts::default()
+        })
+        .unwrap();
+        d.clients.push(Client {
+            stream: UnixStream::pair().unwrap().0,
+            inbuf: Vec::new(),
+            out: Vec::new(),
+            subscribed: true,
+            live: false,
+            dead: false,
+        });
+        let line = r#"line set {"lat":52.0,"lon":13.0,"heading_deg":90.0,"width_m":30.0}"#;
+        assert_eq!(d.command(line)["ok"], true);
+        assert_eq!(d.command("lap start")["ok"], true);
+        (d, dir)
+    }
+
+    /// Minute `m` at 10 Hz with a new clip: over the line, or somewhere else.
+    fn minute(d: &mut Daemon, m: u32, over_line: bool) {
+        for i in 0..600 {
+            let s = f64::from(m * 60) + f64::from(i) * 0.1;
+            let t = T0 + s;
+            let ms = (t * 1000.0).round() as i64;
+            d.opts.clock.as_ref().unwrap().store(ms, Ordering::Relaxed);
+            if i == 0 {
+                let l = engine::fmt_local(T0 as i64 + i64::from(m) * 60).replace(['-', ':'], "");
+                let name = format!("NO{}-{:06}F.mp4", l.replace('T', "-"), m + 1);
+                let sc = d.sidecars.as_mut().unwrap();
+                sc.on_file(Category::Normal, Camera::Front, &name, ms, 10.0);
+            }
+            let f = Fix {
+                t_ms: ms,
+                dated: true,
+                valid: true,
+                lat: Some(52.0),
+                lon: Some(if over_line {
+                    13.0 + (f64::from(i) - 299.5) * 1.5e-5
+                } else {
+                    13.1
+                }),
+                speed_mps: 10.0,
+                heading_deg: Some(90.0),
+                satellites: Some(12),
+                hdop: Some(0.7),
+                fix_type: Some(3),
+                ..Fix::default()
+            };
+            let outs = d.engine.on_fix(&f, s, Some(ms));
+            d.handle(outs);
+            d.end_forgotten_lap(s);
+        }
+    }
+
+    fn results_told(d: &Daemon) -> Vec<Value> {
+        String::from_utf8_lossy(&d.clients[0].out)
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|v| v["type"] == "event")
+            .collect()
+    }
+
+    /// Eight laps at 10 Hz, then an hour of driving on: the end of the session changes nothing
+    /// in what was saved after the last lap (all fixes, quality, clips), and tells the clients.
+    #[test]
+    fn a_forgotten_session_keeps_its_last_save() {
+        let (mut d, dir) = lap_daemon("forgotten");
+        for m in 0..9 {
+            minute(&mut d, m, true);
+        }
+        let id = d.session_id.clone().unwrap();
+        let read = |ext| std::fs::read(d.store.dir().join(format!("{id}.{ext}"))).unwrap();
+        let before = (read("json"), read("rows.csv"));
+        let (r, _, rows) = d.store.load(&id).unwrap();
+        assert_eq!(r.laps_list.len(), 8);
+        assert!(rows.len() > 4800, "{}", rows.len());
+        assert_eq!(
+            (r.summary.quality.as_str(), r.summary.rate_hz),
+            ("good", 10.0)
+        );
+        assert_eq!(r.summary.clips.len(), 9);
+        assert!(results_told(&d).is_empty());
+        for m in 9..70 {
+            minute(&mut d, m, false);
+        }
+        assert!(!d.engine.wants_sensors(), "never ended");
+        assert_eq!(d.session_id, None);
+        let (r, _, rows_after) = d.store.load(&id).unwrap();
+        assert_eq!(rows_after.len(), rows.len());
+        assert_eq!(
+            (r.summary.quality.as_str(), r.summary.rate_hz),
+            ("good", 10.0)
+        );
+        let read = |ext| std::fs::read(d.store.dir().join(format!("{id}.{ext}"))).unwrap();
+        assert!(before == (read("json"), read("rows.csv")), "saved again");
+        let ev = results_told(&d);
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert_eq!(ev[0]["data"]["result_id"], id.as_str());
+        assert_eq!(ev[0]["data"]["quality"], "good");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The card refused the save after the last lap: the laps are saved at the end after all.
+    /// A session deleted while it was open does not come back.
+    #[test]
+    fn a_forgotten_session_is_saved_when_its_last_save_failed() {
+        let (mut d, dir) = lap_daemon("unsaved");
+        let results = d.store.dir().to_path_buf();
+        std::fs::create_dir_all(results.parent().unwrap()).unwrap();
+        std::fs::write(&results, b"in the way").unwrap();
+        for m in 0..3 {
+            minute(&mut d, m, true);
+        }
+        let id = d.session_id.clone().unwrap();
+        assert!(d.lap_unsaved);
+        std::fs::remove_file(&results).unwrap();
+        d.end_forgotten_lap(1e5);
+        let (r, _, _) = d.store.load(&id).unwrap();
+        assert_eq!(r.laps_list.len(), 2);
+        assert_eq!(results_told(&d).len(), 1);
+
+        assert_eq!(d.command("lap start")["ok"], true);
+        for m in 10..13 {
+            minute(&mut d, m, true);
+        }
+        let id = d.session_id.clone().unwrap();
+        assert_eq!(d.command(&format!("delete {id}"))["ok"], true);
+        d.end_forgotten_lap(2e5);
+        assert!(!d.engine.wants_sensors());
+        assert!(d.store.load(&id).is_err());
+        assert_eq!(results_told(&d).len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
@@ -330,6 +538,7 @@ impl Daemon {
             holds: HashMap::new(),
             settings,
             session_id: None,
+            lap_unsaved: false,
             best_lap: None,
             pending_lap: None,
             last_state: Value::Null,
@@ -337,6 +546,7 @@ impl Daemon {
             next_tick: now,
             next_cleanup: now + Duration::from_secs(60),
             started: now,
+            zone: std::cell::Cell::new((None, 0)),
             #[cfg(target_os = "linux")]
             chip,
             chip_errors: 0,
@@ -354,10 +564,27 @@ impl Daemon {
 
     fn local_now_ms(&self) -> i64 {
         let base = match &self.opts.clock {
-            Some(c) => c.load(Ordering::Relaxed),
+            // The simulator's clock is camera local time already.
+            Some(c) => return c.load(Ordering::Relaxed) + self.opts.clock_offset_s * 1000,
             None => realtime_ms(),
         };
-        base + self.opts.clock_offset_s * 1000
+        base + (self.opts.clock_offset_s + self.zone_offset_s()) * 1000
+    }
+
+    /// The zone file's offset (seconds east of UTC), read at most every 10 s.
+    fn zone_offset_s(&self) -> i64 {
+        let (at, off) = self.zone.get();
+        if at.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+            return off;
+        }
+        let off = self
+            .opts
+            .zone_file
+            .as_deref()
+            .and_then(dtt_core::clock::read_offset)
+            .unwrap_or(0);
+        self.zone.set((Some(Instant::now()), off));
+        off
     }
 
     fn has_chip(&self) -> bool {
@@ -514,16 +741,56 @@ impl Daemon {
         self.shutdown_pending = shutdown_pending;
         if self.too_hot() {
             self.engine.cancel();
-            if let Some(saved) = self.engine.lap_stop() {
-                self.save(saved);
-            }
-            self.session_id = None;
+            self.end_session();
             if let Some(sc) = self.sidecars.as_mut() {
                 sc.flush();
             }
         }
         self.update_active();
         self.publish_state(false);
+    }
+
+    /// Ends the lap session, if there is one; the id its completed laps are saved under.
+    fn end_session(&mut self) -> Option<String> {
+        let id = self.engine.lap_stop().map(|s| self.save(s));
+        self.session_id = None;
+        self.lap_unsaved = false;
+        id
+    }
+
+    /// Ends the lap session when it was forgotten ([`Engine::lap_forgotten`]). The save after
+    /// its last lap stays as it is: since then the drive on has thinned the laps' own fixes and
+    /// pushed their clips out of the tracker, so saving again would replace it with less. Only
+    /// when that save failed is it made up for now.
+    fn end_forgotten_lap(&mut self, mono: f64) {
+        if !self.engine.lap_forgotten(mono) {
+            return;
+        }
+        eprintln!("perfd: lap session ended: the line was not crossed for an hour");
+        if self.lap_unsaved {
+            self.end_session();
+            return;
+        }
+        self.engine.lap_stop();
+        // Gone from the card when it was deleted meanwhile: then there is nothing to tell.
+        if let Some(id) = self.session_id.take()
+            && let Ok(sm) = self.store.summary(&id)
+        {
+            self.announce(&sm);
+        }
+    }
+
+    /// Tells the clients about a finished result. The section (with `last_result_id`) goes out
+    /// first, so a client acting on the event sees it already.
+    fn announce(&mut self, sm: &ResultSummary) {
+        self.publish_state(false);
+        let ev = EventKind::PerformanceResult {
+            result_id: sm.id.clone(),
+            result_kind: sm.kind.clone(),
+            time_s: sm.time_s,
+            quality: sm.quality.clone(),
+        };
+        self.broadcast(&json!({"type": "event", "data": ev}), false);
     }
 
     /// Handles one command line; the reply.
@@ -614,9 +881,7 @@ impl Daemon {
                     Err(e) => fail(e),
                 },
                 "stop" => {
-                    let saved = self.engine.lap_stop();
-                    let id = saved.map(|s| self.save(s));
-                    self.session_id = None;
+                    let id = self.end_session();
                     json!({"ok": true, "result_id": id})
                 }
                 _ => bad("lap start | lap stop"),
@@ -743,23 +1008,18 @@ impl Daemon {
             let to = s.rows.last().map_or(s.t0, |r| r.t);
             s.detail.summary.clips = sc.ranges(from, to, s.t0, off, self.local_now_ms());
         }
-        if let Err(e) = self.store.save(&s.detail, s.t0, &s.rows) {
+        let r = self.store.save(&s.detail, s.t0, &s.rows);
+        if s.detail.summary.kind == kind::LAP {
+            self.lap_unsaved = r.is_err();
+        }
+        if let Err(e) = r {
             eprintln!("perfd: save {id}: {e}");
             return id;
         }
         self.engine.set_last_result(id.clone());
         let sm = &s.detail.summary;
-        let ev = EventKind::PerformanceResult {
-            result_id: id.clone(),
-            result_kind: sm.kind.clone(),
-            time_s: sm.time_s,
-            quality: sm.quality.clone(),
-        };
         if !s.session_open {
-            // The section (with `last_result_id`) goes out first, so a client acting on the
-            // event sees it already.
-            self.publish_state(false);
-            self.broadcast(&json!({"type": "event", "data": ev}), false);
+            self.announce(sm);
         }
         if sm.kind != kind::LAP {
             let label = sm.test.as_ref().map(TestSetup::label);
@@ -1002,7 +1262,7 @@ impl Daemon {
         // At the chip's output rate (cardv's configuration, never changed here); a read that
         // returns the same sample as before means the chip had nothing new.
         let period = Duration::from_secs_f64(1.0 / self.accel_hz.max(1.0));
-        self.next_accel = now + period;
+        self.next_accel = next_read(self.next_accel, now, period);
         #[cfg(target_os = "linux")]
         {
             if self.chip.is_none() {
@@ -1075,6 +1335,10 @@ impl Daemon {
         {
             self.on_fix(&f);
         }
+        if self.last_line.is_some_and(|t| t.elapsed() > GPS_LOST) {
+            self.engine.gps_lost();
+        }
+        self.end_forgotten_lap(self.mono());
         self.publish_state(false);
     }
 
@@ -1176,7 +1440,7 @@ impl Daemon {
         if self.has_chip() {
             wake = wake.min(self.next_accel);
         }
-        let timeout = wake.saturating_duration_since(now).as_millis() as i32;
+        let timeout = poll_ms(wake.saturating_duration_since(now));
         let mut fds = vec![libc::pollfd {
             fd: self.listener.as_raw_fd(),
             events: libc::POLLIN,

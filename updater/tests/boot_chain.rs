@@ -231,6 +231,16 @@ fn boot_scripts_may_only_read_and_boot() {
         "run x; nand read.e 0x21000000 IPL0 0x100",
         "bootlogo",
         "bootlogo 1 0 0 0",
+        // env: only the two shapes dtt_boot_<x> uses, never -d (clears the environment).
+        "env import -d -t 0x21f00006 0x7fa",
+        "env import -t -d 0x21f00006 0x7fa",
+        "env import -t 0x21f00006",
+        "env import -b 0x21f00006 0x7fa",
+        "env export -t -s 0x800 0x21f00000 bootcmd",
+        "env export -t 0x21f00000 dtt_a_bootargs",
+        "env export -b -s 0x800 0x21f00000 dtt_a_bootargs",
+        "env set bootcmd x",
+        "env import -t 0x21f00006 0x7fa; saveenv",
     ] {
         let e = guard::check_uboot_script(bad).unwrap_err();
         assert_eq!(e.code, Code::Refused, "{bad}");
@@ -243,6 +253,15 @@ fn boot_scripts_may_only_read_and_boot() {
             "{bad}"
         );
     }
+}
+
+/// U-Boot runs at most 511 bytes of a command; boot scripts stay within 480.
+#[test]
+fn boot_scripts_stay_under_u_boot_s_command_buffer() {
+    let long = format!("echo {}", "x".repeat(476));
+    assert_eq!(long.len(), 481);
+    assert!(guard::check_uboot_script(&long).is_err());
+    assert!(guard::check_uboot_script(&long[..480]).is_ok());
 }
 
 #[test]

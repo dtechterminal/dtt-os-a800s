@@ -42,7 +42,7 @@ impl VideoSource for Delivered {
             stream: StreamId::REAR_MAIN,
             pts_us: self.n * 33_333,
             key: false,
-            data: vec![0; 64],
+            data: vec![0; 64].into(),
         }))
     }
 }
@@ -58,6 +58,7 @@ fn frames_waiting_behind_a_stuck_engine_are_not_a_lost_stream() {
         })],
         None,
         &ftx,
+        None,
     );
     let t0 = Instant::now();
     while !done.load(Ordering::SeqCst) {

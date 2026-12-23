@@ -1,0 +1,17 @@
+[package]
+name = "diagbundle"
+version = "0.1.0"
+description = "Maintainer tool: unpacks a DTT OS diagnostics bundle (the camera's or the app's report zip), summarises it and checks that nothing private is left in it (docs/DIAGNOSTICS.md)."
+license = "MIT OR Apache-2.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "diagbundle"
+path = "src/main.rs"
+
+[dependencies]
+# The archive format and the redaction rules, as the camera and the app use them.
+dtt-core = { path = "../../core", features = ["bundle"] }
+serde_json = "1.0.157"

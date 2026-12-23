@@ -43,7 +43,8 @@ object TransferWords {
         return if (s.destination == Destination.GALLERY) "Saved $what to the gallery" else "Saved $what to the phone"
     }
 
-    fun failed(code: String): String = "Save failed ($code)"
+    fun failed(code: String): String =
+        if (code == "not_connected") "Not saved: the connection to the camera dropped" else "Save failed ($code)"
 
     const val CANCELLED = "Save cancelled"
     const val IN_BACKGROUND = "Saving in the background. You can leave the app: the notification shows the progress."

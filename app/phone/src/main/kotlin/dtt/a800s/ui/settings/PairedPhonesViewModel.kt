@@ -10,6 +10,8 @@ import dtt.a800s.camera.Feature
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.data.PairingStore
+import dtt.a800s.diag.AppLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -30,6 +32,11 @@ data class PairedPhonesUi(
     val canRotate: Boolean = false,
     val message: String? = null,
 )
+
+/** The camera's screen, where its own *Forget all* is. */
+private const val ON_CAMERA = "on the camera: Phone, More, Phones, All"
+
+private const val PAIR_AGAIN = "pair it again: on the camera, choose Phone, then Pair."
 
 /** What the camera confirmed, for the screen's haptics. */
 enum class PhonesOutcome { DONE, FAILED }
@@ -95,7 +102,7 @@ class PairedPhonesViewModel(
     /**
      * Removes every client but this phone, then changes the hotspot passphrase (when the camera
      * can) and stores it here, so the next join uses it. Removal first: a removed key is useless
-     * even if the passphrase change fails.
+     * even if the passphrase change fails. If the new one can't be stored, this phone must pair again.
      */
     fun forgetAll() {
         if (_ui.value.forgettingAll) return
@@ -110,11 +117,11 @@ class PairedPhonesViewModel(
                         if (e.code != ErrorCodes.NOT_FOUND) throw e
                     }
                 }
-                val rotated = if (_ui.value.canRotate) rotatePassphrase() else false
-                _outcomes.tryEmit(PhonesOutcome.DONE)
                 val removed = "Removed ${others.size} other ${if (others.size == 1) "client" else "clients"}."
-                if (rotated) "$removed The camera's Wi-Fi passphrase changed; this phone knows the new one."
-                else "$removed This camera can't change its Wi-Fi passphrase from the app."
+                val (ok, wifi) = if (_ui.value.canRotate) rotatePassphrase()
+                else true to "The Wi-Fi password did not change. To change it, choose Forget all $ON_CAMERA."
+                _outcomes.tryEmit(if (ok) PhonesOutcome.DONE else PhonesOutcome.FAILED)
+                "$removed $wifi"
             } catch (e: CameraApiException) {
                 _outcomes.tryEmit(PhonesOutcome.FAILED)
                 "Forget all stopped: ${e.message ?: e.code}"
@@ -124,12 +131,26 @@ class PairedPhonesViewModel(
         }
     }
 
-    private suspend fun rotatePassphrase(): Boolean {
-        val p = store.load() ?: return false
-        val newPassphrase = repo.rotateHotspotPassphrase()
-        store.save(p.withPassphrase(newPassphrase))
-        session.reloadPairing()
-        return true
+    /** Changes the camera's Wi-Fi password and stores it; whether that worked, and what to say. */
+    private suspend fun rotatePassphrase(): Pair<Boolean, String> {
+        val p = store.load() ?: return false to "The Wi-Fi password did not change. Try again."
+        val new = try {
+            repo.rotateHotspotPassphrase()
+        } catch (e: CameraApiException) {
+            return false to if (e.httpStatus != 0) "The Wi-Fi password did not change (${e.code}). Try again."
+            else "The camera didn't say whether its Wi-Fi password changed. If this phone can't connect, $PAIR_AGAIN"
+        }
+        // The camera has the new password now, whatever happens here.
+        return try {
+            store.save(p.withPassphrase(new))
+            session.reloadPairing()
+            true to "The camera's Wi-Fi password changed; this phone knows the new one."
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.w("DttPhones", "new Wi-Fi password not saved: ${e.javaClass.simpleName}")
+            false to "The camera's Wi-Fi password changed, but this phone couldn't save it. To connect again, $PAIR_AGAIN"
+        }
     }
 
     fun messageShown() = _ui.update { it.copy(message = null) }

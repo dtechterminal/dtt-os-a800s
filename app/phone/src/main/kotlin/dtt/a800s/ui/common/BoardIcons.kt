@@ -34,6 +34,8 @@ object BoardIcons {
     val Monitor = icon("monitor", rrect(3f, 4f, 18f, 12f, 2.5f), "M9 20h6M12 16v4")
     val Car = icon("car", "M5 15l1.5-5h11L19 15M4 15h16v4H4zM7 19v1.5M17 19v1.5M7.5 17h.01M16.5 17h.01")
     val Link = icon("link", "M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1")
+    val Play = icon("play", "M8 5.5v13l10.5-6.5z")
+    val Pause = icon("pause", "M8.5 5.5v13M15.5 5.5v13")
     val Videocam = icon("videocam", rrect(3f, 6f, 13f, 12f, 2.5f), "M16 10l5-3v10l-5-3")
     val Back = icon("back", "M19 12H5M11 6l-6 6 6 6")
     val Check = icon("check", "M5 12.5l4.5 4.5L19 7.5")
@@ -73,6 +75,7 @@ object BoardIcons {
     val Timer = icon("timer", circle(12f, 13f, 7f), "M12 13V9M10 2h4")
     val History = icon("history", "M4 12a8 8 0 1 0 2.5-5.8M4 4v4h4M12 8v4l3 2")
     val Tiles = icon("tiles", rrect(4f, 4f, 6f, 6f, 1.5f), rrect(14f, 4f, 6f, 6f, 1.5f), rrect(4f, 14f, 6f, 6f, 1.5f), rrect(14f, 14f, 6f, 6f, 1.5f))
+    val Timeline = icon("timeline", "M7 3v18", circle(7f, 7f, 1.6f), circle(7f, 16f, 1.6f), "M12 7h8M12 16h8")
     val Terminal = icon("terminal", rrect(3f, 5f, 18f, 14f, 2.5f), "M7 10l3 2-3 2M12 15h4")
     val Eye = icon("eye", "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z", circle(12f, 12f, 3f))
 

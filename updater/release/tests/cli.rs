@@ -11,11 +11,29 @@ fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_dtt-release")
 }
 
-fn tmp(tag: &str) -> PathBuf {
+/// A directory of one test, removed when the test is done with it. Kept after a failed test.
+struct TempDir(PathBuf);
+
+impl std::ops::Deref for TempDir {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn tmp(tag: &str) -> TempDir {
     let d = std::env::temp_dir().join(format!("dtt-release-cli-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    d
+    TempDir(d)
 }
 
 fn run(args: &[&str], stdin: Option<&[u8]>) -> (bool, String, String) {

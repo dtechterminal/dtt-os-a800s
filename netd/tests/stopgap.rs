@@ -1,5 +1,7 @@
 //! The Phase 1 stopgap against a fake stock camera with the 350d autorun.
 
+#![cfg(feature = "stopgap")]
+
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 

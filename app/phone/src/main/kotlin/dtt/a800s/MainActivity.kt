@@ -98,9 +98,11 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         container.connection.want(Want.UI)
+        container.library.setForeground(true)
     }
 
     override fun onStop() {
+        container.library.setForeground(false)
         container.connection.release(Want.UI)
         super.onStop()
     }

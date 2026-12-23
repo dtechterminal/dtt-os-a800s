@@ -15,6 +15,7 @@ import dtt.a800s.camera.ClientInfo
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
 import dtt.a800s.camera.ClipFile
+import dtt.a800s.camera.ClipIndex
 import dtt.a800s.camera.ClipVerification
 import dtt.a800s.camera.Confirmation
 import dtt.a800s.camera.DeleteResult
@@ -61,6 +62,7 @@ import dtt.a800s.camera.VoicePackInfo
 import dtt.a800s.camera.VoiceStatus
 import dtt.a800s.camera.WifiMode
 import dtt.a800s.camera.WifiStatus
+import dtt.a800s.camera.logic.Fmp4Index
 import dtt.a800s.camera.logic.GpsLines
 import java.time.Instant
 import java.time.LocalDateTime
@@ -81,6 +83,7 @@ import uniffi.dtt_core.Camera as CoreCamera
 import uniffi.dtt_core.CameraAction as CoreAction
 import uniffi.dtt_core.ClientInfo as CoreClientInfo
 import uniffi.dtt_core.ClipEntry as CoreClip
+import uniffi.dtt_core.ClipIndex as CoreClipIndex
 import uniffi.dtt_core.Confirmation as CoreConfirmation
 import uniffi.dtt_core.DeleteResult as CoreDeleteResult
 import uniffi.dtt_core.CursorStep
@@ -120,7 +123,8 @@ object CoreMapping {
     val IMPLEMENTED: Set<Feature> = setOf(
         Feature.EVENTS, Feature.STILL, Feature.LIVE, Feature.FILES, Feature.GPS, Feature.THUMBS, Feature.MOMENTS,
         Feature.NOT_EVENT, Feature.INCIDENT, Feature.SETTINGS, Feature.ACTIONS, Feature.TIME, Feature.UPDATE,
-        Feature.CLIENTS, Feature.NETWORK, Feature.PERFORMANCE, Feature.SPEEDCAMS,
+        Feature.CLIENTS, Feature.NETWORK, Feature.PERFORMANCE, Feature.SPEEDCAMS, Feature.DIAGNOSTICS,
+        Feature.CLIP_INDEX,
     )
 
     /** Events-socket close codes (API §5.1). */
@@ -133,7 +137,7 @@ object CoreMapping {
         is CameraApiException -> t
         is DttException -> error(t)
         is InternalException -> CameraApiException("internal", "dtt-core failed: ${t.message}")
-        is java.io.IOException -> CameraApiException("io_error", t.message ?: t.javaClass.simpleName)
+        is java.io.IOException -> CameraApiException(ErrorCodes.IO_ERROR, t.message ?: t.javaClass.simpleName)
         // A call that raced bind(): the client it used was closed (UniFFI's "already been destroyed").
         is IllegalStateException -> if (t.message?.endsWith("has already been destroyed") == true) {
             CameraApiException(ErrorCodes.NOT_CONNECTED, "The camera link was closed")
@@ -158,6 +162,7 @@ object CoreMapping {
         }
         is DttException.Protocol -> CameraApiException("protocol", e.detail)
         is DttException.InvalidInput -> CameraApiException(ErrorCodes.INVALID_VALUE, e.detail)
+        is DttException.File -> CameraApiException(if (e.full) ErrorCodes.PHONE_FULL else ErrorCodes.IO_ERROR, e.detail)
     }
 
     // ---- time ----
@@ -262,7 +267,7 @@ object CoreMapping {
                 cameraId = d.cameraId.orEmpty(), model = d.model ?: "A800S", osVersion = d.osVersion.orEmpty(),
                 apiRevision = d.apiRevision.orEmpty(), uptimeS = d.uptimeS?.toLong() ?: 0, time = instant(d.time) ?: Instant.EPOCH,
                 timeValid = d.timeValid ?: false, timeSource = enumOf(d.timeSource, TimeSource.UNKNOWN), utcOffsetS = d.utcOffsetS?.toInt() ?: 0,
-                epoch = d.epoch.orEmpty(),
+                epoch = d.epoch.orEmpty(), country = d.country,
             )
         },
         recording = s.recording?.let { r ->
@@ -373,9 +378,23 @@ object CoreMapping {
 
     fun side(c: CameraSide): CoreCamera = if (c == CameraSide.FRONT) CoreCamera.FRONT else CoreCamera.REAR
 
-    fun page(p: CoreFilesPage): FilePage = FilePage(p.items.map(::clip), p.nextCursor)
+    fun page(p: CoreFilesPage): FilePage = FilePage(p.items.mapNotNull(::clip), p.nextCursor)
 
-    fun clip(c: CoreClip): Clip = Clip(
+    fun clipIndex(ix: CoreClipIndex): ClipIndex = ClipIndex(
+        ix.size.toLong(), ix.etag, ix.initSize.toLong(), ix.trackId.toLong(), ix.timescale.toLong(),
+        ix.fragments.map { Fmp4Index.Fragment(it.offset.toLong(), it.size.toLong(), it.start.toLong(), it.duration.toLong(), it.key?.toLong()) },
+    )
+
+    /**
+     * Whether a file name from the camera can name a file on the phone too (saving, the play cache,
+     * Incident packs): one plain, visible name. The answers are not authenticated, so a name such as
+     * `../../x` must not lead out of the folder it is saved in.
+     */
+    fun plainName(name: String): Boolean =
+        name.isNotEmpty() && !name.startsWith('.') && name.none { it == '/' || it == '\\' || it.isISOControl() }
+
+    /** Null for a clip with no usable file: an unknown camera, or a name that is not a [plainName]. */
+    fun clip(c: CoreClip): Clip? = Clip(
         id = c.id,
         category = ClipCategory.fromWire(c.category) ?: ClipCategory.NORMAL,
         type = c.typeCode,
@@ -387,12 +406,13 @@ object CoreMapping {
         hashed = c.hashed ?: false,
         files = c.files.mapNotNull { f ->
             val side = CameraSide.fromWire(f.camera) ?: return@mapNotNull null
+            if (!plainName(f.name)) return@mapNotNull null
             ClipFile(
                 side, f.name, f.path, f.sizeBytes.toLong(), instant(f.modifiedAt) ?: Instant.EPOCH,
                 if (f.kind == "photo") FileKind.PHOTO else FileKind.VIDEO, f.growing ?: false, f.thumb ?: false, f.lowResPath,
             )
         },
-    )
+    ).takeIf { it.files.isNotEmpty() }
 
     /** Folders the app does not know (or cameras other than front/rear) are left out. */
     fun summary(s: List<CoreFolderSummary>): List<FilesSummary> = s.mapNotNull { f ->
@@ -445,6 +465,7 @@ object CoreMapping {
         stagedSha256 = u.staged?.sha256,
         progressPct = u.progressPct?.toInt(),
         code = u.code,
+        armed = u.armed,
     )
 
     // ---- settings (API §10.1) ----
@@ -454,30 +475,33 @@ object CoreMapping {
     fun settings(text: String): SettingsDoc {
         val root = json.parseToJsonElement(text).jsonObject
         val schema = root["schema"]?.jsonArray.orEmpty().map { it.jsonObject }.map { o ->
+            val options = (o["options"] as? JsonArray).orEmpty().map { it.jsonObject }
             SettingSpec(
                 id = o.str("id").orEmpty(),
                 group = o.str("group") ?: "Camera",
                 label = o.str("label") ?: o.str("id").orEmpty(),
                 help = o.str("help"),
                 type = when (o.str("type")) { "enum" -> SettingType.ENUM; "bool" -> SettingType.BOOL; "int" -> SettingType.INT; "string" -> SettingType.STRING; else -> SettingType.UNKNOWN },
-                options = (o["options"] as? JsonArray).orEmpty().map { it.jsonObject }.map { SettingOption(it.str("value").orEmpty(), it.str("label") ?: it.str("value").orEmpty()) },
+                options = options.map { SettingOption(it.str("value").orEmpty(), it.str("label") ?: it.str("value").orEmpty()) },
                 min = (o["min"] as? JsonPrimitive)?.intOrNull,
                 max = (o["max"] as? JsonPrimitive)?.intOrNull,
                 apply = applyMode(o.str("apply")),
+                numericOptions = options.isNotEmpty() && options.all { (it["value"] as? JsonPrimitive)?.let { v -> !v.isString && v.longOrNull != null } == true },
             )
         }
         val values = (root["values"] as? JsonObject).orEmpty().mapValues { (_, v) -> scalar(v) }
         return SettingsDoc(schema, values)
     }
 
-    /** The PATCH body: values typed by the schema (bool and int as JSON, the rest as strings). */
+    /** The PATCH body: values typed by the schema (bool, int and options the camera gave as numbers as JSON, the rest as strings). */
     fun settingsPatch(values: Map<String, String>, schema: List<SettingSpec>): String {
-        val types = schema.associate { it.id to it.type }
+        val specs = schema.associateBy { it.id }
         val obj = JsonObject(
             values.mapValues { (id, v) ->
-                when (types[id]) {
-                    SettingType.BOOL -> v.toBooleanStrictOrNull()?.let(::JsonPrimitive) ?: JsonPrimitive(v)
-                    SettingType.INT -> v.toLongOrNull()?.let(::JsonPrimitive) ?: JsonPrimitive(v)
+                val spec = specs[id]
+                when {
+                    spec?.type == SettingType.BOOL -> v.toBooleanStrictOrNull()?.let(::JsonPrimitive) ?: JsonPrimitive(v)
+                    spec?.type == SettingType.INT || spec?.numericOptions == true -> v.toLongOrNull()?.let(::JsonPrimitive) ?: JsonPrimitive(v)
                     else -> JsonPrimitive(v)
                 }
             },

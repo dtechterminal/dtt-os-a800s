@@ -27,6 +27,7 @@ object UpdateCards {
             CameraJob.Stage.DOWNLOADING -> null
             CameraJob.Stage.DOWNLOADED, CameraJob.Stage.UPLOADING ->
                 if (tooOld != null) HomeUpdateCard("DTT OS $v can't install over this camera's version", "Update the camera another way first")
+                else if (j.code == dtt.a800s.camera.ErrorCodes.NOT_ARMED) HomeUpdateCard(Updates.SETUP_TITLE, Updates.SETUP_WORDS)
                 else HomeUpdateCard("DTT OS $v is ready", cameraLine(j, r, p))
             CameraJob.Stage.READY -> HomeUpdateCard(UpdateWords.cameraReadyTitle(v), UpdateWords.installNote(j.release.scope), HomeUpdateCard.Action.INSTALL_CAMERA)
             CameraJob.Stage.INSTALLING -> HomeUpdateCard("Installing DTT OS $v", "Keep the camera powered")

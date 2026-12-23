@@ -78,6 +78,16 @@ fn lines(v: &[Option<String>]) -> Vec<String> {
 }
 
 /// `2160p` from camweb's `VideoRes` value (`3840x2160P30`).
+/// A resolution as the screen shows it: `3840x2160` (recorderd's status) → `2160p`; `2160p`
+/// (stockbridge's) as it is. Value72 is sized for `2160p`: the long form ran across the next
+/// column (Menu › Camera, car test of 20 Dec 2026).
+fn short_res(r: &str) -> String {
+    match r.split_once('x') {
+        Some((_, h)) if h.parse::<u32>().is_ok() => format!("{h}p"),
+        _ => r.to_string(),
+    }
+}
+
 fn res_label(v: &str) -> Option<String> {
     let h = v.split('x').nth(1)?.split('P').next()?;
     h.parse::<u32>().ok().map(|h| format!("{h}p"))
@@ -108,7 +118,7 @@ fn hm(unix_s: i64) -> String {
 }
 
 /// `17 DEC` of the camera's local date.
-fn date(unix_s: i64) -> String {
+pub(super) fn date(unix_s: i64) -> String {
     // Days to civil date (H. Hinnant's algorithm).
     let z = unix_s.div_euclid(86_400) + 719_468;
     let era = z.div_euclid(146_097);
@@ -156,7 +166,9 @@ impl Shell {
         let rec = st
             .recording
             .as_ref()
-            .is_some_and(|r| r.state == "recording");
+            .is_some_and(|r| r.state == "recording")
+            // recorderd keeps saying `recording` while it waits for a card to come back.
+            && st.sd.as_ref().is_none_or(|s| s.state != "missing");
         let lowered = st.thermal.as_ref().is_some_and(|t| {
             t.actions
                 .iter()
@@ -190,7 +202,7 @@ impl Shell {
             .cameras
             .as_ref()
             .filter(|c| c.front.state == "ok")
-            .and_then(|c| c.front.resolution.clone())
+            .and_then(|c| c.front.resolution.as_deref().map(short_res))
             .or_else(|| self.cam_settings["VideoRes"].as_str().and_then(res_label))
     }
 
@@ -217,7 +229,10 @@ impl Shell {
 
     pub(super) fn rear_text(&self) -> String {
         match self.status.cameras.as_ref().map(|c| &c.rear) {
-            Some(c) if c.state == "ok" => c.resolution.clone().unwrap_or_else(|| "on".into()),
+            Some(c) if c.state == "ok" => c
+                .resolution
+                .as_deref()
+                .map_or_else(|| "on".into(), short_res),
             Some(c) if c.state == "absent" => "not connected".into(),
             Some(c) if c.state == "no_signal" => "no signal".into(),
             Some(c) if !c.state.is_empty() => human(&c.state).to_lowercase(),
@@ -293,7 +308,7 @@ impl Shell {
 
     fn night(&self) -> bool {
         self.clock.is_some() && {
-            let h = self.now.unix_s.rem_euclid(86_400) / 3600;
+            let h = self.local_s(self.now.unix_s).rem_euclid(86_400) / 3600;
             !(7..19).contains(&h)
         }
     }
@@ -351,8 +366,8 @@ impl Shell {
         };
         let saved: Vec<&(i64, Saved)> = self.saved.iter().filter(|(t, _)| *t >= start).collect();
         let last_label = saved.last().map(|(t, what)| match what {
-            Saved::Impact => format!("IMPACT {}", hm(*t)),
-            _ => format!("SAVED {}", hm(*t)),
+            Saved::Impact => format!("IMPACT {}", hm(self.local_s(*t))),
+            _ => format!("SAVED {}", hm(self.local_s(*t))),
         });
         dots::Trip {
             line: Some(format!(
@@ -360,7 +375,7 @@ impl Shell {
                 trip_dur(self.now.unix_s - start),
                 saved.len()
             )),
-            start: Some((hm(start), start)),
+            start: Some((hm(self.local_s(start)), start)),
             now: self.now.unix_s,
             saved: saved.iter().map(|(t, _)| *t).collect(),
             last_label,
@@ -385,7 +400,7 @@ impl Shell {
                     live,
                     rear: self.video == Some(VideoLayout::FrontRearHigh) && self.inset_shown(),
                     keys: [
-                        key("PHOTO", self.photo_note.map(|n| n.0)),
+                        key("PHOTO", self.photo_key_note()),
                         key("SAVE", Some("this moment")),
                         key("MIC", mic),
                         key("MENU", None),
@@ -437,6 +452,16 @@ impl Shell {
         }
     }
 
+    /// Under PHOTO: the photo's progress, else why the rear viewer did not open, else how to
+    /// open it (hold the key) while it can.
+    fn photo_key_note(&self) -> Option<&'static str> {
+        let s10_k1 = self.settings.forget_all_hold && self.settings.forget_all_key == Key::K1;
+        self.photo_note
+            .map(|n| n.0)
+            .or(self.rear_note.map(|n| n.0))
+            .or_else(|| (!s10_k1 && self.rear_refusal().is_none()).then_some("hold: rear"))
+    }
+
     fn start_view(&self) -> dots::StartCheck {
         let cams = self.cams();
         let rec = self.status.recording.as_ref().map(|r| r.state.as_str());
@@ -456,7 +481,7 @@ impl Shell {
         };
         let rear = match self.status.cameras.as_ref().map(|c| &c.rear) {
             Some(c) if c.state == "ok" => match &c.resolution {
-                Some(r) => format!("{r} · {}", say(cams[1])),
+                Some(r) => format!("{} · {}", short_res(r), say(cams[1])),
                 None => say(cams[1]).to_string(),
             },
             _ => self.rear_text(),
@@ -497,7 +522,10 @@ impl Shell {
             clock: self.clock_hm(),
             cams,
             title: title.into(),
-            date: self.clock.as_ref().map(|_| date(self.now.unix_s)),
+            date: self
+                .clock
+                .as_ref()
+                .map(|_| date(self.local_s(self.now.unix_s))),
             front,
             rear,
             rows,
@@ -603,22 +631,31 @@ impl Shell {
 
     // -------------------------------------------------------------- signals
 
-    fn saved_view(&self, at: i64, what: Saved) -> Vec<Widget> {
+    /// The event banner, drawn over the screen's own widgets ([`Shell::banner`]).
+    fn banner_view(&self, out: &mut Vec<Widget>, s: Signal) {
+        match s {
+            Signal::Saved { at, what } => self.saved_view(out, at, what),
+            Signal::Heat => self.heat_view(out),
+        }
+    }
+
+    fn saved_view(&self, out: &mut Vec<Widget>, at: i64, what: Saved) {
         let what = match what {
             Saved::Mark => "the current clip",
             Saved::Impact => "an impact",
             Saved::Event => "an event clip",
         };
-        dots::saved(&dots::Saved {
-            clock: self.clock_hm(),
-            cams: self.cams(),
-            line: format!("{} · {what}", hm(at)),
-            body: "Locked on the card. Recording goes on.".into(),
-        })
+        dots::saved(
+            out,
+            &dots::Saved {
+                line: format!("{} · {what}", hm(self.local_s(at))),
+                body: "Locked on the card. Recording goes on.".into(),
+            },
+        );
     }
 
     /// HOT: what powerd lowered, from its actions. Its ladder never pauses a camera (D18).
-    fn heat_view(&self) -> Vec<Widget> {
+    fn heat_view(&self, out: &mut Vec<Widget>) {
         let t = self.status.thermal.as_ref();
         let has = |a: &str| t.is_some_and(|t| t.actions.iter().any(|x| x == a));
         let line = if has("fps_reduced") {
@@ -630,32 +667,31 @@ impl Shell {
         } else {
             "Nothing lowered yet. Recording goes on."
         };
-        let steps = if t.is_some_and(|t| !t.actions.is_empty()) {
-            [
-                ("SCREEN", "screen_dim"),
-                ("LIVE VIEW", "live_off"),
-                ("FRAME RATE", "fps_reduced"),
-            ]
-            .iter()
-            .map(|(label, a)| dots::HeatStep {
-                label: label.to_string(),
-                taken: has(a),
-            })
-            .collect()
+        let taken: Vec<&str> = [
+            ("screen dimmed", "screen_dim"),
+            ("live view off", "live_off"),
+            ("frame rate lowered", "fps_reduced"),
+        ]
+        .iter()
+        .filter(|(_, a)| has(a))
+        .map(|(label, _)| *label)
+        .collect();
+        let steps = if taken.is_empty() {
+            "Steps: screen, live view, frame rate.".to_string()
         } else {
-            Vec::new()
+            format!("So far: {}.", taken.join(" · "))
         };
-        dots::heat(&dots::Heat {
-            clock: self.clock_hm(),
-            cams: self.cams(),
-            right: None,
-            word: match self.heat_c() {
-                Some(c) => format!("HOT {c}°"),
-                None => "HOT".into(),
+        dots::heat(
+            out,
+            &dots::Heat {
+                word: match self.heat_c() {
+                    Some(c) => format!("HOT {c}°"),
+                    None => "HOT".into(),
+                },
+                line: line.into(),
+                steps,
             },
-            line: line.into(),
-            steps,
-        })
+        );
     }
 
     fn not_recording_view(&self, reason: &str) -> Vec<Widget> {
@@ -786,15 +822,24 @@ impl Shell {
         })
     }
 
+    /// What *Forget all* does to the Wi-Fi password, before it is asked: without netd's status
+    /// there is nobody to change it. The answer then says what happened.
+    fn wifi_change(&self) -> &'static str {
+        let running = |w: &crate::model::Wifi| w.hotspot.state.is_some();
+        if self.status.wifi.as_ref().is_some_and(running) {
+            "The Wi-Fi password changes, so phones pair again."
+        } else {
+            "Wi-Fi is not running. Its password may not change."
+        }
+    }
+
     fn hold_view(&self, s: u32) -> Vec<Widget> {
         dots::page(&Page {
             band: self.ruled("FORGET ALL PHONES"),
             lead: Lead::Code(10u32.saturating_sub(s).to_string()),
             line: Some("Keep holding to forget all phones.".into()),
-            body: vec![
-                "Every phone and browser signs out.".into(),
-                "The Wi-Fi password changes.".into(),
-            ],
+            // One line fits under the number.
+            body: vec![self.wifi_change().into()],
             keys: [None, None, None, None],
         })
     }
@@ -858,9 +903,11 @@ impl Shell {
             }
             Menu::Camera => {
                 let rear = match st.cameras.as_ref().map(|c| &c.rear) {
-                    Some(c) if c.state == "ok" => {
-                        Body::Value(c.resolution.clone().unwrap_or_else(|| "on".into()))
-                    }
+                    Some(c) if c.state == "ok" => Body::Value(
+                        c.resolution
+                            .as_deref()
+                            .map_or_else(|| "on".into(), short_res),
+                    ),
                     _ => Body::Lines(vec![human(&self.rear_text())]),
                 };
                 MenuView {
@@ -1448,7 +1495,13 @@ impl Shell {
                         lead: Lead::None,
                         line: Some("No paired phones.".into()),
                         body: vec!["Pair one under Phone › Pair.".into()],
-                        keys: back_key,
+                        // Also the way to a new Wi-Fi password when it did not change.
+                        keys: [
+                            None,
+                            None,
+                            key("ALL", Some("forget all")),
+                            key_tone("BACK", None, Tone::Quiet),
+                        ],
                     },
                     Some(c) => Page {
                         band: band.right(Right::Big(
@@ -1481,7 +1534,7 @@ impl Shell {
                     Confirm::ForgetAll => (
                         "FORGET ALL?",
                         "Every phone and browser signs out.".to_string(),
-                        "The Wi-Fi password changes, so phones pair again.",
+                        self.wifi_change(),
                         "FORGET",
                     ),
                 };
@@ -1505,8 +1558,19 @@ impl Shell {
                 body: msg.body.clone(),
                 keys: ok_key,
             },
+            Screen::Wait => Page {
+                band: self.ruled("FORGET ALL PHONES"),
+                lead: Lead::Word("PLEASE WAIT".into()),
+                line: Some("Forgetting all phones.".into()),
+                body: vec!["This can take a few seconds.".into()],
+                keys: [None, None, None, None],
+            },
             Screen::Info(i) => self.info_page(*i, back_key),
-            Screen::Home | Screen::Menu(_) | Screen::Aim { .. } | Screen::Performance(_) => Page {
+            Screen::Home
+            | Screen::Menu(_)
+            | Screen::Aim { .. }
+            | Screen::Rear
+            | Screen::Performance(_) => Page {
                 band: self.band(BandGround::Ruled),
                 lead: Lead::None,
                 line: None,
@@ -1541,7 +1605,7 @@ impl Shell {
                     ));
                 }
                 if let Some(ms) = sd.and_then(|s| s.write_latency_ms) {
-                    body.push(format!("Writes take {ms} ms"));
+                    body.push(format!("Writes take {ms:.0} ms"));
                 }
                 body.push("Format the card in the app.".into());
                 ("DEVICE › CARD", line.to_string(), body)
@@ -1615,7 +1679,7 @@ impl Shell {
             tilt: None,
             keys: [
                 key("FRONT", showing(false)),
-                (self.rear_ok() && self.video_ok)
+                (self.rear_offered() && self.video_ok)
                     .then(|| key("REAR", showing(true)))
                     .flatten(),
                 None,
@@ -1642,12 +1706,17 @@ impl Shell {
             Some(Overlay::Paused) => return (self.paused_view(), dots::GROUND),
             Some(Overlay::NotRecording(r)) => return (self.not_recording_view(r), dots::GROUND),
             Some(Overlay::Hold(s)) => return (self.hold_view(s), dots::GROUND),
-            Some(Overlay::Signal(Signal::Saved { at, what })) => {
-                return (self.saved_view(at, what), dots::WORDS);
-            }
-            Some(Overlay::Signal(Signal::Heat)) => return (self.heat_view(), dots::HEAT),
             None => {}
         }
+        let (mut w, bg) = self.build_page();
+        if let Some(s) = self.banner() {
+            self.banner_view(&mut w, s);
+        }
+        (w, bg)
+    }
+
+    /// The screen itself, under any event banner.
+    fn build_page(&self) -> (Vec<Widget>, Rgba) {
         match self.screen() {
             Screen::Home => self.home(),
             Screen::Menu(m) => {
@@ -1674,6 +1743,14 @@ impl Shell {
                 crate::perf::style::BG,
             ),
             Screen::Aim { rear } => (self.aim_view(*rear), Rgba::CLEAR),
+            Screen::Rear => (
+                dots::rear_view(&dots::RearView {
+                    clock: self.clock_hm(),
+                    cams: self.cams(),
+                    keys: [key("FRONT", Some("any key")), None, None, None],
+                }),
+                Rgba::CLEAR,
+            ),
             s => (dots::page(&self.page_view(s)), dots::GROUND),
         }
     }
@@ -1726,6 +1803,9 @@ mod tests {
         assert_eq!(date(1_797_465_600), "17 DEC"); // 2026-12-17
         assert_eq!(date(1_709_164_800), "29 FEB"); // 2024-02-29
         assert_eq!(res_label("3840x2160P30").as_deref(), Some("2160p"));
+        assert_eq!(short_res("3840x2160"), "2160p");
+        assert_eq!(short_res("1920x1080"), "1080p");
+        assert_eq!(short_res("2160p"), "2160p");
         assert_eq!(res_label("2848x1600P30").as_deref(), Some("1600p"));
         assert_eq!(spaced("482913"), "482 913");
         assert_eq!(trip_dur(41 * 60 + 5), "41 min");

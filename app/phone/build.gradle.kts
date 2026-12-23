@@ -163,7 +163,6 @@ dependencies {
     implementation(libs.lifecycle.service)
     implementation(libs.lifecycle.viewmodel.navigation3)
     implementation(libs.navigation3.runtime)
-    implementation(libs.navigation3.ui)
     implementation(libs.serialization.core)
     // Performance garage and settings on the phone (ui/perf/PerfStore.kt).
     implementation(libs.serialization.json)
@@ -174,6 +173,8 @@ dependencies {
     // rear still. Media3 is Apache-2.0 and brings androidx.media and Guava (Apache-2.0).
     implementation(libs.media3.session)
     implementation(libs.media3.common)
+    // The Viewer plays clips with ExoPlayer (Apache-2.0), from the phone's copy (ui/library/PlayCache.kt).
+    implementation(libs.media3.exoplayer)
     // Baseline profile installer for sideloaded (GitHub) installs: docs/research/toolchain.md.
     implementation(libs.profileinstaller)
     implementation(libs.glance.appwidget)

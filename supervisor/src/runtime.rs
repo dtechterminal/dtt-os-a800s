@@ -8,11 +8,20 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::caps;
-use crate::config::{Config, ServiceSpec};
+use crate::config::{Config, RestartOnKernel, ServiceSpec};
 use crate::core::{After, Exit, Spawner, Supervisor, System, Watchdog};
+use crate::journal::{Journal, OnKernel};
+
+/// What one control request may take in all, from accept to its last byte. The main loop waits
+/// for it, and with it restarts and the watchdog. Not shorter: at the camera's load a real client
+/// can wait hundreds of milliseconds between its connect and its write.
+const REQUEST_TIME: Duration = Duration::from_secs(1);
+/// What a reply may take when the client does not read it.
+const REPLY_TIME: Duration = Duration::from_millis(500);
 
 static PIPE_W: AtomicI32 = AtomicI32::new(-1);
 
@@ -28,6 +37,8 @@ extern "C" fn on_signal(sig: libc::c_int) {
 pub struct RealSpawner {
     passwd: String,
     group: String,
+    /// The log store: each service's stdout and stderr go to it (supervisor/README.md "Logs").
+    journal: Option<Arc<Journal>>,
 }
 
 impl RealSpawner {
@@ -35,7 +46,14 @@ impl RealSpawner {
         RealSpawner {
             passwd: std::fs::read_to_string("/etc/passwd").unwrap_or_default(),
             group: std::fs::read_to_string("/etc/group").unwrap_or_default(),
+            journal: None,
         }
+    }
+
+    /// Services write to the log store instead of the supervisor's own stdout and stderr.
+    pub fn with_journal(mut self, journal: Option<Arc<Journal>>) -> RealSpawner {
+        self.journal = journal;
+        self
     }
 
     fn drop_for(&self, spec: &ServiceSpec) -> Result<caps::Drop, String> {
@@ -92,6 +110,9 @@ impl Spawner for RealSpawner {
         if let Some(d) = &spec.working_dir {
             cmd.current_dir(d);
         }
+        if let Some((out, err)) = self.journal.as_ref().and_then(|j| j.attach(&spec.name)) {
+            cmd.stdout(Stdio::from(out)).stderr(Stdio::from(err));
+        }
         // SAFETY: apply_in_child only makes async-signal-safe syscalls and does not allocate.
         unsafe { cmd.pre_exec(move || caps::apply_in_child(&drop)) };
         let child = cmd.spawn().map_err(|e| format!("{}: {e}", exec[0]))?;
@@ -147,7 +168,7 @@ fn now_ms(start: Instant) -> u64 {
     start.elapsed().as_millis() as u64
 }
 
-fn reap(sup: &mut Supervisor, now: u64) {
+fn reap(sup: &mut Supervisor, now: u64, journal: Option<&Journal>, sp: &mut dyn Spawner) {
     loop {
         let mut status = 0;
         // SAFETY: waitpid with WNOHANG on any child.
@@ -160,7 +181,16 @@ fn reap(sup: &mut Supervisor, now: u64) {
         } else {
             Exit::Signal(libc::WTERMSIG(status))
         };
-        sup.on_exit(pid as u32, exit, now);
+        if exit != Exit::Code(0)
+            && let Some(j) = journal
+        {
+            // A crash: its last lines should reach the store soon.
+            j.urgent();
+        }
+        if sup.on_exit(pid as u32, exit, now) {
+            // The number stays this group's while a process is in it; none left: ESRCH.
+            sp.signal(pid as u32, libc::SIGKILL);
+        }
     }
 }
 
@@ -238,8 +268,23 @@ pub fn run(config: Config, slot: &str, mut watch: Option<crate::recorder::Watch>
             None
         }
     };
+    // The log store first: from here on the supervisor's own messages go to it too.
+    let troubles: Arc<Mutex<Vec<String>>> = Arc::default();
+    let on_kernel = kernel_watch(&config, troubles.clone());
+    let journal =
+        config
+            .supervisor
+            .log
+            .clone()
+            .and_then(|c| match Journal::start(c, true, on_kernel) {
+                Ok(j) => Some(j),
+                Err(e) => {
+                    eprintln!("dtt-supervisor: log store: {e} (services write to the console)");
+                    None
+                }
+            });
     let mut wd = DevWatchdog::open(config.supervisor.watchdog.as_deref());
-    let mut sp = RealSpawner::new();
+    let mut sp = RealSpawner::new().with_journal(journal.clone());
     let mut sys = InitSystem;
     let mut sup = Supervisor::new(config, slot, 0);
     let users = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
@@ -249,13 +294,34 @@ pub fn run(config: Config, slot: &str, mut watch: Option<crate::recorder::Watch>
 
     loop {
         let now = now_ms(start);
-        reap(&mut sup, now);
+        reap(&mut sup, now, journal.as_deref(), &mut sp);
         if sup.take_reboot() {
+            // The recorder switch counts a recorderd that exited before it settled: written
+            // before init is asked to reboot.
+            let mut later = u64::MAX;
+            if let Some(w) = &mut watch
+                && w.check(
+                    sup.running_for(&w.service, now),
+                    sup.shutting_down,
+                    now,
+                    &mut later,
+                )
+            {
+                watch = None;
+            }
             sys.reboot();
         }
+        for m in std::mem::take(&mut *troubles.lock().unwrap_or_else(|e| e.into_inner())) {
+            sup.on_kernel(&m, now);
+        }
         let mut next = sup.tick(now, &mut sp, &mut wd);
-        if let Some(w) = &watch
-            && w.check(sup.running_for(&w.service, now), now, &mut next)
+        if let Some(w) = &mut watch
+            && w.check(
+                sup.running_for(&w.service, now),
+                sup.shutting_down,
+                now,
+                &mut next,
+            )
         {
             watch = None;
         }
@@ -264,6 +330,10 @@ pub fn run(config: Config, slot: &str, mut watch: Option<crate::recorder::Watch>
                 let _ = writeln!(s, "{}", serde_json::json!({"ok": true, "stopped": true}));
             }
             eprintln!("dtt-supervisor: all services stopped");
+            if let Some(j) = &journal {
+                // At most 5 s: a hung card must not hold up the reboot.
+                j.finish(Duration::from_secs(5));
+            }
             return 0;
         }
         let timeout = next.saturating_sub(now).min(60_000) as i32;
@@ -295,22 +365,58 @@ pub fn run(config: Config, slot: &str, mut watch: Option<crate::recorder::Watch>
                 }
             }
         }
-        if let Some(l) = &listener {
-            while let Ok((stream, _)) = l.accept() {
-                let caller = caller_name(&stream, own_uid, &users);
-                if let Some(s) = handle(
-                    &mut sup,
-                    caller.as_deref(),
-                    stream,
-                    now_ms(start),
-                    &mut sp,
-                    &mut sys,
-                ) {
-                    waiting_for_stop.push(s);
-                }
+        // One client a turn, so that exits, timers and the watchdog have theirs between two slow
+        // ones. poll returns at once while more are waiting.
+        if let Some(l) = &listener
+            && let Ok((stream, _)) = l.accept()
+        {
+            let caller = caller_name(&stream, own_uid, &users);
+            if let Some(s) = handle(
+                &mut sup,
+                caller.as_deref(),
+                stream,
+                now_ms(start),
+                &mut sp,
+                &mut sys,
+            ) {
+                waiting_for_stop.push(s);
             }
         }
     }
+}
+
+/// Keeps the kernel messages a `restart_on_kernel` asks for in `out` and wakes the main loop;
+/// `None` when no service asks. The rest of the kernel's log costs the main loop nothing.
+fn kernel_watch(config: &Config, out: Arc<Mutex<Vec<String>>>) -> Option<OnKernel> {
+    /// More between two turns of the main loop say nothing new.
+    const KEEP: usize = 64;
+    let wanted: Vec<RestartOnKernel> = config
+        .services
+        .iter()
+        .filter_map(|s| s.restart_on_kernel.clone())
+        .collect();
+    if wanted.is_empty() {
+        return None;
+    }
+    Some(Box::new(move |text| {
+        if !wanted.iter().any(|k| k.matches(text)) {
+            return;
+        }
+        let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
+        if o.len() < KEEP {
+            o.push(text.to_owned());
+        }
+        drop(o);
+        // SAFETY: one byte (no signal has number 0) to our own non-blocking pipe; a full pipe
+        // already means "wake".
+        unsafe {
+            libc::write(
+                PIPE_W.load(Ordering::Relaxed),
+                [0u8].as_ptr() as *const libc::c_void,
+                1,
+            )
+        };
+    }))
 }
 
 /// The peer of a control connection: `None` when privileged (root or our own
@@ -363,6 +469,30 @@ fn peer_uid(stream: &UnixStream) -> Option<u32> {
     (r == 0).then_some(uid)
 }
 
+/// The request line, at most 4096 bytes (what it has at the end of the stream, too). `None` when
+/// [`REQUEST_TIME`] passes first: the time counts for the whole line, not for each read, so a
+/// client that sends a byte now and then cannot hold the loop.
+fn read_request(mut stream: &UnixStream) -> Option<String> {
+    let end = Instant::now() + REQUEST_TIME;
+    let mut buf = [0u8; 4096];
+    let mut n = 0;
+    while n < buf.len() && !buf[..n].contains(&b'\n') {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        let _ = stream.set_read_timeout(Some(left));
+        match stream.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    let line = buf[..n].split(|&b| b == b'\n').next()?;
+    Some(String::from_utf8_lossy(line).into_owned())
+}
+
 fn handle(
     sup: &mut Supervisor,
     caller: Option<&str>,
@@ -372,14 +502,8 @@ fn handle(
     sys: &mut dyn System,
 ) -> Option<UnixStream> {
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
-    let mut line = String::new();
-    if BufReader::new((&stream).take(4096))
-        .read_line(&mut line)
-        .is_err()
-    {
-        return None;
-    }
+    let _ = stream.set_write_timeout(Some(REPLY_TIME));
+    let line = read_request(&stream)?;
     match sup.request_as(caller, line.trim(), now, sp, sys) {
         After::Reply(r) => {
             let mut s = &stream;

@@ -419,36 +419,47 @@ impl PixelFormat {
     pub fn convert(self, scene: &Canvas, r: Rect, dst: &mut [u8], stride: usize) {
         let r = r.intersect(&Rect::new(0, 0, scene.w, scene.h));
         let bpp = self.bpp();
+        // Most of the screen is flat: a pixel like the one before it is not worked out again.
+        let mut last = [0; 4];
+        let mut out = self.pack(last);
         for y in r.y..r.bottom() {
             let src = ((y * scene.w + r.x) * 4) as usize;
             let d0 = y as usize * stride + r.x as usize * bpp;
-            for (i, s) in scene.px[src..src + (r.w * 4) as usize]
+            let row = &mut dst[d0..d0 + r.w as usize * bpp];
+            for (s, d) in scene.px[src..src + (r.w * 4) as usize]
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .enumerate()
+                .zip(row.chunks_exact_mut(bpp))
             {
-                let [cr, cg, cb, a] = unpremul([s[0], s[1], s[2], s[3]]);
-                let d = d0 + i * bpp;
-                match self {
-                    PixelFormat::Argb8888 => {
-                        dst[d] = cb;
-                        dst[d + 1] = cg;
-                        dst[d + 2] = cr;
-                        dst[d + 3] = a;
-                    }
-                    PixelFormat::Argb4444 => {
-                        let v = (q4(a) << 12) | (q4(cr) << 8) | (q4(cg) << 4) | q4(cb);
-                        dst[d..d + 2].copy_from_slice(&v.to_le_bytes());
-                    }
-                    PixelFormat::Argb1555 => {
-                        let v =
-                            (u16::from(a >= 128) << 15) | (q5(cr) << 10) | (q5(cg) << 5) | q5(cb);
-                        dst[d..d + 2].copy_from_slice(&v.to_le_bytes());
-                    }
+                if u32::from_ne_bytes(*s) != u32::from_ne_bytes(last) {
+                    last = *s;
+                    out = self.pack(last);
+                }
+                // Byte by byte: a slice copy of this length is a call to memcpy per pixel in
+                // the size-optimised camera build.
+                d[0] = out[0];
+                d[1] = out[1];
+                if let [_, _, d2, d3] = d {
+                    *d2 = out[2];
+                    *d3 = out[3];
                 }
             }
         }
+    }
+
+    /// A premultiplied scene pixel in this format; the 16-bit ones use the first two bytes.
+    fn pack(self, px: [u8; 4]) -> [u8; 4] {
+        let [cr, cg, cb, a] = unpremul(px);
+        let v = match self {
+            PixelFormat::Argb8888 => return [cb, cg, cr, a],
+            PixelFormat::Argb4444 => (q4(a) << 12) | (q4(cr) << 8) | (q4(cg) << 4) | q4(cb),
+            PixelFormat::Argb1555 => {
+                (u16::from(a >= 128) << 15) | (q5(cr) << 10) | (q5(cg) << 5) | q5(cb)
+            }
+        };
+        let [lo, hi] = v.to_le_bytes();
+        [lo, hi, 0, 0]
     }
 
     /// Reads one frame-buffer pixel back as straight RGBA8888 (simulator and tests).
@@ -548,6 +559,38 @@ mod tests {
                 "{f:?} transparent stays transparent"
             );
         }
+        // Every pixel its own colour, however the one before it looked: runs, and runs across
+        // the end of a row.
+        let mut c = Canvas::new(5, 2);
+        let colours = [
+            0xffffff, 0xffffff, 0xe5484d, 0xe5484d, 0x112233, 0x112233, 0x112233, 0xffffff, 0, 0,
+        ];
+        for (i, rgb) in colours.iter().enumerate() {
+            c.clear(Rect::new(i as i32 % 5, i as i32 / 5, 1, 1), Rgba::hex(*rgb));
+        }
+        for f in [
+            PixelFormat::Argb8888,
+            PixelFormat::Argb4444,
+            PixelFormat::Argb1555,
+        ] {
+            let b = f.bpp();
+            let mut whole = vec![0u8; 12 * b];
+            f.convert(&c, Rect::new(0, 0, 5, 2), &mut whole, 6 * b);
+            for (i, rgb) in colours.iter().enumerate() {
+                let at = (i / 5 * 6 + i % 5) * b;
+                let p = f.read(&whole[at..at + b]);
+                for (k, v) in p[..3].iter().enumerate() {
+                    let want = (rgb >> (16 - 8 * k)) as u8;
+                    assert!(
+                        v.abs_diff(want) <= 9,
+                        "{f:?} pixel {i}: {p:?}, not {rgb:06x}"
+                    );
+                }
+            }
+            assert!(whole[5 * b..6 * b].iter().all(|v| *v == 0), "past the row");
+        }
+        let mut c = Canvas::new(2, 1);
+        c.clear(Rect::new(0, 0, 1, 1), Rgba::hex(0xe5484d));
         let mut buf = [0u8; 2];
         PixelFormat::Argb4444.convert(&c, Rect::new(0, 0, 1, 1), &mut buf, 4);
         assert_eq!(u16::from_le_bytes(buf), 0xfd45);

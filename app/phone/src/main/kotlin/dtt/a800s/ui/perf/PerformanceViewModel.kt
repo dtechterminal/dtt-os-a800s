@@ -14,6 +14,8 @@ import dtt.a800s.camera.perf.PerfState
 import dtt.a800s.camera.perf.SpeedUnit
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.diag.AppLog
+import dtt.a800s.ui.haptics.HapticEvent
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -68,6 +70,9 @@ class PerformanceViewModel(
     private val extras = MutableStateFlow(DashboardUi())
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
+    private val _outcomes = MutableSharedFlow<HapticEvent>(extraBufferCapacity = 4)
+    /** A result was saved, or the camera refused something, to be felt. */
+    val outcomes: SharedFlow<HapticEvent> = _outcomes.asSharedFlow()
 
     val ui: StateFlow<DashboardUi> = combine(session.connection, session.state, session.features, store.settings, extras) { c, s, f, set, x ->
         x.copy(
@@ -86,7 +91,10 @@ class PerformanceViewModel(
         }
         viewModelScope.launch {
             session.events.filterIsInstance<CameraEvent.PerformanceResult>().collect { e ->
-                runCatching { repo.performanceResult(e.resultId, 2).result }.onSuccess { r -> extras.update { it.copy(last = r) } }
+                runCatching { repo.performanceResult(e.resultId, 2).result }.onSuccess { r ->
+                    extras.update { it.copy(last = r) }
+                    _outcomes.tryEmit(HapticEvent.Success)
+                }
             }
         }
     }
@@ -124,7 +132,9 @@ class PerformanceViewModel(
             try {
                 block()
             } catch (e: CameraApiException) {
+                AppLog.w("DttPerf", "action: ${e.message}")
                 _messages.tryEmit(PerfMath.errorText(e.code))
+                _outcomes.tryEmit(HapticEvent.Error)
             } finally {
                 extras.update { it.copy(busy = false) }
             }

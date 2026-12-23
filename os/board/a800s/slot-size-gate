@@ -1,0 +1,72 @@
+#!/bin/sh
+# slot-size-gate BYTES BOOT_READ [BASELINES]: the size gate of post-image.sh (os/README.md
+# "Sizes against budgets"). BYTES is the padded slot.img, BOOT_READ what the bootcmd in
+# effect reads of rootfs (0x780000, the stock one: post-image.sh has why). Prints one line
+# for sizes.txt; exits 1, with the reason on stderr, when the image must not be used as it is.
+#
+# Two checks:
+#
+# 1. The limit. An image over BOOT_READ boots a truncated initramfs; post-image.sh stops
+#    that itself. This gate stops earlier, RESERVE under the read, so the last step before
+#    the limit is a decision and not something a lab build finds out (CAMERA-ISSUES S9: lab6
+#    had 14 KiB left; lab15c was 158 KiB over).
+# 2. Growth. Every kind of image has its own recorded size in slot-size-baseline.txt (a lab
+#    image carries dropbear, a debug image two more busybox applets: one figure for all of
+#    them was either too low for the lab image or too loose for the release). An image more
+#    than GROWTH over its line fails: what goes on the camera grows only on purpose. To
+#    accept a growth, put the new size in the file (the message has the line) and say why in
+#    the commit. A kind without a line is not checked for growth and says so.
+#
+# The kind comes from the build switches (os/build.sh passes them into the container):
+#   normal        no switch (release images too)
+#   debug         DTT_DEBUG_SDLOG=1
+#   lab           ... and DTT_DEBUG_LAB=1 (DTT_DEBUG_LAB_DIR given)
+#   lab-recorder  ... and DTT_LAB_RECORDER=1
+#   lab-mitrace   ... and DTT_LAB_MI_TRACE=1
+set -eu
+RESERVE=$((64 * 1024))
+GROWTH=$((64 * 1024))
+
+size=${1:?usage: slot-size-gate BYTES BOOT_READ [BASELINES]}
+BOOT_READ=${2:?usage: slot-size-gate BYTES BOOT_READ [BASELINES]}
+baselines=${3:-$(dirname "$0")/slot-size-baseline.txt}
+
+kind=normal
+if [ "${DTT_DEBUG_SDLOG:-0}" = 1 ]; then
+	kind=debug
+	if [ "${DTT_DEBUG_LAB:-0}" = 1 ]; then
+		kind=lab
+		[ "${DTT_LAB_RECORDER:-0}" = 1 ] && kind=lab-recorder
+		[ "${DTT_LAB_MI_TRACE:-0}" = 1 ] && kind=lab-mitrace
+	fi
+fi
+
+left=$((BOOT_READ - size))
+if [ "$left" -lt "$RESERVE" ]; then
+	echo "slot-size-gate: slot.img is $size bytes: $((left / 1024)) KiB left of the bootcmd read of $BOOT_READ bytes, under the reserve of $((RESERVE / 1024)) KiB. Make the image smaller; the read itself changes only with a bootcmd change (post-image.sh)" >&2
+	exit 1
+fi
+
+base=
+[ -f "$baselines" ] && base=$(awk -v k="$kind" '$1 == k { print $2 }' "$baselines" | tail -n 1)
+case $base in
+'')
+	echo "size gate         $kind: no baseline in ${baselines##*/}, growth not checked (to record this image: \"$kind $size\")"
+	exit 0
+	;;
+*[!0-9]*)
+	echo "slot-size-gate: $baselines: the size of $kind is not a number: $base" >&2
+	exit 1
+	;;
+esac
+
+over=$((size - base))
+if [ "$over" -gt "$GROWTH" ]; then
+	echo "slot-size-gate: slot.img ($kind) is $size bytes, $((over / 1024)) KiB over its baseline of $base (at most $((GROWTH / 1024)) KiB). If the growth is meant, record it in ${baselines##*/} as \"$kind $size\" and say in the commit what it buys" >&2
+	exit 1
+fi
+if [ "$over" -ge 0 ]; then
+	echo "size gate         $kind: $((over / 1024)) KiB over its baseline of $base bytes (at most $((GROWTH / 1024)) KiB)"
+else
+	echo "size gate         $kind: $((-over / 1024)) KiB under its baseline of $base bytes (lower the line once the saving is meant to stay)"
+fi

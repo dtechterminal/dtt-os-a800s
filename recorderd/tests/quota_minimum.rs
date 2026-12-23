@@ -11,9 +11,9 @@ use recorderd::hal::Storage;
 use recorderd::storage::{FLOOR_BYTES, min_quota};
 use serde_json::{Value, json};
 
-/// Bytes of one clip set at the default settings (front 45, low 1, rear 8 Mbit/s) and `clip_s`.
+/// Bytes of one clip set at the default settings (front 45, low 1, rear 12 Mbit/s) and `clip_s`.
 fn set_bytes(clip_s: u64) -> u64 {
-    (45 + 1 + 8) * 1_000_000 / 8 * clip_s
+    (45 + 1 + 12) * 1_000_000 / 8 * clip_s
 }
 
 fn quota_entries(data: &std::path::Path) -> Vec<Value> {
@@ -41,9 +41,9 @@ fn a_small_quota_is_raised_to_the_loop_minimum() {
     let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
     let mut engine = env.engine;
 
-    // At the start: 300 MB is below 2.5 sets of about 405 MB.
+    // At the start: 300 MB is below 2.5 sets of about 435 MB.
     let min60 = min_quota(set_bytes(60));
-    assert_eq!(min60, FLOOR_BYTES + 1_012_500_000);
+    assert_eq!(min60, FLOOR_BYTES + 1_087_500_000);
     assert_eq!(env.storage.quota(), Some(min60));
     let space = env.storage.space().unwrap();
     assert!(space.total_bytes == min60, "{space:?}");
@@ -88,8 +88,8 @@ fn the_minimum_follows_the_front_mode() {
     spec.sd_quota = Some(600 << 20);
     let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
     let mut engine = env.engine;
-    // 1440p records the front at 24/45 of the ceiling: 24 + 1 + 8 Mbit/s.
-    let min = min_quota(33_000_000 / 8 * 60);
+    // 1440p records the front at 24/45 of the ceiling: 24 + 1 + 12 Mbit/s.
+    let min = min_quota(37_000_000 / 8 * 60);
     assert_eq!(env.storage.quota(), Some(min));
     engine.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
@@ -97,7 +97,7 @@ fn the_minimum_follows_the_front_mode() {
 
 #[test]
 fn a_large_enough_quota_or_none_is_left_alone() {
-    for quota in [None, Some(2u64 << 30)] {
+    for quota in [None, Some(3u64 << 30)] {
         let dir = tempdir("quota-ok");
         let (sd, data) = (dir.join("sd"), dir.join("data"));
         let mut spec = common::spec(1);

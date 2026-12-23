@@ -41,8 +41,8 @@ fills them with real values; `src/shell.rs` decides which one is up.
 |---|---|---|---|
 | Start check | once, after the boot screen, for 10 s or until a key or the car moves | `StartCheck`: READY, both cameras with resolution, CARD (% full, GB free), GPS (fix), PARKING (powerd guard) | any key continues |
 | Moving | faster than 2 m/s (7.2 km/h) | the view chosen under Device › Screen › View (or `driving_view`): **Live** (`DriveLive`: video, band with clock and speed, rear frame), **Speed** (`DriveSpeed`), **Clock** (`Moving`, `MovingNight` 19:00–07:00), **Off** (panel off). Clock and Speed carry the note `REAR CAMERA NOT RECORDING`, `LOWERED FOR HEAT`… (the `Moving` board's rules). No key labels, unless the app's *Buttons while driving* is Shown (`driving_keys`, below) | every key saves the moment (`mark`), even with the panel off |
-| Stopped | 3 s at or under 2 m/s, or no fix | `StoppedLive` (Live view: the picture stays, rear frame above the keys) or `Stopped` (trip: duration and saves, the trip tape with saved moments, card and heat) | Photo · Save · Mic · Menu |
-| Parked | powerd `power.parking` | `Parked`: trip, parking guard line; dark again 30 s after a key | – · – · Guard (powerd `parking.enabled`) · Menu |
+| Stopped | 3 s at or under 2 m/s, or no fix | `StoppedLive` (Live view: the picture stays, rear frame above the keys) or `Stopped` (trip: duration and saves, the trip tape with saved moments, card and heat) | Photo · Save · Mic · Menu; hold Photo: the rear camera (below) |
+| Parked | powerd `power.parking` | `Parked`: trip, parking guard line; dark again 30 s after a key | – · – · Guard (powerd `parking.enabled`; turned off here, the camera switches off after 10 s) · Menu |
 
 **Buttons while driving** (`driving_keys`, owner 20 Dec 2026: "the menu buttons should usually
 hide when the car is moving; give this option in the app"). Hidden by default; set only from the
@@ -56,13 +56,47 @@ Speed's goes to the right of the band (the only room left); while a camera is ah
 takes the key row's place there as it takes the note's (the keys still save). Stopped, Start and
 Parked do not change. Screens `54`, `55`, `56`, `56a`.
 
-**Signals take the whole screen:** SAVED (`Saved`, white, 2 s: a mark from a key or the app, an
-impact from recorderd's `gsensor`, an event clip from stockbridge's `clip_saved`), HOT (`Heat`,
-amber, 4 s on each powerd heat step up: what was lowered and the steps SCREEN · LIVE VIEW · FRAME
-RATE as powerd takes them), NOT RECORDING (`NotRecording`, hazard tape until a key: no card, card
-error, card full, card needs formatting, recording stopped, recorder error; back for a new reason),
-and the shutdown hazards (`Overheat` TOO HOT 85°, POWER LOST, PARKING OVER, BATTERY LOW). Any key
-leaves a signal; the key does nothing else.
+**The rear camera in one press** (asked after the car test of 20 Dec 2026: a direct way to
+see the rear from the live screen). On the Stopped screen, holding PHOTO (0.8 s, the long press; a hold takes no
+photo) shows the rear picture full screen (`video rear`): the band with the clock, the dots and
+REAR, and FRONT under the first key; any key goes back to the front (and does nothing else).
+PHOTO says `hold: rear` while the viewer can open; otherwise the hold leaves a note there for
+3 s instead: `no rear signal` (stockbridge or recorderd says the rear is not `ok`; cardv's
+`disp switch 1` would only restart the front), `not available yet` (the recorder answered
+`unsupported`), `no live picture`, `off for heat` (powerd `live_off`). Stopped only: while
+moving every key saves the moment as before (`driving_keys` changes only the labels), and the
+viewer closes when the car moves (the chosen `driving_view` takes over, Off included), parks, or
+loses the rear signal. From the trip board (View Speed, Clock or Off) the hold works too: the
+video layer is on only while the viewer is. Two layout switches per look (`rear`, then back).
+When S10's hold key is K1 (`forget_all_key`), the hold stays S10's. The inset in Live view stays
+off (`REAR_INSET_CHECKED`) until the rear picture is checked in the car (V17).
+
+recorderd shows the rear full screen when it runs with `--display-rear` (`display_rear=on` in
+`/data/recorder`, recorderd/README.md "Rear full screen on the camera display"); a refusal of
+`video rear` for a while (`unavailable`: the rear camera restarting, its preview failed), at the
+viewer or at a supervisor poll, closes the viewer to the front with `no picture` and never
+takes the front picture away. A recorder that cannot show the rear (recorderd without
+`--display-rear` answers `video rear` with `unsupported`) does not cost the live picture: the shell goes
+straight back to the front layout, says `not available yet` under PHOTO, and does not ask for
+the rear again until the recorder changes; Aim drops its REAR key. Likewise an `unsupported`
+inset layout (`front+rear`, `front+rear-high`) falls back to `front`, also when the refusal comes
+at a supervisor poll (a switch boot asks for the picture shown again at each poll, every 3 s, so
+a display stall is noticed, CAMERA-ISSUES R18). Only a refused front picture, or any refusal other
+than `unsupported` (a stall answers `unavailable`), means "no picture for this boot" (opaque
+views, `RECORDING · NO LIVE PICTURE`). Screen `12`.
+
+**Events are banners; states take the whole screen.** SAVED (`Saved`, white, 2 s: a mark from a
+key or the app, an impact from recorderd's `gsensor`, an event clip from stockbridge's
+`clip_saved`) and HOT (`Heat`, amber, 4 s on each powerd heat step up: what was lowered and the
+steps powerd took so far, screen dimmed · live view off · frame rate lowered) are an 88-pixel
+strip under the band, over whatever screen shows: the live picture, the band, the keys and a
+Performance run stay in view (the boards drew both as whole screens, which hid the road and a
+run for seconds at a time: the owner's drive of 20 Dec 2026). A key clears a banner and does
+what it does on the screen under it (moving, it saves again). NOT RECORDING (`NotRecording`,
+hazard tape until a key: no card, card error, card full, card needs formatting, recording
+stopped, recorder error; back for a new reason) and the shutdown hazards (`Overheat` TOO HOT
+85°, POWER LOST, PARKING OVER, BATTERY LOW) still take the whole screen, with no banner over
+them; any key leaves them and does nothing else. Screens `04`, `07`.
 
 **Menus are columns, each the key under it** (`Menu`, `MenuCamera`, `Setting`): three choices
 and a way back, values in large type, the setting in force white with `IN USE`.
@@ -93,7 +127,7 @@ the phone's name (sanitised per type style) and the check code, Deny · – · �
 Aim (`Aim`) shows guide lines over the live picture with Front · Rear · – · Done.
 
 Screenshots from the simulator (ARGB4444 over a drawn stand-in for the video layer), in
-[`screens/`](screens/); the script produces all 57. Side by side with the boards: the gallery
+[`screens/`](screens/); the script produces all 58. Side by side with the boards: the gallery
 (`--dots-gallery`, the boards' own sample values) matches them to anti-aliasing (mean
 difference 0.3 to 2.0 levels of 255; Share differs by its QR code).
 
@@ -111,6 +145,8 @@ difference 0.3 to 2.0 levels of 255; Share differs by its QR code).
   (*Device › More › More*).
 - Heat never pauses a camera: the board's `PAUSE REAR` step is not offered (D18). The camera's
   ladder is powerd's: screen dimmed, live view off, frame rate lowered.
+- SAVED and HOT are banners under the band, not the boards' whole screens (above); the gallery
+  draws them over Live view.
 - While powerd's `live_off` is in force, Live view shows as the Clock view.
 - The trip is the current recording (`recording.since`); a resolution change restarts it.
 - The front resolutions are the A800S's real ones: 1080p, 1600p, 2160p (the board says 1440p).
@@ -130,7 +166,8 @@ not answer.
 ## How PLAN §7 is met
 
 1. **Video stays on the video layer.** The overlay is transparent where video shows; the shell
-   asks recorderd for the layout (`video front+rear`, `front+rear-high`, `front`, `rear`, `off`)
+   asks recorderd for the layout (`video front+rear`, `front+rear-high`, `front`, `rear`, `off`;
+   `sleep` while the panel is off, so recorderd feeds the display 5 frames a second instead of 30)
    and draws the frame round the rear window only after recorderd said `ok`. Speed, Clock, menus
    and signals are opaque and switch the video layer off.
 2. **Redraw only on change; clock and speed once a second; static dots.** Screens are lists of
@@ -161,7 +198,14 @@ not answer.
 7. **Screen off after a timeout.** *Device › Screen › Sleep* (never, 30 s, 1, 3, 10 min); off
    while moving in the Off view; off when parked (30 s after a key press); the power key toggles
    it. The first press on a dark screen only wakes it, except while moving, where it saves the
-   moment. Signals, pairing, approvals and shutdowns wake it.
+   moment. Signals, pairing, approvals, shutdowns and a new reason for NOT RECORDING wake it.
+   NOT RECORDING and TEST RUNNING keep it on, but obey the power key (which closes NOT RECORDING
+   as any other key does, so moving, the next key saves the moment), and a parked camera with a
+   card fault goes dark after the 30 s too. Performance is exempt while it is
+   busy (a test waiting, armed or timing, a lap session open, or a result for 60 s): the car
+   moving does not close its screens (it closes every other menu), so neither the timer nor the
+   Off view blanks a run. Once it is not busy and the car still moves, its screens close (a test
+   still set up is cancelled, as Back does) and the driving view and its timer take over.
 
 ## Interfaces
 
@@ -171,11 +215,12 @@ Everything outside the process is behind two traits, `Display` (frame buffer) an
 | What | Path | Direction | Contract |
 |---|---|---|---|
 | Frame buffer | `/dev/fb0` | write | 896×512, two pages by panning (`FBIOPAN_DISPLAY`), `FBIOBLANK` for screen off |
-| Keys | `/dev/input/eventN` named `adc-keys` (camera: `soc:adc-keys`, `event0`) | read | `EV_KEY` press/release; repeats ignored; key map in settings (defaults from the camera: 139, 103, 108, 28 left to right, 116 power). Power: a press turns the screen off or on; held 3 s it sends powerd `shutdown` (the camera switches off; the stock UI did that on a press) |
+| Keys | `/dev/input/eventN` named `adc-keys` (camera: `soc:adc-keys`, `event0`) | read | `EV_KEY` press/release; repeats ignored; key map in settings (defaults from the camera: 139, 103, 108, 28 left to right, 116 power). Power: a press turns the screen off or on; held 3 s it sends powerd `shutdown` (the camera switches off; the stock UI did that on a press). A hold is timed by the kernel's event times (`EVIOCSCLOCKID`, monotonic), not by when the loop read them: the loop may have waited for a service's reply. If the driver refuses that clock, by the loop's time |
+| Zone file | `/data/camweb/utc_offset_s` (`zone_file`) | read (at start, then every 2 s) | Seconds east of UTC (CONTRACTS "Camera clock"). The system clock holds UTC; the clock in the corner of every screen, the date, night hours and trip times are UTC plus this, from boot and without a phone. No file: UTC |
 | camweb display file | `/tmp/camweb-display.json` | read (checked every 250 ms) | `pairing.state`, `qr`, `code`, `code_expires_in_s`, `attempts_left`, `ssid_suffix`, `approval {state, client_name, check_code}`, `web_login`, `ssid`, `uptime_ms` |
-| camweb control | `/tmp/camweb.ctl` (the image runs camweb with `/run/dtt/camweb.ctl`: `--camweb-ctl`) | commands | `pair-open` (its reply's `ssid` and `passphrase` feed the code view), `pair-close`, `pair-approve`, `pair-deny`, `login-open`, `login-close`, `clients`, `revoke <kid>`, `forget-all`, `settings` and `setting <id> <value>` (front resolution, clip length), `wifi-details` → `{"ok":true,"ssid":…,"passphrase":…}` (on an error, the netd feed's) |
+| camweb control | `/tmp/camweb.ctl` (the image runs camweb with `/run/dtt/camweb.ctl`: `--camweb-ctl`) | commands | `pair-open` (its reply's `ssid` and `passphrase` feed the code view), `pair-close`, `pair-approve`, `pair-deny`, `login-open`, `login-close`, `clients`, `revoke <kid>`, `forget-all` → `{"ok":true,"revoked":n,"rotated":b}` (`rotated`: netd changed the Wi-Fi password; waits up to 12 s, since camweb asks netd first), `settings` and `setting <id> <value>` (front resolution, clip length), `wifi-details` → `{"ok":true,"ssid":…,"passphrase":…}` (on an error, the netd feed's) |
 | powerd | `/tmp/powerd.sock` | `subscribe`; `settings`, `set <id> <json>` | `thermal` and `power` sections and events (powerd/README.md). Phase 1: stockbridge |
-| recorderd (**proposed**) | `/tmp/recorderd.sock` | `subscribe`; `photo`, `mark`, `mic on\|off`, `video front+rear\|front+rear-high\|front\|rear\|off` | `recording`, `cameras`, `sd`, `gps` sections; `gsensor`, `moment_marked`, `clip_saved` events. Phase 1: stockbridge |
+| recorderd (**proposed**) | `/tmp/recorderd.sock` | `subscribe`; `photo`, `mark`, `mic on\|off`, `video front+rear\|front+rear-high\|front\|rear\|off\|sleep` | `recording`, `cameras`, `sd`, `gps` sections; `gsensor`, `moment_marked`, `clip_saved` events. recorderd's reply to `mark` names the moment (`moment_id`), so its `moment_marked` 30 s later and the `clip_saved` of its clips are not shown as another save; stockbridge gives no id, and a `moment_marked` within 10 s of a key is that key's. Phase 1: stockbridge |
 | netd (**proposed**) | `/tmp/netd.sock` | `subscribe`; `wifi-details` | `wifi` section, with the additive `hotspot` {`ssid`, `state`} and `home.ip`. Phase 1: stockbridge |
 | perfd | `/tmp/perfd.sock` (`--perfd`) | `subscribe live` (reconnects quietly every 2 s while perfd is stopped: it runs on demand); `hold shell 30` every 10 s while a Performance screen shows, `release shell` when it closes (the hold is what keeps an on-demand perfd running; it exits 120 s after the last one); when the hold finds no perfd, the supervisor's `{"op":"start","name":"perfd"}` (at most every 10 s) and the hold again every second until it answers; `arm`, `cancel`, `line set`, `lap start\|stop`, `speed reset`, `results 8` | `performance` section, `sample` lines (speed, timer and lap drawn at once on the Live, Test and Laps views; the rest once a second), `performance_result` events (CONTRACTS "perfd socket") |
 | speedcamd | `/tmp/speedcam.sock` (`--speedcam`) | `subscribe` | `speedcam` section {`enabled`, `cameras`, `voice`, `gps`, `alert` {`distance_m`, `type`, `limit_kmh`} or null} (CONTRACTS "Speed cameras") |
@@ -203,8 +248,8 @@ cardv's, which still governs in Phase 1).
 
 | Feed | Section | Phase 1 source (checked on the camera) |
 |---|---|---|
-| recorderd | `recording` | `/tmp/rec_status` (`0`, `1`, `2` = event lock; NUL after it), `since` = its mtime when recording starts (kept through locks; moved with the clock when a phone sets it, Phase 1 local time); `audio` from nvconf `Camera.Menu.ApkGetMic`; `mode` from `Camera.Menu.Timelapse` |
-| recorderd | `cameras` | front `ok` while cardv records, `Camera.Menu.VideoRes`/`EnCodingFormat`; rear from nvconf `RearCamStatus` (`DISCONNECT` → `absent`: the rear dot is a ring, "Rear not connected"). Never set by us (D18) |
+| recorderd | `recording` | `/tmp/rec_status` (`0`, `1`, `2` = event lock; NUL after it), `since` = its mtime when recording starts (kept through locks; moved with the clock when a phone sets a clock that was off); `audio` from nvconf `Camera.Menu.ApkGetMic`; `mode` from `Camera.Menu.Timelapse` |
+| recorderd | `cameras` | front `ok` while cardv records, `Camera.Menu.VideoRes`/`EnCodingFormat`; rear `ok` while cardv records and writes rear clips (one of the two newest front clip sets in `Normal`/`Event` has its `B` twin: the car test of 20 Dec 2026 showed a ring while cardv wrote real rear clips, because nvconf `RearCamStatus` kept the store's default `DISCONNECT`), else from `RearCamStatus` (`DISCONNECT` → `absent`: the rear dot is a ring, "Rear not connected"). Never set by us (D18) |
 | recorderd | `sd` | `/mnt/mmc` in `/proc/mounts`, statvfs; not mounted: IP6303 `SDINSERT` tells `error` from `missing` |
 | recorderd | `gps` | last line of the newest `GPSData*.txt` (heading 1/100°, speed cm/s; flushed every ~4 s, so speed lags that much). `A` → `fix: 2d` (the log has no fix type or satellites) |
 | powerd | `power` | IP6303 `DC`, `ACC`, `VBAT`, `CHG`; `pct` = the battery driver's `capacity`. No `parking` (cardv does not say) |
@@ -230,6 +275,14 @@ Hold*). When on, holding `forget_all_key` on the home screen shows a countdown p
 holding to forget all phones.") from the third second and sends `forget-all` at 10 s; releasing earlier does
 nothing (and does not toggle the microphone). Which physical button S10 calls "the Wi-Fi button"
 is not known: the A800S has four keys under the screen and a power key. `k3` is a placeholder.
+
+*Forget all*, by the hold or by *Phone › More › Phones › All*, also changes the Wi-Fi password (netd
+does it, camweb asks). The answer page says "The Wi-Fi password changed." only when camweb says
+`"rotated":true`, else "The Wi-Fi password did not change." and to do it again, which works with no
+phone left in the list too. The page that asks promises the change only while netd's `wifi`
+section is there. While camweb works (seconds, when netd is busy) the screen says "Please wait", and
+keys pressed before the answer page shows are ignored, so they cannot close it unread (by the
+kernel's event times; a driver that refuses that clock gives none). *Show* on the Wi-Fi page asks for the password each time.
 
 ## Phase 0 items
 
@@ -298,8 +351,9 @@ bench · `src/png_out.rs` simulator PNGs and the U-Boot logo · `src/jpeg.rs` ba
 encoder for that logo (simulator only, T.81 Annex K tables) · `src/perf.rs` Performance screens
 (model, views, keys, layouts; `perf::style` is their only font and colour table) ·
 `sim/screens.script` every screen · `sim/performance.script` the Performance screens
-(`cargo run -p shell --bin shell-sim -- shell/sim/performance.script OUTDIR`; five in
-[`screens/`](screens/) as `perf-*.png`).
+(`cargo run -p shell --bin shell-sim -- shell/sim/performance.script OUTDIR`; seven in
+[`screens/`](screens/) as `perf-*.png`, `perf-13`/`perf-14` a run while driving with the Off
+view).
 
 Simulator script lines: `at <ms> key k1|k2|k3|k4|power [hold_ms]`, `at <ms> status <json>`,
 `at <ms> event <json>`, `at <ms> sample <json>` (a perfd live sample), `at <ms> phone-pair <name> <check>`, `at <ms> phone-fail`,

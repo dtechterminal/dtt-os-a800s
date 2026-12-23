@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -40,7 +41,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dtt.a800s.camera.logic.GpsLines
 import dtt.a800s.camera.logic.TrackGeo
+import dtt.a800s.ui.haptics.HapticEvent
+import dtt.a800s.ui.haptics.rememberHaptics
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
@@ -49,6 +53,7 @@ import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
@@ -58,6 +63,7 @@ import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
+import org.maplibre.geojson.Polygon
 
 /** A point the map marks. Start and end of a trip, a hard brake, or where a clip was recorded. */
 @Immutable
@@ -76,19 +82,27 @@ data class MapContent(
     val markers: List<MapMarker> = emptyList(),
     /** The smallest area the camera shows, in metres each way. */
     val minSpanM: Double = TrackGeo.MIN_SPAN_M,
+    /** What the camera shows at first instead of all that is drawn. */
+    val focus: TrackGeo.Bounds? = null,
 ) {
     /** What the camera fits: the highlight if there is one, else every track. */
     val bounds: TrackGeo.Bounds?
-        get() = (if (highlight.size >= 2) TrackGeo.bounds(listOf(highlight)) else TrackGeo.bounds(tracks + listOf(markerPoints())))?.withMinSpan(minSpanM)
+        get() = focus ?: (if (highlight.size >= 2) TrackGeo.bounds(listOf(highlight)) else TrackGeo.bounds(tracks + listOf(markerPoints())))?.withMinSpan(minSpanM)
 
     private fun markerPoints() = markers.map { GpsLines.Line.Point(0, it.lat, it.lon, null, null, emptyList(), null) }
 }
+
+/** A place picked on the map: its middle as a dot and a ring of [radiusM] metres around it. */
+@Immutable
+data class MapArea(val lat: Double, val lon: Double, val radiusM: Double)
 
 private const val VECTOR_SOURCE = "versatiles-shortbread" // the one source of light.json / dark.json
 private const val RASTER_SOURCE = "osm-raster"
 private const val TRACKS = "dtt-tracks"
 private const val HIGHLIGHT = "dtt-highlight"
 private const val MARKERS = "dtt-markers"
+private const val MOVING = "dtt-moving"
+private const val AREA = "dtt-area"
 
 /**
  * A map with a GPS track: MapLibre Native in a thin AndroidView wrapper (README "Maps").
@@ -99,6 +113,12 @@ private const val MARKERS = "dtt-markers"
  * offline. The track and markers are style layers, so they look the same on every base.
  *
  * Non-[interactive] maps ignore touches, so a scrolling screen still scrolls over them.
+ *
+ * [moving]: latitude and longitude of a dot that moves over the [content] (a clip being played), or
+ * null for none. Read outside composition: its steps compose nothing and leave the camera alone.
+ *
+ * [area] is drawn over the content and leaves the camera alone too. [onTap] hears where the map was
+ * tapped and how many metres a dp is there, to tell how exact a finger can be.
  */
 @Composable
 fun TrackMap(
@@ -108,6 +128,9 @@ fun TrackMap(
     interactive: Boolean = true,
     fitPadding: PaddingValues = PaddingValues(32.dp),
     attributionPadding: PaddingValues = PaddingValues(8.dp),
+    moving: () -> Pair<Double, Double>? = { null },
+    area: MapArea? = null,
+    onTap: ((lat: Double, lon: Double, metresPerDp: Double) -> Unit)? = null,
 ) {
     val env = LocalMapEnv.current
     val scheme = MaterialTheme.colorScheme
@@ -240,7 +263,34 @@ fun TrackMap(
         }
     }
 
+    val dot by rememberUpdatedState(moving)
+    LaunchedEffect(style) {
+        val s = style ?: return@LaunchedEffect
+        snapshotFlow { dot() }.distinctUntilChanged().collect { at ->
+            val f = at?.let { (lat, lon) -> listOf(Feature.fromGeometry(Point.fromLngLat(lon, lat)).apply { addStringProperty("kind", MapMarker.Kind.CLIP.name) }) }
+            s.getSourceAs<GeoJsonSource>(MOVING)?.setGeoJson(FeatureCollection.fromFeatures(f.orEmpty()))
+        }
+    }
+
+    LaunchedEffect(style, area) {
+        val s = style ?: return@LaunchedEffect
+        s.getSourceAs<GeoJsonSource>(AREA)?.setGeoJson(FeatureCollection.fromFeatures(area?.let(::areaFeatures).orEmpty()))
+    }
+
+    val tapped by rememberUpdatedState(onTap)
+    if (onTap != null) DisposableEffect(map) {
+        val m = map ?: return@DisposableEffect onDispose {}
+        val click = MapLibreMap.OnMapClickListener { at ->
+            // Metres per pixel of the screen.
+            tapped?.invoke(at.latitude, at.longitude, m.projection.getMetersPerPixelAtLatitude(at.latitude) * density.density)
+            true
+        }
+        m.addOnMapClickListener(click)
+        onDispose { m.removeOnMapClickListener(click) }
+    }
+
     val uri = LocalUriHandler.current
+    val haptics = rememberHaptics()
     Box(modifier.semantics { this.contentDescription = contentDescription }.onSizeChanged { size = it }) {
         AndroidView(factory = { mapView }, modifier = Modifier.matchParentSize())
         if (!interactive) {
@@ -252,7 +302,7 @@ fun TrackMap(
                 color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.align(Alignment.BottomEnd).padding(attributionPadding)
-                    .clickable(onClickLabel = "OpenStreetMap copyright") { uri.openUri(MapBases.COPYRIGHT_URL) },
+                    .clickable(onClickLabel = "OpenStreetMap copyright") { haptics.perform(HapticEvent.Press); uri.openUri(MapBases.COPYRIGHT_URL) },
             ) {
                 Text(
                     text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface,
@@ -316,13 +366,15 @@ private fun addOverlay(s: Style, c: MapColors) {
     s.addSource(GeoJsonSource(TRACKS))
     s.addSource(GeoJsonSource(HIGHLIGHT))
     s.addSource(GeoJsonSource(MARKERS))
+    s.addSource(GeoJsonSource(MOVING))
+    s.addSource(GeoJsonSource(AREA))
     val round = arrayOf(PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND))
     s.addLayer(LineLayer("$TRACKS-casing", TRACKS).withProperties(*round, PropertyFactory.lineColor(c.casing), PropertyFactory.lineWidth(7f), PropertyFactory.lineOpacity(Expression.get("casing"))))
     s.addLayer(LineLayer(TRACKS, TRACKS).withProperties(*round, PropertyFactory.lineColor(c.track), PropertyFactory.lineWidth(4f), PropertyFactory.lineOpacity(Expression.get("opacity"))))
     s.addLayer(LineLayer("$HIGHLIGHT-casing", HIGHLIGHT).withProperties(*round, PropertyFactory.lineColor(c.casing), PropertyFactory.lineWidth(10f)))
     s.addLayer(LineLayer(HIGHLIGHT, HIGHLIGHT).withProperties(*round, PropertyFactory.lineColor(c.track), PropertyFactory.lineWidth(6f)))
-    fun markers(kind: MapMarker.Kind, radius: Float, fill: Int, stroke: Int, strokeWidth: Float) =
-        CircleLayer("$MARKERS-${kind.name.lowercase()}", MARKERS)
+    fun markers(kind: MapMarker.Kind, radius: Float, fill: Int, stroke: Int, strokeWidth: Float, source: String = MARKERS) =
+        CircleLayer("$source-${kind.name.lowercase()}", source)
             .withFilter(Expression.eq(Expression.get("kind"), Expression.literal(kind.name)))
             .withProperties(
                 PropertyFactory.circleRadius(radius), PropertyFactory.circleColor(fill),
@@ -331,7 +383,9 @@ private fun addOverlay(s: Style, c: MapColors) {
     s.addLayer(markers(MapMarker.Kind.START, 6f, c.start, c.track, 3f))
     s.addLayer(markers(MapMarker.Kind.END, 7f, c.end, c.casing, 2.5f))
     s.addLayer(markers(MapMarker.Kind.BRAKE, 6f, c.brake, c.casing, 2f))
-    s.addLayer(markers(MapMarker.Kind.CLIP, 9f, c.end, c.markerStroke, 3f))
+    s.addLayer(FillLayer(AREA, AREA).withProperties(PropertyFactory.fillColor(c.track), PropertyFactory.fillOpacity(0.18f)))
+    s.addLayer(LineLayer("$AREA-ring", AREA).withProperties(*round, PropertyFactory.lineColor(c.track), PropertyFactory.lineWidth(2f)))
+    for (source in listOf(MARKERS, MOVING, AREA)) s.addLayer(markers(MapMarker.Kind.CLIP, 9f, c.end, c.markerStroke, 3f, source))
 }
 
 private fun updateOverlay(s: Style, content: MapContent) {
@@ -349,6 +403,14 @@ private fun updateOverlay(s: Style, content: MapContent) {
         Feature.fromGeometry(Point.fromLngLat(mk.lon, mk.lat)).apply { addStringProperty("kind", mk.kind.name) }
     }
     s.getSourceAs<GeoJsonSource>(MARKERS)?.setGeoJson(FeatureCollection.fromFeatures(pts))
+}
+
+private fun areaFeatures(a: MapArea): List<Feature> {
+    val ring = TrackGeo.ring(a.lat, a.lon, a.radiusM).map { (lat, lon) -> Point.fromLngLat(lon, lat) }
+    return listOf(
+        Feature.fromGeometry(Polygon.fromLngLats(listOf(ring))),
+        Feature.fromGeometry(Point.fromLngLat(a.lon, a.lat)).apply { addStringProperty("kind", MapMarker.Kind.CLIP.name) },
+    )
 }
 
 /** A MapView tied to the screen's lifecycle and destroyed with the composable. */

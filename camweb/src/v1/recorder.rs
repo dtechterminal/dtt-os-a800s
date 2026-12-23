@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use hyper::header::{self, HeaderName};
@@ -33,9 +34,27 @@ const K_BLOB: u8 = 0x12;
 const MAX_FRAME: usize = 4 << 20;
 /// How long one call may take (recorderd answers engine calls within its tick).
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the ones may take that move or delete clips: recorderd answers when the card has
+/// done them all, and gives up after 30 s itself. The app waits 40 s.
+const CARD_TIMEOUT: Duration = Duration::from_secs(35);
+
+/// How long recorderd may take to answer `op`.
+pub fn answer_timeout(op: &str) -> Duration {
+    match op {
+        "not_event" | "delete" => CARD_TIMEOUT,
+        _ => TIMEOUT,
+    }
+}
 
 /// The features recorderd adds to Phase 1's (`hello.features`).
-pub const FEATURES: &[&str] = &["still", "thumbs", "moments", "not_event", "incident"];
+pub const FEATURES: &[&str] = &[
+    "still",
+    "thumbs",
+    "clip_index",
+    "moments",
+    "not_event",
+    "incident",
+];
 
 /// A connection-per-call client for recorderd's framed socket.
 #[derive(Debug, Clone)]
@@ -93,6 +112,7 @@ pub fn static_code(code: &str) -> (u16, &'static str) {
         ("busy", 409),
         ("no_card", 503),
         ("sd_unavailable", 503),
+        ("sd_busy", 503),
         ("camera_unavailable", 503),
         ("heat", 503),
         ("unavailable", 503),
@@ -137,7 +157,8 @@ impl Recorder {
     pub fn call_with_body(&self, req: &Value) -> Result<(Value, Option<Vec<u8>>), CallError> {
         let un = |e: std::io::Error| CallError::Unavailable(e.to_string());
         let mut s = UnixStream::connect(&self.socket).map_err(un)?;
-        s.set_read_timeout(Some(TIMEOUT)).map_err(un)?;
+        let op = req.get("op").and_then(Value::as_str).unwrap_or("");
+        s.set_read_timeout(Some(answer_timeout(op))).map_err(un)?;
         s.set_write_timeout(Some(TIMEOUT)).map_err(un)?;
         write_frame(&mut s, K_REQUEST, req.to_string().as_bytes()).map_err(un)?;
         let (kind, body) = read_frame(&mut s).map_err(un)?;
@@ -329,11 +350,50 @@ pub fn time(r: &Recorder, utc_offset_s: i64, source: &str, who: &str) {
     }
 }
 
+// ------------------------------------------------------------------- clock
+
+/// How often recorderd has set the clock from GPS in this run, and whether a fix has agreed
+/// with the clock as it was (`clock` op); `None` when it does not answer.
+pub fn gps_clock(r: &Recorder) -> Option<(u64, bool)> {
+    let v = r.call(&json!({"op": "clock"})).ok()?;
+    Some((v["gps_sets"].as_u64()?, v["gps_agrees"] == true))
+}
+
 // ------------------------------------------------------------------- status
 
-/// The status sections recorderd owns (`recording`, `cameras`, `sd`, `gps`), for the sampler.
-pub fn status(r: &Recorder) -> Option<Value> {
-    r.call(&json!({"op": "status"}))
+/// recorderd's status for the sampler: the sections ([`owned_sections`] picks its own), and
+/// the heat step it has from powerd (0 when it does not say). The step is a plain number among
+/// the sections: a `thermal` section would replace the temperatures camweb measured.
+pub fn status(r: &Recorder) -> Option<(Value, u8)> {
+    let mut v = r.call(&json!({"op": "status"})).ok()?;
+    let st = v.get_mut("status")?.take();
+    let step = st["heat_step"].as_u64().unwrap_or(0).min(3) as u8;
+    Some((st, step))
+}
+
+/// Whether clients see the heat step (`thermal.step`, `step_name`, `actions`). Off: a
+/// step of 2 would end live view here ([`super::control::live`]) and in the app, the rear view
+/// in Android Auto with it, and live view goes on in a hot camera (owner, DECISIONS D24).
+/// Updates are refused from step 2 either way.
+pub const HEAT_STEP_TO_CLIENTS: bool = false;
+
+/// Adds the heat step to the temperatures: powerd's names and actions (powerd/src/heat.rs).
+pub fn set_heat(t: &mut dtt_core::events::ThermalSection, step: u8) {
+    const NAMES: [&str; 4] = ["normal", "warm", "hot", "critical"];
+    const ACTIONS: [&str; 4] = ["screen_dim", "live_off", "downloads_paused", "fps_reduced"];
+    let i = usize::from(step.min(3));
+    t.step = Some(step);
+    t.step_name = Some(NAMES[i].into());
+    let n = [0, 1, 3, 4][i];
+    t.actions = Some(ACTIONS[..n].iter().map(|a| (*a).into()).collect());
+}
+
+/// recorderd's whole status with the instruments' tables in its `pipeline` object (the frame
+/// ledger by reason, the feeds' counters, per-thread CPU, the preflight), for the diagnostics
+/// bundle. recorderd builds them only when asked: they are too much for every poll. A
+/// recorderd that does not know `detail` answers with its plain status.
+pub fn status_detail(r: &Recorder) -> Option<Value> {
+    r.call(&json!({"op": "status", "detail": true}))
         .ok()
         .and_then(|v| v.get("status").cloned())
 }
@@ -402,9 +462,12 @@ pub fn migration_values(
     } {
         m.insert("front_mode".into(), json!(s));
     }
+    // `60HZ` is the stock factory value (cgi_config.bin), set whether or not anyone chose it:
+    // carried over, it put 60 Hz on a camera in India (car test, 20 Dec 2026). Only a change
+    // from it is a choice; otherwise recorderd's 50 Hz stands until the phone gives its country
+    // (super::mains).
     if let Some(s) = match get("Flicker") {
         Some("50HZ") => Some("50"),
-        Some("60HZ") => Some("60"),
         _ => None,
     } {
         m.insert("anti_flicker".into(), json!(s));
@@ -540,21 +603,24 @@ fn stock_settings() -> BTreeMap<String, String> {
 }
 
 /// Runs [`migrate_once`] in the background until it has written its marker (recorderd may
-/// still be starting): every 10 s for 10 min.
-pub fn start_migration(s: &AppState) {
+/// still be starting), then brings the anti-flicker to the phone's country
+/// ([`super::mains::apply`]): every 10 s for 10 min.
+pub fn start_migration(s: &Arc<AppState>) {
     let Some(r) = s.v1.rec.clone() else {
         return;
     };
     let data = s.v1.cfg.data_dir.clone();
-    if migrated(&data) {
-        return;
-    }
+    let s = s.clone();
     std::thread::spawn(move || {
-        let nv = stock_settings();
+        let nv = (!migrated(&data)).then(stock_settings);
         let watermark = super::watermark::is_on(&data);
         for _ in 0..60 {
-            migrate_once(&r, &data, &nv, Some(watermark));
-            if migrated(&data) {
+            if let Some(nv) = &nv
+                && !migrated(&data)
+            {
+                migrate_once(&r, &data, nv, Some(watermark));
+            }
+            if migrated(&data) && super::mains::apply(&s) {
                 return;
             }
             std::thread::sleep(Duration::from_secs(10));

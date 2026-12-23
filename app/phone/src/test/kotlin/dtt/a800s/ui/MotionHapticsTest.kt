@@ -1,7 +1,6 @@
 package dtt.a800s.ui
 
 import android.view.HapticFeedbackConstants
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.navigationevent.NavigationEvent
 import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.haptics.HapticGate
@@ -78,10 +77,9 @@ class MotionHapticsTest {
 
     @Test
     fun departingScreenMovesAwayFromTheSwipeEdge() {
-        assertEquals(1, NavMotion.shiftSign(NavigationEvent.EDGE_LEFT, LayoutDirection.Ltr))
-        assertEquals(-1, NavMotion.shiftSign(NavigationEvent.EDGE_RIGHT, LayoutDirection.Ltr))
-        assertEquals(1, NavMotion.shiftSign(NavigationEvent.EDGE_NONE, LayoutDirection.Ltr))
-        assertEquals(-1, NavMotion.shiftSign(NavigationEvent.EDGE_NONE, LayoutDirection.Rtl))
+        assertEquals(1, ScreenMotion.shiftSign(NavigationEvent.EDGE_LEFT))
+        assertEquals(-1, ScreenMotion.shiftSign(NavigationEvent.EDGE_RIGHT))
+        assertEquals(1, ScreenMotion.shiftSign(NavigationEvent.EDGE_NONE))
     }
 
     private companion object {

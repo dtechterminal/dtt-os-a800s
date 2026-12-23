@@ -37,8 +37,8 @@ const IW_PHY: &str = "Wiphy phy0
 ";
 const PACKTIME: &str = "20260824145138";
 /// The fake hotspot passphrase and SSID: neither may appear anywhere in the output.
-const PASS: &str = "48213907";
-const SSID: &str = "70mai_A800S_AP_da2c";
+const PASS: &str = "57193824";
+const SSID: &str = "70mai_A800S_AP_532c";
 const STUBS: [(&str, &str); 11] = [
     (
         "dmesg",
@@ -52,9 +52,9 @@ const STUBS: [(&str, &str); 11] = [
     (
         "nvconf",
         r#"case "$3" in
-wireless.ap.wpa.psk) echo "wireless.ap.wpa.psk=48213907;;" ;;
-Camera.Menu.WifiPasswd) echo "48213907" ;;
-wireless.ap.ssid) echo "wireless.ap.ssid=70mai_A800S_AP_da2c;;" ;;
+wireless.ap.wpa.psk) echo "wireless.ap.wpa.psk=57193824;;" ;;
+Camera.Menu.WifiPasswd) echo "57193824" ;;
+wireless.ap.ssid) echo "wireless.ap.ssid=70mai_A800S_AP_532c;;" ;;
 CFG.*) echo "" ;;
 *) echo "stub-$3" ;;
 esac"#,

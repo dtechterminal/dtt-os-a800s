@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use camweb::device::mock::{MockDevice, ffmpeg, have_ffmpeg};
 use camweb::hotspot::HotspotSource;
@@ -20,7 +21,7 @@ use camweb::server::{App, serve};
 use camweb::state::AppState;
 use camweb::v1::{FEATURES_PHASE1, V1Config};
 use dtt_core::auth::{AuthHeaders, ClientSigner};
-use dtt_core::client::{ApiClient, ClientConfig, Confirmation};
+use dtt_core::client::{ApiClient, ClientConfig, Confirmation, FilesPage, FilesQuery};
 use dtt_core::time::unix_now;
 
 /// A temp directory removed on drop.
@@ -155,6 +156,14 @@ pub struct Opts {
     pub perfd: Option<camweb::v1::performance::PerfdCfg>,
     /// The camera screen's settings (`None`: the mock's, in memory).
     pub screen: Option<camweb::v1::screen::Link>,
+    /// dtt-updater's socket and staging (`None`: the simulated updater).
+    pub updater: Option<camweb::v1::updater::UpdaterCfg>,
+    /// netd's socket: camweb gets the hotspot from there, as on the camera, instead of making up
+    /// its own passphrase as the mock does.
+    pub netd: Option<PathBuf>,
+    /// An SD card made elsewhere (recorderd's simulation, for one) instead of the mock's
+    /// ffmpeg-made one.
+    pub sd: Option<PathBuf>,
 }
 
 impl Default for Opts {
@@ -167,6 +176,9 @@ impl Default for Opts {
             recorderd: None,
             perfd: None,
             screen: None,
+            updater: None,
+            netd: None,
+            sd: None,
         }
     }
 }
@@ -177,12 +189,24 @@ pub fn test_server() -> TestServer {
 
 pub fn test_server_opts(o: Opts) -> TestServer {
     let dir = TempDir::new();
-    let sd = dir.path().join("sd").to_string_lossy().into_owned();
+    let external_card = o.sd.is_some();
+    let sd = match &o.sd {
+        Some(card) => {
+            // The mock fills a card only when it has no marker yet.
+            std::fs::write(card.join(".camweb-mock"), b"").expect("mock marker");
+            card.to_string_lossy().into_owned()
+        }
+        None => dir.path().join("sd").to_string_lossy().into_owned(),
+    };
     let mut cfg = V1Config::new(true, dir.path().join("data"));
     if o.phase1 {
         cfg.features = FEATURES_PHASE1.to_vec();
     }
     cfg.hotspot_source = o.hotspot;
+    if o.netd.is_some() {
+        cfg.mock = false;
+        cfg.netd_socket = o.netd;
+    }
     if let Some(speed) = o.performance {
         cfg.enable_performance(camweb::v1::performance::PerfdCfg {
             socket: dir.path().join("perfd.sock"),
@@ -199,6 +223,9 @@ pub fn test_server_opts(o: Opts) -> TestServer {
     if let Some(l) = o.screen {
         cfg.screen = l;
     }
+    if let Some(u) = o.updater {
+        cfg.enable_updater(u);
+    }
     cfg.display_file = Some(dir.path().join("display.json"));
     // Absent until a test writes it, as on today's camera (see [`TestServer::voice_builtin`]).
     cfg.voice_builtin = Some(dir.path().join("pkg-voice-en.dttvoice"));
@@ -213,7 +240,11 @@ pub fn test_server_opts(o: Opts) -> TestServer {
             let live = LiveManager::new(md.clone(), false, o.max_viewers);
             let state =
                 Arc::new(AppState::new(md.clone(), Some(md.clone()), live, cfg).expect("state"));
-            camweb::v1::mockrec::init(&state.v1);
+            // A card made elsewhere is served as it is: the mock recorder's start-up would add
+            // its own thumbnails and re-sign the Event manifests with its key.
+            if !external_card {
+                camweb::v1::mockrec::init(&state.v1);
+            }
             camweb::v1::events::start(state.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
@@ -324,6 +355,20 @@ impl TestServer {
             all.push(("X-Camweb", "1"));
         }
         request(self.addr, method, path, &all, body)
+    }
+}
+
+/// A listing asked for until `n` of its clips have a length: the camera reads those it does not
+/// know after the answer (API.md §8.2).
+pub fn files_with_lengths(c: &ApiClient, q: &FilesQuery, n: usize) -> FilesPage {
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        let page = c.files(q).expect("files");
+        if page.items.iter().filter(|i| i.duration_s.is_some()).count() >= n {
+            return page;
+        }
+        assert!(Instant::now() < until, "lengths missing: {page:#?}");
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

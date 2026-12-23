@@ -40,7 +40,13 @@ svgtypes = { version = "0.16.2", optional = true }
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"], optional = true }
 
 [features]
-default = []
+default = ["lab"]
+# The bench subcommands of the binary (`sim`, `live-probe`, `mi-probe`, `rear-probe`,
+# `hw-test`, `ab-test`, `ab-crops`). The library is the same with and without: only the match
+# arms of src/main.rs depend on it, and the linker drops what nothing calls any more. On by
+# default (tests, the host simulator, the card binary); images without lab access are built
+# without it (os/build.sh).
+lab = []
 # S7: per-fragment ChaCha20-Poly1305 for clips (design prototype, off by default).
 encryption = ["dep:chacha20poly1305", "dep:hkdf"]
 # The SigmaStar MI backend: dlopens the camera's MI libraries (README, "SigmaStar integration").

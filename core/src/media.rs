@@ -534,6 +534,65 @@ impl fmt::Display for MediaPath {
     }
 }
 
+/// Where the fragments of a fragmented MP4 recording are (`GET /api/v1/index/{path}`, API.md
+/// §8.8): enough to make it seekable and to fetch any part of it first. Times are the video
+/// track's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ClipIndex {
+    /// Bytes of the file.
+    pub size: u64,
+    /// The `ETag` its download has; `None` while it is still being written.
+    pub etag: Option<String>,
+    /// Bytes before the first fragment (`ftyp` and `moov`).
+    pub init_size: u64,
+    /// Id of the video track.
+    pub track_id: u32,
+    /// Ticks a second.
+    pub timescale: u32,
+    /// The whole fragments, in file order. One that is cut off at the end is left out.
+    pub fragments: Vec<ClipFragment>,
+}
+
+/// One `moof` with its `mdat`, and what else comes before the next `moof`. In JSON an array:
+/// `[offset, size, start, duration, key]`, `key` as [`ClipFragment::key`] (`null` for `None`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "FragmentRow", into = "FragmentRow")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ClipFragment {
+    /// First byte in the file.
+    pub offset: u64,
+    /// Bytes.
+    pub size: u64,
+    /// Decode time of its first sample, in ticks.
+    pub start: u64,
+    /// Length in ticks.
+    pub duration: u64,
+    /// Ticks from its start to its first key frame, where a player can start; `None` without one.
+    /// A recorder that cuts fragments by time has them anywhere in a fragment.
+    pub key: Option<u64>,
+}
+
+type FragmentRow = (u64, u64, u64, u64, Option<u64>);
+
+impl From<FragmentRow> for ClipFragment {
+    fn from((offset, size, start, duration, key): FragmentRow) -> Self {
+        Self {
+            offset,
+            size,
+            start,
+            duration,
+            key,
+        }
+    }
+}
+
+impl From<ClipFragment> for FragmentRow {
+    fn from(f: ClipFragment) -> Self {
+        (f.offset, f.size, f.start, f.duration, f.key)
+    }
+}
+
 /// One accepted GPS fix, in the units of API.md §8.6 (the log's own units are converted when
 /// the line is parsed).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -718,6 +777,39 @@ pub fn downsample<T: Clone>(points: &[T], max: usize) -> Vec<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clip_index_json() {
+        let ix = ClipIndex {
+            size: 900,
+            etag: Some("\"900-1\"".into()),
+            init_size: 100,
+            track_id: 1,
+            timescale: 90_000,
+            fragments: vec![
+                ClipFragment {
+                    offset: 100,
+                    size: 500,
+                    start: 45_000,
+                    duration: 45_000,
+                    key: Some(3000),
+                },
+                ClipFragment {
+                    offset: 600,
+                    size: 300,
+                    start: 90_000,
+                    duration: 45_000,
+                    key: None,
+                },
+            ],
+        };
+        let text = serde_json::to_string(&ix).unwrap();
+        assert_eq!(
+            text,
+            r#"{"size":900,"etag":"\"900-1\"","init_size":100,"track_id":1,"timescale":90000,"fragments":[[100,500,45000,45000,3000],[600,300,90000,45000,null]]}"#
+        );
+        assert_eq!(serde_json::from_str::<ClipIndex>(&text).unwrap(), ix);
+    }
 
     #[test]
     fn media_paths() {

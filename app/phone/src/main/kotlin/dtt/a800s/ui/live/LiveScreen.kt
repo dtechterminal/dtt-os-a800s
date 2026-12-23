@@ -1,8 +1,5 @@
 package dtt.a800s.ui.live
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.os.Handler
 import android.os.Looper
@@ -69,9 +66,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.camera.CameraSide
@@ -85,13 +79,17 @@ import androidx.lifecycle.repeatOnLifecycle
 import dtt.a800s.ui.common.Badge
 import dtt.a800s.ui.common.BoardIcons
 import dtt.a800s.ui.common.DttIcons
+import dtt.a800s.ui.common.ImmersiveWhile
 import dtt.a800s.ui.common.JpegImage
 import dtt.a800s.ui.common.PictureIconButton
 import dtt.a800s.ui.common.OfflinePictureNote
 import dtt.a800s.ui.common.PicturePill
+import dtt.a800s.ui.common.findActivity
 import dtt.a800s.ui.common.rememberUserGate
 import dtt.a800s.ui.haptics.HapticEvent
+import dtt.a800s.ui.haptics.HapticOutcomes
 import dtt.a800s.ui.haptics.rememberHaptics
+import dtt.a800s.ui.haptics.toggle
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.DttTheme
 import dtt.a800s.ui.theme.LocalFixedColors
@@ -127,6 +125,7 @@ private fun LiveContent(vm: LiveViewModel, onBack: () -> Unit) {
         onStopOrDispose { vm.setForeground(false) }
     }
     LaunchedEffect(vm) { vm.messages.collect { snackbar.showSnackbar(it) } }
+    HapticOutcomes(vm.outcomes)
     LivePlatformEffects(vm, ui)
     val mainName = if (ui.main == CameraSide.FRONT) "Front" else "Rear"
     val pipName = if (ui.main == CameraSide.FRONT) "Rear" else "Front"
@@ -183,10 +182,7 @@ private fun LiveContent(vm: LiveViewModel, onBack: () -> Unit) {
                 PictureIconButton(
                     if (landscape) DttIcons.ExitFullScreen else DttIcons.FullScreen,
                     if (landscape) "Leave full screen" else "Full screen, landscape",
-                    {
-                        haptics.perform(HapticEvent.Press)
-                        orientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                    },
+                    { orientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE },
                     iconSize = 20.dp,
                 )
             }
@@ -222,7 +218,7 @@ private fun LiveContent(vm: LiveViewModel, onBack: () -> Unit) {
                 },
                 onLock = { haptics.perform(HapticEvent.Press); vm.lockClip() },
                 onMic = { on ->
-                    haptics.perform(if (on) HapticEvent.ToggleOn else HapticEvent.ToggleOff)
+                    haptics.toggle(on)
                     gate.check(if (on) "Turn the camera's mic on" else "Turn the camera's mic off") { vm.setMic(on) }
                 },
             )
@@ -446,22 +442,3 @@ private fun LiveSurface(vm: LiveViewModel, modifier: Modifier) {
 }
 
 private val mainHandler = Handler(Looper.getMainLooper())
-
-/** Hides the status and navigation bars while [on] (landscape video); a swipe shows them briefly. */
-@Composable
-private fun ImmersiveWhile(on: Boolean) {
-    val view = LocalView.current
-    val activity = LocalContext.current.findActivity() ?: return
-    DisposableEffect(on) {
-        val controller = WindowCompat.getInsetsController(activity.window, view)
-        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (on) controller.hide(WindowInsetsCompat.Type.systemBars()) else controller.show(WindowInsetsCompat.Type.systemBars())
-        onDispose { controller.show(WindowInsetsCompat.Type.systemBars()) }
-    }
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
-}

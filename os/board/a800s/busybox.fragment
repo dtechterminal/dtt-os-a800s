@@ -37,3 +37,5 @@
 CONFIG_UDHCPD=y
 # CONFIG_FEATURE_UDHCPD_WRITE_LEASES_EARLY is not set
 CONFIG_UDHCPC=y
+# The card formatter recorderd runs for the app's Format card (format_sd): /sbin/mkdosfs.
+CONFIG_MKDOSFS=y

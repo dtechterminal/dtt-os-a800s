@@ -3,7 +3,7 @@
 //! ```text
 //! perfd run [--sd DIR] [--socket P] [--gps-socket P] [--recorder-socket P|none]
 //!             [--powerd-socket P|none] [--settings F|none] [--socket-mode 660 --socket-group G]
-//!             [--accel on|off] [--sidecars on|off] [--clock-offset-s N] [--idle-exit-s N]
+//!             [--accel on|off] [--sidecars on|off] [--clock-offset-s N] [--zone-file P|none] [--idle-exit-s N]
 //!                                             the daemon; `run` is required: a bare `perfd`
 //!                                             prints usage (it once started the daemon against
 //!                                             cardv's mux when only a check was meant).
@@ -51,7 +51,7 @@ extern "C" fn on_stop(_: libc::c_int) {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: perfd run|ctl|sim|gps|mux|accel [--uart P] [--sd D] [--socket P] [--gps-socket P] [--recorder-socket P|none] [--powerd-socket P|none] [--socket-mode OCT] [--socket-group G] [--accel on|off] [--sidecars on|off] [--clock-offset-s N] [--idle-exit-s N] [--speed X] [--rate HZ] [--seconds N] [--mode M] [--alternate M1,M2] [--every S] [--log F] [--pcas BODY]"
+        "usage: perfd run|ctl|sim|gps|mux|accel [--uart P] [--sd D] [--socket P] [--gps-socket P] [--recorder-socket P|none] [--powerd-socket P|none] [--socket-mode OCT] [--socket-group G] [--accel on|off] [--sidecars on|off] [--clock-offset-s N] [--zone-file P|none] [--idle-exit-s N] [--speed X] [--rate HZ] [--seconds N] [--mode M] [--alternate M1,M2] [--every S] [--log F] [--pcas BODY]"
     );
     ExitCode::from(2)
 }
@@ -96,6 +96,7 @@ pub(crate) fn main() -> ExitCode {
                 Err(_) => return usage(),
             },
             "socket-group" => o.socket_group = Some(v.clone()),
+            "zone-file" => o.zone_file = (v != "none").then(|| PathBuf::from(v)),
             "clock-offset-s" => match v.parse() {
                 Ok(n) => o.clock_offset_s = n,
                 Err(_) => return usage(),
@@ -239,7 +240,9 @@ fn mux(uart: PathBuf, socket: PathBuf, seconds: u64) -> ExitCode {
     );
     let end = Instant::now() + Duration::from_secs(seconds);
     while !STOP.load(Ordering::Relaxed) && Instant::now() < end {
-        m.step(200);
+        if m.step(200) {
+            std::thread::sleep(m.batch());
+        }
     }
     m.put_back();
     ExitCode::SUCCESS

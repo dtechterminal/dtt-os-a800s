@@ -62,16 +62,20 @@ object JoinRetry {
     }
 
     /**
-     * [previous] is the reason of the attempt before, if it failed too. One refused passphrase
-     * can be a dropped handshake; two in a row mean the phone's copy is wrong, and every further
-     * try would be refused the same way.
+     * [refusedForS]: how long every attempt has ended in a refused passphrase, 0 at the first. A
+     * camera that has just started refuses the right passphrase too: its hotspot cannot do the
+     * handshake before it has collected random numbers, and Android reports the same reason. So
+     * only refusals over a whole minute mean that the phone's copy is wrong.
      */
-    fun next(failure: JoinFailure?, previous: JoinFailure?): Next = when (failure) {
-        JoinFailure.AUTHENTICATION -> if (previous == JoinFailure.AUTHENTICATION) Next.WAIT_FOR_PAIRING else Next.RETRY
+    fun next(failure: JoinFailure?, refusedForS: Long): Next = when (failure) {
+        JoinFailure.AUTHENTICATION -> if (refusedForS >= WRONG_AFTER_S) Next.WAIT_FOR_PAIRING else Next.RETRY
         // The user said no to Android's dialog: asking again on our own would just nag.
         JoinFailure.USER_REJECT -> Next.WAIT_FOR_USER
         else -> Next.RETRY
     }
+
+    /** Refusals for this long, with no other result between them, are a wrong passphrase. */
+    const val WRONG_AFTER_S = 60L
 
     /**
      * Whether a new start ends a stop. The user's own Connect ends either; a car trigger (a new
@@ -83,8 +87,9 @@ object JoinRetry {
 
 /** What the app says about a failed join (Home, the other screens' note, the notification, the widget). */
 object JoinFailureWords {
-    fun title(f: JoinFailure): String = when (f) {
-        JoinFailure.AUTHENTICATION -> "Wrong camera Wi-Fi password"
+    /** [retrying]: the loop still tries, so a refusal may be a camera that is still starting. */
+    fun title(f: JoinFailure, retrying: Boolean): String = when (f) {
+        JoinFailure.AUTHENTICATION -> if (retrying) "The camera's Wi-Fi isn't ready yet" else "Wrong camera Wi-Fi password"
         JoinFailure.NOT_FOUND -> "Camera Wi-Fi not found"
         JoinFailure.USER_REJECT -> "Connection cancelled"
         JoinFailure.IP_PROVISIONING -> "No address from the camera"
@@ -94,15 +99,15 @@ object JoinFailureWords {
     }
 
     /** One line: the notification's text, the widget, Home's status line. */
-    fun short(f: JoinFailure): String = when (f) {
-        JoinFailure.AUTHENTICATION -> "Wrong camera Wi-Fi password — pair again"
+    fun short(f: JoinFailure, retrying: Boolean): String = when (f) {
+        JoinFailure.AUTHENTICATION -> if (retrying) title(f, true) else "Wrong camera Wi-Fi password — pair again"
         JoinFailure.NOT_FOUND -> "Camera not in range, or off"
         JoinFailure.USER_REJECT -> "Cancelled — tap Connect to try again"
-        else -> title(f)
+        else -> title(f, retrying)
     }
 
     fun detail(f: JoinFailure, retrying: Boolean): String = when (f) {
-        JoinFailure.AUTHENTICATION -> if (retrying) "The camera's Wi-Fi refused the password. Trying once more."
+        JoinFailure.AUTHENTICATION -> if (retrying) "The camera's Wi-Fi refused the phone, as it does while the camera is still starting. Trying again."
         else "The camera's Wi-Fi refused the password this phone has (it changes when the camera forgets all phones). Pair again to get the current one."
         JoinFailure.NOT_FOUND -> Offline.NOT_REACHED
         JoinFailure.USER_REJECT -> "You cancelled Android's request to join the camera's Wi-Fi. The app won't ask again until you tap Connect."
@@ -117,6 +122,6 @@ object JoinFailureWords {
         JoinFailure.AUTHENTICATION -> "The camera's Wi-Fi refused the password."
         JoinFailure.NOT_FOUND -> "The camera's Wi-Fi isn't in range."
         JoinFailure.USER_REJECT -> "Android's connection request was cancelled."
-        else -> title(f) + "."
+        else -> title(f, retrying = false) + "."
     }
 }

@@ -7,17 +7,19 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
-import android.util.Log
 import dtt.a800s.DttApp
 import dtt.a800s.camera.CameraEvent
 import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.LiveFrame
 import dtt.a800s.connection.CameraConnectionService
 import dtt.a800s.connection.Want
+import dtt.a800s.diag.AppLog
 import dtt.a800s.live.LiveFrameSink
+import dtt.a800s.live.holdingWifiForLive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -25,6 +27,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -42,6 +45,7 @@ class LiveBridgeProvider : ContentProvider() {
     private val container get() = (context!!.applicationContext as DttApp).container
     private val zone: ZoneId get() = ZoneId.systemDefault()
     private var open = 0
+    private val latestFeed = LatestFeed()
 
     override fun onCreate(): Boolean = true
 
@@ -56,12 +60,12 @@ class LiveBridgeProvider : ContentProvider() {
         hold(true)
         pipe.scope.launch {
             launch { while (true) { delay(LiveWire.PING_MS); pipe.send(LiveWire.Rec.Ping) } }
-            if (side != null) feed(side, pipe) else session(pipe)
+            if (side != null) feed(side, pipe, coroutineContext.job) else session(pipe, LiveWire.versionOf(uri.query))
         }.invokeOnCompletion {
             pipe.close()
             hold(false)
         }
-        Log.i(TAG, "open $path by ${callingPackage}")
+        AppLog.i(TAG, "open $path by ${callingPackage}")
         return read
     }
 
@@ -72,12 +76,17 @@ class LiveBridgeProvider : ContentProvider() {
         return Bundle().apply { putString(LiveWire.TEXT, text ?: "The camera didn't answer") }
     }
 
-    /** One live view: the same feed (reconnect and heat rules) the car app ran in-process before. */
-    private suspend fun feed(side: CameraSide, pipe: Pipe): Unit = kotlinx.coroutines.coroutineScope {
+    /**
+     * One live view: the same feed (reconnect and heat rules) the car app ran in-process before.
+     * It counts as open before the one it replaces has ended, so [openFeeds] never touches 0 on a
+     * camera switch and nothing on the phone takes the free slot meanwhile.
+     */
+    private suspend fun feed(side: CameraSide, pipe: Pipe, job: Job): Unit = kotlinx.coroutines.coroutineScope {
         openFeeds.update { it + 1 }
-        coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { openFeeds.update { it - 1 } }
+        coroutineContext.job.invokeOnCompletion { openFeeds.update { it - 1 } }
+        latestFeed.takeOver(job)
         val session = container.connection
-        val feed = RearViewFeed(session, container.repository, object : LiveFrameSink {
+        val feed = RearViewFeed(session, container.repository.holdingWifiForLive(container.liveWifi, "car live"), object : LiveFrameSink {
             override fun onFrame(frame: LiveFrame) = pipe.send(LiveWire.Rec.Frame(frame))
             override fun stop() = pipe.send(LiveWire.Rec.SinkStop)
         })
@@ -91,10 +100,20 @@ class LiveBridgeProvider : ContentProvider() {
         feed.run(flowOf(true))
     }
 
-    /** The car session: alerts and toasts, as the in-process car app posted them before. */
-    private suspend fun session(pipe: Pipe): Unit = kotlinx.coroutines.coroutineScope {
+    /**
+     * The car session: alerts and toasts, as the in-process car app posted them before, and for
+     * readers of [LiveWire.VERSION] 2 the overlay's camera state ([CarOverlay]).
+     */
+    private suspend fun session(pipe: Pipe, version: Int): Unit = kotlinx.coroutines.coroutineScope {
         val session = container.connection
-        if (session.paired.value != null) CameraConnectionService.start(context!!, "android_auto_session")
+        if (container.connectionManager.pairedNow() != null) CameraConnectionService.start(context!!, "android_auto_session")
+        if (version >= 2) {
+            launch {
+                combine(session.connection, session.state) { c, s -> CarOverlay.of(c, s) }
+                    .distinctUntilChanged()
+                    .collect { pipe.send(it) }
+            }
+        }
         val disconnect = DisconnectAlerter(this, DISCONNECT_GRACE_MS, { pipe.send(LiveWire.Rec.Alert(it)) }, { pipe.send(LiveWire.Rec.Cancel(it)) })
         launch { session.connection.collect(disconnect::onConnection) }
         launch {

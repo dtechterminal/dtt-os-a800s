@@ -15,8 +15,8 @@ use serde_json::{Map, Value, json};
 use super::http::{ApiError, HResult, invalid_value, json as json_resp, not_found, ok, parse_body};
 use super::store::{self, Prefs};
 use super::{V1, ctx_of, recorder, require_auth, speedcams, watermark};
-use crate::hotspot::HotspotInfo;
-use crate::live::{LiveCtl, LiveError, SESSION_LIMIT, WRITE_TIMEOUT, handle_live};
+use crate::hotspot::{HotspotInfo, Reset};
+use crate::live::{LiveCtl, LiveError, SESSION_LIMIT, StopReason, WRITE_TIMEOUT, handle_live};
 use crate::logx::log;
 use crate::router::{BoxFut, Params, Req};
 use crate::settings::Setting;
@@ -45,11 +45,14 @@ pub fn new_passphrase() -> String {
     out
 }
 
-/// The current hotspot from the [`crate::hotspot::HotspotSource`], with a passphrase rotated
-/// by this camweb (mock, or *Forget all* with `network`) taking precedence.
+/// The current hotspot from the [`crate::hotspot::HotspotSource`]. Only the mock has a
+/// passphrase of its own: on the camera hostapd runs with netd's, whatever an older camweb left
+/// in the prefs.
 pub fn hotspot(v1: &V1, g: &super::Inner) -> HotspotInfo {
     let mut h = v1.hotspot.info();
-    if let Some(p) = &g.prefs.hotspot_passphrase {
+    if v1.cfg.mock
+        && let Some(p) = &g.prefs.hotspot_passphrase
+    {
         h.passphrase = p.clone();
     }
     h
@@ -59,6 +62,7 @@ pub fn hotspot(v1: &V1, g: &super::Inner) -> HotspotInfo {
 
 /// `GET /api/v1/status`.
 pub fn status(s: &AppState, _: &Req) -> HResult {
+    super::events::fresh_blocking(&s.v1);
     ok(&s.v1.full_status())
 }
 
@@ -111,40 +115,39 @@ pub fn live(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFut 
         if cam != "front" && cam != "rear" {
             return Err(not_found("camera is front or rear"));
         }
-        let heat_step = {
+        super::events::fresh(&s.v1).await;
+        let rear = cam == "rear";
+        let rear_state = |g: &super::Inner| -> Option<String> {
+            g.hub.status.cameras.as_ref()?.rear.as_ref()?.state.clone()
+        };
+        let check = {
             let s = s.clone();
             move || {
                 let g = s.v1.lock();
-                g.hub
-                    .status
-                    .thermal
-                    .as_ref()
-                    .and_then(|t| t.step)
-                    .unwrap_or(0)
+                let hot = g.hub.status.thermal.as_ref().and_then(|t| t.step) >= Some(2);
+                if hot {
+                    Some(StopReason::Heat)
+                // Only `absent`, not every fault: recorderd ends the stream of a camera it
+                // restarts (`no_signal`) itself, and the client may ask again sooner then.
+                } else if rear && rear_state(&g).as_deref() == Some("absent") {
+                    Some(StopReason::CameraLost)
+                } else {
+                    None
+                }
             }
         };
-        if heat_step() >= 2 {
+        if check() == Some(StopReason::Heat) {
             return Err(
                 ApiError::new(503, "heat", "live view is off while the camera is hot")
                     .retry_after(60),
             );
         }
-        let rear_absent = {
-            let g = s.v1.lock();
-            g.hub
-                .status
-                .cameras
-                .as_ref()
-                .and_then(|c| c.rear.as_ref())
-                .and_then(|r| r.state.as_deref())
-                .is_some_and(|st| st != "ok")
-        };
-        if cam == "rear" && rear_absent {
+        if rear && rear_state(&s.v1.lock()).is_some_and(|st| st != "ok") {
             return Err(camera_unavailable("the rear camera is not connected"));
         }
         let ctl = LiveCtl {
             cancel: s.v1.cancel_rx(&auth.kid),
-            heat: Arc::new(move || heat_step() >= 2),
+            check: Arc::new(check),
             limit: SESSION_LIMIT,
             write_timeout: WRITE_TIMEOUT,
         };
@@ -208,6 +211,11 @@ fn watermark_schema() -> Value {
 
 /// `GET /api/v1/settings`.
 pub fn settings(s: &AppState, _: &Req) -> HResult {
+    ok(&settings_doc(s)?)
+}
+
+/// The settings document of `GET /api/v1/settings`: `{"schema", "values"}`.
+pub fn settings_doc(s: &AppState) -> Result<Value, ApiError> {
     s.v1.need("settings")?;
     if let Some(r) = recorder::of(s) {
         // recorderd's own settings (its burn-in replaces the clip watermark), plus camweb's.
@@ -220,7 +228,7 @@ pub fn settings(s: &AppState, _: &Req) -> HResult {
             if web { "ON" } else { "OFF" }.into(),
         );
         speedcam_settings(s, &mut schema, &mut values);
-        return ok(&json!({"schema": schema, "values": values}));
+        return Ok(json!({"schema": schema, "values": values}));
     }
     let dump = s
         .dev
@@ -246,7 +254,7 @@ pub fn settings(s: &AppState, _: &Req) -> HResult {
         on_off_str(watermark::is_on(&s.v1.cfg.data_dir)).into(),
     );
     speedcam_settings(s, &mut schema, &mut values);
-    ok(&json!({"schema": schema, "values": values}))
+    Ok(json!({"schema": schema, "values": values}))
 }
 
 /// The speed-camera settings (camweb's own, read by speedcamd, whichever recorder runs).
@@ -333,7 +341,22 @@ fn patch_recorderd(
             "" => "camweb".to_owned(),
             k => format!("camweb:{k}"),
         };
+        // A changed anti-flicker is someone's choice: the phone's country stops setting it.
+        let flicker = values
+            .get(super::mains::RECORDERD_ID)
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let old_flicker = flicker.as_ref().and_then(|_| {
+            recorder::settings_get(r).ok().and_then(|(_, v)| {
+                v.get(super::mains::RECORDERD_ID)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+        });
         let v = recorder::settings_patch(r, values, &who)?;
+        if let Some(f) = &flicker {
+            super::mains::chosen(s, old_flicker.as_deref(), f);
+        }
         if let Some(a) = v.get("applied").and_then(Value::as_object) {
             applied.extend(a.clone());
         }
@@ -437,6 +460,10 @@ pub fn patch_settings(s: &AppState, req: &Req) -> HResult {
         }
     }
     for (id, val) in plan {
+        if id == super::mains::CARDV_ID {
+            let old = s.dev.nv_get(0, "Camera.Menu.Flicker").ok();
+            super::mains::chosen(s, old.as_deref().map(str::trim), &val);
+        }
         if id == WEB_ON_HOME_WIFI {
             s.v1.lock().prefs.web_on_home_wifi = val == "ON";
             s.v1.save_prefs();
@@ -530,6 +557,10 @@ pub fn action(s: &AppState, req: &Req) -> HResult {
             .fifo(cmd)
             .map_err(|e| super::http::internal(format!("recorder: {e}")))
     };
+    if name == "format_sd" {
+        // A file open here would keep the card from being unmounted.
+        s.v1.lengths.close_for_format();
+    }
     if let Some(r) = recorder::of(s)
         && matches!(name, "record_start" | "record_stop" | "photo" | "format_sd")
     {
@@ -541,15 +572,17 @@ pub fn action(s: &AppState, req: &Req) -> HResult {
         "photo" => fifo("capture")?,
         "format_sd" => fifo("app 14")?,
         "reboot" => {
-            s.v1.lock().hub.close_all(close_code::SHUTDOWN);
             s.v1.flush_last_seen();
-            let dev = s.dev.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(1));
-                if let Err(e) = dev.reboot() {
-                    log(&format!("reboot: {e}"));
-                }
-            });
+            // Asked first: a refusal is this request's answer, and the clients stay connected.
+            if let Err(e) = s.dev.reboot() {
+                log(&format!("reboot: {e}"));
+                return Err(ApiError::new(
+                    503,
+                    "unavailable",
+                    "the camera did not restart",
+                ));
+            }
+            s.v1.lock().hub.close_all(close_code::SHUTDOWN);
             return Ok(json_resp(StatusCode::ACCEPTED, &json!({"ok": true})));
         }
         "factory_reset" => {
@@ -563,7 +596,7 @@ pub fn action(s: &AppState, req: &Req) -> HResult {
                 }
                 None => fifo("FactoryReset 0")?,
             }
-            factory_reset(&s.v1);
+            return ok(&factory_reset(&s.v1, req.ctx.kid()));
         }
         _ => return Err(not_found("unknown action")),
     }
@@ -571,46 +604,60 @@ pub fn action(s: &AppState, req: &Req) -> HResult {
 }
 
 /// Erases `/data` and starts over with a new identity: every key and session is gone, and the
-/// built-in voice pack speaks again.
-pub fn factory_reset(v1: &V1) {
+/// built-in voice pack speaks again. Then netd changes the Wi-Fi password and forgets the home
+/// network; the keys are gone also when it does not. Returns the answer (API.md §10.2).
+/// `caller`: the client that asked keeps its event socket until netd is done, because the app
+/// leaves the camera's Wi-Fi once that closes, and would miss the answer.
+pub fn factory_reset(v1: &V1, caller: &str) -> Value {
     if let Err(e) = v1.store.erase() {
         log(&format!("factory reset: {e}"));
     }
     super::voice::factory_reset(v1);
     v1.speedcams.erase();
-    let identity = match store::load_identity(&v1.store) {
-        Ok(i) => i,
-        Err(e) => {
-            log(&format!("factory reset: new identity: {e}"));
-            return;
-        }
-    };
+    let identity = store::load_identity(&v1.store)
+        .inspect_err(|e| log(&format!("factory reset: new identity: {e}")))
+        .ok();
     let snap = {
         let mut g = v1.lock();
-        let kids: Vec<String> = g.clients.iter().map(|c| c.kid.clone()).collect();
-        for k in &kids {
-            v1.cancel_kid(&mut g, k);
+        for c in std::mem::take(&mut g.clients) {
+            if c.kid != caller {
+                v1.cancel_kid(&mut g, &c.kid);
+            }
         }
-        g.hub.close_all(close_code::REVOKED);
-        g.clients.clear();
         g.verifier.keys_mut().active.clear();
-        g.pairing = dtt_core::pairing::PairingServer::new(identity.camera_id.clone());
-        g.identity = identity;
+        if let Some(i) = identity {
+            g.identity = i;
+        }
+        g.pairing = dtt_core::pairing::PairingServer::new(g.identity.camera_id.clone());
         g.login = None;
         g.hub.clear_history();
         let keep_os = (g.prefs.os_version.clone(), g.prefs.update_counter);
         g.prefs = Prefs {
-            hotspot_passphrase: v1.cfg.mock.then(new_passphrase),
+            hotspot_passphrase: g.prefs.hotspot_passphrase.take().filter(|_| v1.cfg.mock),
             os_version: keep_os.0,
             update_counter: keep_os.1,
+            // The zone stays, as the clock does (the zone file is not a key or a setting); so
+            // does the country (the settings, a chosen anti-flicker with them, are erased).
+            utc_offset_s: g.prefs.utc_offset_s,
+            country: g.prefs.country.clone(),
             ..Prefs::default()
         };
         v1.rotate_epoch(&mut g, "clock_set");
         v1.prefs_snapshot(&mut g)
     };
     v1.save(store::PREFS_FILE, snap);
-    v1.save_clients();
+    let saved = v1.save_clients();
     log("factory reset: /data erased, new camera identity");
+    let r = reset_hotspot(v1, true, RESET_APPLY_S);
+    {
+        let mut g = v1.lock();
+        v1.cancel_kid(&mut g, caller);
+        g.hub.close_all(close_code::REVOKED);
+    }
+    revoked(
+        saved,
+        json!({"ok": true, "rotated": r.rotated, "home_cleared": r.home_cleared}),
+    )
 }
 
 // -------------------------------------------------------------------- time
@@ -622,6 +669,9 @@ struct TimeReq {
     utc_offset_s: i64,
     #[serde(default = "phone")]
     source: String,
+    /// The phone's country (ISO 3166-1 alpha-2): the anti-flicker follows its mains.
+    #[serde(default)]
+    country: Option<String>,
 }
 
 fn phone() -> String {
@@ -640,12 +690,32 @@ pub fn set_time(s: &AppState, req: &Req) -> HResult {
     if !matches!(b.source.as_str(), "phone" | "gps" | "ntp") {
         return Err(invalid_value("source is phone, gps or ntp"));
     }
-    // Phase 1: the system clock holds local time, within the stock 2020-2037 limit.
-    let local = utc + b.utc_offset_s;
-    let c = civil_from_unix(local);
-    if !(2020..=2037).contains(&c.year) {
+    // The system clock holds UTC (CONTRACTS "Camera clock"); local time (cardv's names) stays
+    // within the stock 2020-2037 limit.
+    if !(2020..=2037).contains(&civil_from_unix(utc + b.utc_offset_s).year) {
         return Err(invalid_value("the camera supports 2020-2037"));
     }
+    let country = match b.country.as_deref() {
+        None => None,
+        Some(c) => Some(
+            dtt_core::mains::country_code(c)
+                .ok_or_else(|| invalid_value("country is an ISO 3166-1 two-letter code"))?,
+        ),
+    };
+    if let Some(cc) = country {
+        let changed = {
+            let mut g = v1.lock();
+            let changed = g.prefs.country.as_deref() != Some(cc.as_str());
+            g.prefs.country = Some(cc);
+            changed
+        };
+        if changed {
+            v1.save_prefs();
+        }
+        // Each time, not only on a change: the recorder may have been switched meanwhile.
+        super::mains::apply(s);
+    }
+    let c = civil_from_unix(utc);
     let snap = {
         let mut g = v1.lock();
         let disciplined = v1.time_valid(&g) && g.prefs.time_source.as_deref() == Some("gps");
@@ -654,9 +724,9 @@ pub fn set_time(s: &AppState, req: &Req) -> HResult {
             return ok(&json!({"time": v1.now_str(&g), "epoch": g.verifier.epoch()}));
         }
         v1.dev
-            .set_clock(local, &c.date_time())
+            .set_clock(utc, &c.date_time())
             .map_err(|e| super::http::internal(format!("set clock: {e}")))?;
-        g.prefs.utc_offset_s = b.utc_offset_s;
+        v1.set_zone(&mut g, b.utc_offset_s);
         g.prefs.time_source = Some(b.source.clone());
         g.prefs.time_boot_id = Some(v1.boot_id.clone());
         v1.rotate_epoch(&mut g, "clock_set");
@@ -749,17 +819,43 @@ pub fn rotate(s: &AppState, req: &Req) -> HResult {
             "only on the camera hotspot",
         ));
     }
-    let p = rotate_passphrase(v1);
-    ok(&json!({"passphrase": p, "apply_in_s": 10}))
+    if !reset_hotspot(v1, false, ROTATE_APPLY_S).rotated {
+        return Err(ApiError::new(
+            503,
+            "unavailable",
+            "the Wi-Fi password did not change",
+        ));
+    }
+    let p = hotspot(v1, &v1.lock()).passphrase;
+    ok(&json!({"passphrase": p, "apply_in_s": ROTATE_APPLY_S}))
 }
 
-/// New hotspot passphrase (stored for `netd`).
-pub fn rotate_passphrase(v1: &V1) -> String {
-    let p = new_passphrase();
-    v1.lock().prefs.hotspot_passphrase = Some(p.clone());
-    v1.save_prefs();
-    log("hotspot passphrase rotated");
-    p
+/// Seconds until the hotspot takes a new passphrase, so that the answer still gets out over the
+/// old one: `network/hotspot/rotate`, a factory reset, and *Forget all*, whose answer goes to
+/// the camera's own screen (the phones' event sockets still close properly).
+const ROTATE_APPLY_S: u64 = 10;
+const RESET_APPLY_S: u64 = 5;
+const FORGET_APPLY_S: u64 = 2;
+
+/// Has netd give the hotspot a new passphrase and, with `clear_home`, forget the home network.
+/// netd owns both and saves them first; camweb keeps no copy. The mock has only its prefs.
+fn reset_hotspot(v1: &V1, clear_home: bool, apply_in_s: u64) -> Reset {
+    let r = if v1.cfg.mock {
+        v1.lock().prefs.hotspot_passphrase = Some(new_passphrase());
+        v1.save_prefs();
+        Reset {
+            rotated: true,
+            home_cleared: clear_home,
+        }
+    } else {
+        v1.hotspot.reset(clear_home, apply_in_s)
+    };
+    log(if r.rotated {
+        "the hotspot has a new passphrase"
+    } else {
+        "the hotspot passphrase was not changed"
+    });
+    r
 }
 
 // ----------------------------------------------------------------- clients
@@ -785,13 +881,12 @@ pub fn clients(s: &AppState, req: &Req) -> HResult {
 }
 
 /// Revokes a key or session: closes its sockets, streams and downloads, records the event.
-/// Returns false if `kid` was not known.
-pub fn revoke_kid(v1: &V1, kid: &str) -> bool {
+/// `None` if `kid` was not known, else whether the client table without it is on flash. That is
+/// the result of this write, not `last_seen_dirty`: any other client's request sets that too.
+pub fn revoke_kid(v1: &V1, kid: &str) -> Option<bool> {
     let (snap, ev) = {
         let mut g = v1.lock();
-        let Some(i) = g.clients.iter().position(|c| c.kid == kid) else {
-            return false;
-        };
+        let i = g.clients.iter().position(|c| c.kid == kid)?;
         let c = g.clients.remove(i);
         g.verifier.keys_mut().active.remove(kid);
         v1.cancel_kid(&mut g, kid);
@@ -807,22 +902,32 @@ pub fn revoke_kid(v1: &V1, kid: &str) -> bool {
         );
         (v1.clients_snapshot(&mut g), ev)
     };
-    v1.save(store::CLIENTS_FILE, snap);
+    let saved = v1.save(store::CLIENTS_FILE, snap);
     if let Some(e) = ev {
         v1.append_history(&e);
     }
     log(&format!("revoked {kid}"));
-    true
+    Some(saved)
+}
+
+/// The answer to a revocation: with `"saved": false` when `/data` could not be written. The key
+/// is refused from now on, but would work again after a restart unless a later try saves it
+/// ([`V1::flush_last_seen`], every 5 minutes).
+pub fn revoked(saved: bool, mut answer: Value) -> Value {
+    if !saved {
+        answer["saved"] = false.into();
+    }
+    answer
 }
 
 /// `DELETE /api/v1/clients/{kid}`.
 pub fn revoke(s: &AppState, req: &Req) -> HResult {
     s.v1.need("clients")?;
     let kid = req.params.get("kid");
-    if !revoke_kid(&s.v1, kid) {
+    let Some(saved) = revoke_kid(&s.v1, kid) else {
         return Err(not_found("no such client"));
-    }
-    let mut r = ok(&json!({"ok": true}))?;
+    };
+    let mut r = ok(&revoked(saved, json!({"ok": true})))?;
     if req
         .ctx
         .auth
@@ -835,16 +940,21 @@ pub fn revoke(s: &AppState, req: &Req) -> HResult {
     Ok(r)
 }
 
-/// *Forget all* (camera display): revokes every key and session, rotates the passphrase.
-pub fn forget_all(v1: &V1) -> usize {
+/// *Forget all* (camera display): revokes every key and session, then has netd change the
+/// Wi-Fi password. Returns how many, whether the empty client table is on flash, and whether the
+/// password changed.
+pub fn forget_all(v1: &V1) -> (usize, bool, bool) {
+    // First, so that no phone or browser gets in after the others went.
+    super::pairing::close_pairing(v1);
+    super::pairing::close_login(v1);
     let kids: Vec<String> = v1.lock().clients.iter().map(|c| c.kid.clone()).collect();
+    let mut saved = None;
     for k in &kids {
-        revoke_kid(v1, k);
+        // Each write has the whole table, so the last one counts.
+        saved = revoke_kid(v1, k).or(saved);
     }
-    if v1.has("network") || v1.cfg.mock {
-        rotate_passphrase(v1);
-    } else {
-        log("forget all: no netd yet, the hotspot passphrase was not rotated");
-    }
-    kids.len()
+    // Nobody left to revoke, but an earlier revocation may not be on flash yet.
+    let saved = saved.unwrap_or_else(|| v1.flush_last_seen());
+    let rotated = reset_hotspot(v1, false, FORGET_APPLY_S).rotated;
+    (kids.len(), saved, rotated)
 }

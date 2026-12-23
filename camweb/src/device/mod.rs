@@ -17,9 +17,11 @@ pub trait Device: Send + Sync {
     fn nv_set(&self, typ: i64, key: &str, val: &str) -> DevResult<()>;
     fn nv_dump(&self, typ: i64) -> DevResult<BTreeMap<String, String>>;
     fn fifo(&self, cmd: &str) -> DevResult<()>;
-    /// Sets the clock to `unix` seconds (the camera keeps local wall time).
-    /// `display` is the same time as "2006-01-02 15:04:05".
+    /// Sets the clock to UTC `unix` seconds (docs/CONTRACTS.md "Camera clock"), and the RTC
+    /// if the clock was far off (`dtt_core::clock::rtc_write`).
+    /// `display` is the same time as "2006-01-02 15:04:05" (UTC).
     fn set_clock(&self, unix: i64, display: &str) -> DevResult<()>;
+    /// Restarts the camera. `Ok` once the restart is under way.
     fn reboot(&self) -> DevResult<()>;
     fn sd_root(&self) -> &Path;
     fn sd_mounted(&self) -> bool;

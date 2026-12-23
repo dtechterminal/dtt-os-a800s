@@ -10,6 +10,9 @@ import dtt.a800s.camera.LiveFrame
 import dtt.a800s.camera.Still
 import dtt.a800s.camera.StillSize
 import dtt.a800s.camera.logic.PictureRules
+import dtt.a800s.car.LiveBridgeProvider
+import dtt.a800s.car.RearViewPolicy
+import dtt.a800s.car.watched
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.live.LiveFrameSink
@@ -18,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,7 +29,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
@@ -35,12 +38,17 @@ import java.time.Instant
  * Drives the Home picture by UI-10 ([PictureRules]): stills every 2–5 s while the picture is on
  * screen, live after a tap or 8 s of sustained view, nothing when the sheet is raised, another
  * screen is on top, the app is in the background or the screen is off.
+ *
+ * While Android Auto shows the camera ([carFeeds] above 0) only a tap starts live: the camera has
+ * two viewer slots, and the car's next camera switch or reconnect may need the second one.
  */
 class PictureController(
     private val session: CameraSession,
     private val repo: CameraRepository,
     private val scope: CoroutineScope,
     private val nowMs: () -> Long,
+    /** Live views open in "A800S live" ([LiveBridgeProvider.openFeeds]). */
+    private val carFeeds: Flow<Int> = LiveBridgeProvider.openFeeds,
 ) {
     data class Picture(
         val mode: PictureRules.Mode = PictureRules.Mode.OFF,
@@ -117,6 +125,8 @@ class PictureController(
         val heatBlocked: Boolean,
         val blockedUntil: Long,
         val tapped: Boolean,
+        /** The car shows the camera: no live view without a tap. */
+        val carLive: Boolean,
     )
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -148,15 +158,16 @@ class PictureController(
             liveBlockedUntil,
         ) { c, feats, heat, until -> Triple(c, feats, heat) to until }
         scope.launch {
-            combine(ui, cam) { u, (c, until) ->
-                Inputs(u[0], u[1], u[2], c.first, c.second, c.third, until, u[3])
+            combine(ui, cam, carFeeds.map { it > 0 }.distinctUntilChanged()) { u, (c, until), car ->
+                Inputs(u[0], u[1], u[2], c.first, c.second, c.third, until, u[3], car)
             }.distinctUntilChanged().collectLatest { run(it) }
         }
     }
 
     private fun situation(i: Inputs): PictureRules.Situation {
         val visible = i.foreground && i.onScreen && !i.sheetRaised && i.connected
-        visibleSince = if (visible) (visibleSince ?: nowMs()) else null
+        // The car's view stops the dwell clock: once it closes, the 8 s start again.
+        visibleSince = if (visible && !i.carLive) (visibleSince ?: nowMs()) else null
         return PictureRules.Situation(
             foreground = i.foreground,
             pictureOnScreen = i.onScreen,
@@ -251,39 +262,38 @@ class PictureController(
 
     /** One live stream (front). Returns to re-evaluate after the server ends it with a reconnectable code. */
     private suspend fun live() {
-        var end: LiveFrame.End? = null
         var format = "jpeg"
-        try {
-            repo.live(CameraSide.FRONT)
-                .transformWhile { f -> if (f is LiveFrame.End) { end = f; false } else { emit(f); true } }
-                .collect { f ->
-                    if (f is LiveFrame.Meta) format = f.format
-                    when {
-                        format == "jpeg" -> if (f is LiveFrame.Media) _picture.update { it.copy(front = f.bytes, capturedAt = null) }
-                        else -> {
-                            if (f is LiveFrame.Media && !_picture.value.video) _picture.update { it.copy(video = true) }
-                            toSink(f)
-                        }
+        val end = try {
+            repo.live(CameraSide.FRONT).watched(
+                onHeld = { held -> _picture.update { if (held) it.copy(note = RearViewPolicy.WAITING) else it.copy(note = null) } },
+            ) { f ->
+                if (f is LiveFrame.Meta) format = f.format
+                when {
+                    format == "jpeg" -> if (f is LiveFrame.Media) _picture.update { it.copy(front = f.bytes, capturedAt = null) }
+                    else -> {
+                        if (f is LiveFrame.Media && !_picture.value.video) _picture.update { it.copy(video = true) }
+                        toSink(f)
                     }
                 }
+            }
         } catch (e: CancellationException) {
             endVideo()
             throw e
-        } catch (e: CameraApiException) {
-            endVideo()
-            block(15_000, "Live view unavailable (${e.code})")
-            return
         }
         endVideo()
-        val e = end
-        if (e == null) { // the stream closed without a reason: reconnect if still wanted, gently
+        val code = end.code
+        if (code == null || code == RearViewPolicy.STALLED) { // closed without a reason, or gone quiet: reconnect if still wanted, gently
             delay(1_000)
             return
         }
-        when (val a = PictureRules.onLiveEnded(e.code)) {
+        if (!end.byCamera) {
+            block(15_000, "Live view unavailable ($code)")
+            return
+        }
+        when (val a = PictureRules.onLiveEnded(code)) {
             PictureRules.EndAction.Reconnect -> delay(250)
             PictureRules.EndAction.StillsUntilCool -> block(60_000, "Live view is off while the camera is hot")
-            is PictureRules.EndAction.StillsFor -> block(a.retryAfterMs, endNote(e.code))
+            is PictureRules.EndAction.StillsFor -> block(a.retryAfterMs, endNote(code))
         }
     }
 

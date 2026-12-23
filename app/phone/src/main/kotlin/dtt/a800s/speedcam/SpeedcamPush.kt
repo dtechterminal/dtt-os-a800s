@@ -1,6 +1,5 @@
 package dtt.a800s.speedcam
 
-import android.util.Log
 import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.ErrorCodes
@@ -10,6 +9,7 @@ import dtt.a800s.camera.SpeedcamVoiceStatus
 import dtt.a800s.camera.logic.VoicePackRef
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.diag.AppLog
 import dtt.a800s.voice.VoiceSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -148,7 +148,7 @@ class SpeedcamPush(
                     val now = repo.putSpeedcams(doc)
                     store?.writeSent(SentRecord(now.version, clock()))
                     _camera.update { it.copy(status = now, sentAtMs = sentAt(now)) }
-                    Log.i(TAG, "sent ${now.count} speed cameras (${now.version})")
+                    AppLog.i(TAG, "sent ${now.count} speed cameras (${now.version})")
                     Result.SENT
                 }
             }
@@ -159,7 +159,7 @@ class SpeedcamPush(
         } catch (e: CancellationException) {
             throw e
         } catch (e: CameraApiException) {
-            Log.w(TAG, "speed cameras not sent: ${e.message}")
+            AppLog.w(TAG, "speed cameras not sent: ${e.message}")
             _camera.update { it.copy(error = message(e)) }
             throw e
         } finally {
@@ -176,7 +176,7 @@ class SpeedcamPush(
             val pack = voices.bytes(want.id) ?: return
             _camera.update { it.copy(voiceSending = true) }
             v = repo.installSpeedcamVoice(pack)
-            Log.i(TAG, "alert voice ${want.label} sent")
+            AppLog.i(TAG, "alert voice ${want.label} sent")
         }
         _camera.update { it.copy(voice = v) }
     }

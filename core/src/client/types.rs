@@ -251,7 +251,8 @@ pub struct TimeSet {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct DownloadInfo {
-    /// 200 (whole file, also when `If-Range` no longer matched) or 206 (the range).
+    /// 200 (whole file, also when `If-Range` no longer matched) or 206 (the range). 0 for a
+    /// ranged download into a file that was stopped before the camera answered.
     pub status: u16,
     /// Bytes written to the sink.
     pub bytes_written: u64,
@@ -564,6 +565,18 @@ pub struct NetworkInfo {
     pub home: Option<HomeWifiInfo>,
 }
 
+/// What `POST /api/v1/actions/{name}` says besides `ok`: only `factory_reset` says anything.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ActionResult {
+    /// The camera's Wi-Fi password changed. `None`: an older camera, which keeps it.
+    #[serde(default)]
+    pub rotated: Option<bool>,
+    /// The saved home network is forgotten.
+    #[serde(default)]
+    pub home_cleared: Option<bool>,
+}
+
 /// `POST /api/v1/network/hotspot/rotate` response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -636,9 +649,16 @@ pub struct UpdateStatus {
     /// Progress of the current step.
     #[serde(default)]
     pub progress_pct: Option<f64>,
-    /// Failure code: `bad_hash`, `bad_signature`, `rollback`, `wrong_product`, `no_space`.
+    /// Failure code: `bad_hash`, `bad_signature`, `rollback`, `wrong_product`, `no_space`,
+    /// `not_armed`, another of the updater's codes, or `updater_unavailable` (API.md §11).
     #[serde(default)]
     pub code: Option<String>,
+    /// Whether the camera can install slot packages (every release package is one): `false`
+    /// until its boot environment has the A/B boot script (a one-time SD-card install of a
+    /// current `FW_DR2800.bin`); an upload then gets 409 `not_armed` at its first chunk.
+    /// `None` from a camera older than this field.
+    #[serde(default)]
+    pub armed: Option<bool>,
 }
 
 /// `GET /api/v1/update/package/{sha256}`: how much of an upload the camera holds.

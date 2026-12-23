@@ -9,6 +9,8 @@
 
 mod common;
 
+use std::io::Write as _;
+use std::net::TcpStream;
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -746,4 +748,375 @@ fn update_upload_resume_cancel_and_install() {
     assert_eq!(c.update_status().expect("status").state, "idle");
     let e = c.cancel_update(&out.sha256).expect_err("nothing");
     assert_eq!(api_err(&e), (404, "not_found"));
+}
+
+/// A phone whose link dropped in the middle of a chunk comes back while the camera still waits
+/// for the rest of it: the client sees `busy`, although the camera answers without reading the
+/// new chunk, and the upload goes on once the camera lets go of the old one.
+#[test]
+fn update_upload_waits_while_an_earlier_chunk_is_held() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let p = ts.pair("phone");
+    let c = &p.client;
+    let dir = common::TempDir::new();
+    let pkg = package((9 << 20) + 1000, 13, b"");
+    let size = pkg.len() as u64;
+    let sha = dtt_core::encoding::sha256_hex(&pkg);
+    let file = dir.path().join("update.pkg");
+    std::fs::write(&file, &pkg).expect("pkg");
+    let chunk = dtt_core::client::UPDATE_CHUNK_BYTES;
+    c.upload_update_chunk(&sha, 0, Some(size), &pkg[..chunk])
+        .expect("chunk 0");
+
+    // The cut-off chunk: signed for 4 MiB, but only 1,000 bytes arrive.
+    let signer = ts.signer(&p.kid, p.key);
+    let path = format!("/api/v1/update/package/{sha}?offset={chunk}");
+    let body = &pkg[chunk..2 * chunk];
+    let mut head = format!(
+        "PUT {path} HTTP/1.1\r\nHost: {}\r\nX-Camweb: 1\r\nContent-Length: {chunk}\r\n",
+        ts.addr
+    );
+    for (k, v) in common::signed_headers(&signer, "PUT", &path, body).0 {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    let mut held = TcpStream::connect(ts.addr).expect("connect");
+    held.write_all(head.as_bytes()).expect("head");
+    held.write_all(&body[..1000]).expect("part");
+    // Held once the camera answers busy before it looks at the offset.
+    let t0 = Instant::now();
+    loop {
+        let e = c
+            .upload_update_chunk(&sha, 123, None, b"x")
+            .expect_err("wrong offset");
+        if api_err(&e) == (409, "busy") {
+            break;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(10), "not held: {e:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for _ in 0..5 {
+        let e = c
+            .upload_update_chunk(&sha, chunk as u64, None, body)
+            .expect_err("held");
+        assert_eq!(api_err(&e), (409, "busy"));
+    }
+
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        drop(held);
+    });
+    let mut seen = Vec::new();
+    let out = c
+        .upload_update_file(&file, &mut |pr| {
+            seen.push(pr.bytes_done);
+            true
+        })
+        .expect("upload");
+    release.join().expect("release");
+    assert_eq!((out.received_bytes, out.cancelled), (size, false));
+    assert_eq!(seen[..2], [chunk as u64; 2], "it waited: {seen:?}");
+    assert_eq!(
+        wait_update(c, "verified").staged.expect("staged").sha256,
+        sha
+    );
+}
+
+/// Parts of a file fetched into one file: each at its own offset, nothing else touched.
+#[test]
+fn a_part_of_a_file_lands_at_its_offset() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let p = ts.pair("phone");
+    let c = &p.client;
+    let path = "Event/Front/EV20261217-101642-000201F.mp4";
+    let want = std::fs::read(ts.dir.path().join("sd").join(path)).expect("source");
+    let size = want.len() as u64;
+    let dir = common::TempDir::new();
+    let dest = dir.path().join("clip.mp4");
+    let half = size / 2;
+    // The rest first: the file is made, with nothing before it.
+    let mut reports: Vec<TransferProgress> = Vec::new();
+    let info = c
+        .download_range_to_file(path, &dest, half, None, None, &mut |pr| {
+            reports.push(pr.clone());
+            true
+        })
+        .expect("rest");
+    assert_eq!(
+        (info.status, info.start, info.bytes_written, info.total_size),
+        (206, half, size - half, Some(size))
+    );
+    assert_eq!(reports.first().map(|r| r.bytes_done), Some(half));
+    assert_eq!(reports.last().map(|r| r.bytes_done), Some(size));
+    let etag = info.etag.expect("etag of a closed file");
+    assert_eq!(
+        reports.last().and_then(|r| r.etag.clone()),
+        Some(etag.clone())
+    );
+    let got = std::fs::read(&dest).expect("dest");
+    assert!(got[..half as usize].iter().all(|b| *b == 0));
+    assert!(got[half as usize..] == want[half as usize..]);
+    // The start, with an end past the file's: nothing is shortened.
+    let info = c
+        .download_range_to_file(path, &dest, 0, Some(half - 1), Some(&etag), &mut |_| true)
+        .expect("start");
+    assert_eq!((info.start, info.bytes_written), (0, half));
+    assert!(std::fs::read(&dest).expect("dest") == want);
+    let info = c
+        .download_range_to_file(
+            path,
+            &dest,
+            size - 5,
+            Some(size + 99),
+            Some(&etag),
+            &mut |_| true,
+        )
+        .expect("last bytes");
+    assert_eq!(info.bytes_written, 5);
+    assert!(std::fs::read(&dest).expect("dest") == want);
+
+    // Another file by now: an error, and nothing written, whatever the part.
+    std::fs::write(&dest, b"kept").expect("dest");
+    let missing = dir.path().join("none.mp4");
+    for (start, end) in [(10, None), (10, Some(19)), (0, None), (0, Some(9))] {
+        for to in [&dest, &missing] {
+            let e = c
+                .download_range_to_file(path, to, start, end, Some("\"0-0\""), &mut |_| true)
+                .expect_err("changed");
+            assert_eq!(api_err(&e), (412, "file_changed"));
+        }
+    }
+    let e = c
+        .download_range_to_file(path, &dest, size, None, Some(&etag), &mut |_| true)
+        .expect_err("past the end");
+    assert_eq!(api_err(&e), (416, "range_not_satisfiable"));
+    let e = c
+        .download_range_to_file("Event/Front/x.mp4", &dest, 0, None, None, &mut |_| true)
+        .expect_err("missing");
+    assert_eq!(api_err(&e).0, 404);
+    assert!(matches!(
+        c.download_range_to_file(path, &dest, 9, Some(8), None, &mut |_| true),
+        Err(ClientError::InvalidInput(_))
+    ));
+    assert_eq!(std::fs::read(&dest).expect("dest"), b"kept");
+    assert!(!missing.exists());
+}
+
+/// A stopped part ends at once, also while the camera sends nothing, and the next one finds a
+/// free place on the camera every time: what a player does that seeks again and again.
+#[test]
+fn a_stopped_part_makes_room_for_the_next() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let p = ts.pair("phone");
+    let c = &p.client;
+    let path = "Normal/Front/NO20261216-090000-000050F.mp4";
+    // Every 8 bytes say where they are.
+    let size = 64u64 << 20;
+    let want: Vec<u8> = (0..size / 8).flat_map(|i| (i * 8).to_be_bytes()).collect();
+    std::fs::write(ts.dir.path().join("sd").join(path), &want).expect("clip");
+    let dir = common::TempDir::new();
+    let downloads = || {
+        ts.state
+            .v1
+            .downloads
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    // One download runs all the time, as the rest of the clip while its player seeks.
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|s| {
+        let (to, client) = (dir.path().join("rest"), ts.client());
+        client.set_credentials(&p.kid, p.key);
+        s.spawn(move || {
+            let r = client.download_range_to_file(path, &to, 0, None, None, &mut |_| {
+                // Slowly: the camera's side of it is held up by this one.
+                let _ = rx.recv_timeout(Duration::from_millis(200));
+                true
+            });
+            assert_eq!(r.expect("rest").bytes_written, size);
+        });
+        for i in 0..20u64 {
+            let start = i * (3 << 20) + i;
+            let dest = dir.path().join(format!("part{i}"));
+            let mut n = 0;
+            let info = c
+                .download_range_to_file(path, &dest, start, None, None, &mut |_| {
+                    n += 1;
+                    n < 2
+                })
+                .unwrap_or_else(|e| panic!("seek {i}: {e}"));
+            let got = std::fs::read(&dest).expect("part");
+            let (a, b) = (start as usize, (start + info.bytes_written) as usize);
+            assert_eq!(got.len(), if a == b { 0 } else { b });
+            assert!(got[a.min(got.len())..] == want[a..b], "seek {i}");
+        }
+        drop(tx);
+    });
+    assert!(std::fs::read(dir.path().join("rest")).expect("rest") == want);
+
+    // The card is slow: a running download waits, and a stopped one does not.
+    let slow = |ms: u64| {
+        c.call_json(
+            "POST",
+            &["debug", "sd-latency"],
+            &[],
+            Some(&serde_json::json!({ "ms": ms })),
+        )
+        .expect("latency")
+    };
+    let stopped = std::cell::Cell::new(None);
+    let mut last = (0, Instant::now());
+    let dest = dir.path().join("slow");
+    let info = c
+        .download_range_to_file(path, &dest, 0, None, None, &mut |pr| {
+            if last.0 == 0 {
+                slow(500);
+            }
+            if pr.bytes_done != last.0 {
+                last = (pr.bytes_done, Instant::now());
+            }
+            // Nothing has come for a second: the player is closed.
+            if last.0 > 0 && last.1.elapsed() > Duration::from_secs(1) {
+                assert_eq!(downloads(), 1);
+                stopped.set(Some(Instant::now()));
+            }
+            stopped.get().is_none()
+        })
+        .expect("stopped");
+    let took = stopped.get().expect("stopped while it waited").elapsed();
+    assert!(took < Duration::from_millis(500), "{took:?}");
+    assert!(info.bytes_written < size);
+    let t0 = Instant::now();
+    while downloads() > 0 {
+        assert!(t0.elapsed() < Duration::from_secs(1), "place not freed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    slow(0);
+
+    // The status says so within 2 s.
+    let t0 = Instant::now();
+    while !ts.state.v1.lengths.reading() {
+        assert!(t0.elapsed() < Duration::from_secs(10), "still slow");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // A phone that is unpaired meanwhile gets no more of it.
+    let other = ts.pair("other");
+    let mut revoked = false;
+    let e = other
+        .client
+        .download_range_to_file(path, &dest, 0, None, None, &mut |_| {
+            if !std::mem::replace(&mut revoked, true) {
+                c.revoke_client(&other.kid).expect("revoke");
+            }
+            true
+        })
+        .expect_err("revoked");
+    assert!(matches!(e, ClientError::Transport(_)), "{e}");
+}
+
+/// `GET /api/v1/index` for what has no index, and while the recorder needs the card.
+#[test]
+fn an_index_is_refused_as_a_download_is() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let p = ts.pair("phone");
+    let c = &p.client;
+    assert!(
+        c.hello()
+            .expect("hello")
+            .features
+            .iter()
+            .any(|f| f == "clip_index")
+    );
+    // The mock's clips are as the stock recorder's: one `moov`, no fragments.
+    let stock = "Event/Front/EV20261217-101642-000201F.mp4";
+    let refused = |path: &str| {
+        let e = c.clip_index(path).expect_err(path);
+        let (status, code) = api_err(&e);
+        (status, code.to_owned())
+    };
+    assert_eq!(refused(stock), (422, "not_fragmented".into()));
+    for path in [
+        "Event/Front/EV20261217-101642-000999F.mp4",
+        "Event/.t_Front/EV20261217-101642-000201F.jpg",
+        "GPSData000001.txt",
+        "config.txt",
+    ] {
+        assert_eq!(refused(path), (404, "not_found".into()), "{path}");
+    }
+
+    // A fragmented clip: with the ETag of its download when it is closed, without one while it
+    // may still grow, and none at all while the card is slow or away.
+    use recorderd::hal::{AudioCodec, AudioConfig};
+    use recorderd::mp4::write::{Run, TrackRun, TrackSpec, fragment, init_segment};
+    let mut clip = init_segment(&[TrackSpec::Audio(AudioConfig {
+        codec: AudioCodec::PcmS16le,
+        sample_rate: 8000,
+        channels: 1,
+    })]);
+    for i in 0..3 {
+        clip.extend_from_slice(&fragment(
+            i + 1,
+            &[TrackRun {
+                track_id: 1,
+                base_decode_time: u64::from(i) * 8000,
+                run: Run::Uniform {
+                    count: 8000,
+                    size: 2,
+                },
+                data: vec![0; 16_000],
+            }],
+        ));
+    }
+    let path = "Normal/Front/NO20261216-090000-000050F.mp4";
+    let full = ts.dir.path().join("sd").join(path);
+    std::fs::write(&full, &clip).expect("clip");
+    let ix = c.clip_index(path).expect("growing");
+    assert_eq!((ix.etag, ix.fragments.len()), (None, 3));
+    std::fs::File::options()
+        .write(true)
+        .open(&full)
+        .and_then(|f| f.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)))
+        .expect("date");
+    let ix = c.clip_index(path).expect("closed");
+    let mut all = Vec::new();
+    let info = c.download(path, None, None, &mut all).expect("download");
+    assert!(ix.etag.is_some());
+    assert_eq!(ix.etag, info.etag);
+
+    // One clip at a time: the next waits for its turn, but not for ever.
+    let walk = ts.state.v1.index_walk.clone();
+    let before = walk.try_lock().expect("free");
+    assert_eq!(refused(path), (503, "sd_busy".into()));
+    std::thread::scope(|s| {
+        let next = s.spawn(|| c.clip_index(path).expect("its turn"));
+        std::thread::sleep(Duration::from_millis(100));
+        drop(before);
+        assert_eq!(next.join().expect("index").fragments.len(), 3);
+    });
+
+    // recorderd's word for it, as the status has it.
+    ts.state.v1.lengths.card_state("formatting");
+    assert_eq!(refused(path), (503, "sd_busy".into()));
+    // Slow writes are no reason to refuse a clip: every download makes them slower.
+    ts.state.v1.lengths.card_state("slow");
+    assert_eq!(c.clip_index(path).expect("index").fragments.len(), 3);
+    c.download(path, None, None, &mut Vec::new()).expect("slow");
+    ts.state.v1.lengths.card_state("ok");
+    ts.state
+        .v1
+        .sd_latency_ms
+        .store(500, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(refused(path), (503, "sd_busy".into()));
 }

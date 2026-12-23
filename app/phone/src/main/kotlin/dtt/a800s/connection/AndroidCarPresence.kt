@@ -12,11 +12,11 @@ import android.companion.ObservingDevicePresenceRequest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
-import android.util.Log
 import androidx.annotation.RequiresApi
 import dtt.a800s.DttApp
 import dtt.a800s.data.CarDevice
 import dtt.a800s.data.Prefs
+import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -63,7 +63,7 @@ class AndroidCarPresence(private val context: Context, private val prefs: Prefs)
         prefs.carDevice.value?.takeIf { it.associationId != chosen.associationId }?.let(::drop)
         prefs.setCarDevice(chosen)
         observe(chosen)
-        Log.i(TAG, "car chosen: association ${chosen.associationId}")
+        AppLog.i(TAG, "car chosen: association ${chosen.associationId}")
         return chosen
     }
 
@@ -80,8 +80,9 @@ class AndroidCarPresence(private val context: Context, private val prefs: Prefs)
         val ids = runCatching { c.myAssociations.map { it.id } }.getOrNull() ?: return
         if (chosen.associationId !in ids) {
             // Removed in Android's settings: the Bluetooth broadcast is the car trigger again.
-            Log.i(TAG, "car association ${chosen.associationId} is gone")
+            AppLog.i(TAG, "car association ${chosen.associationId} is gone")
             prefs.setCarDevice(null)
+            CarNearby.here.unwatched()
         } else {
             observe(chosen)
         }
@@ -98,12 +99,13 @@ class AndroidCarPresence(private val context: Context, private val prefs: Prefs)
             } else if (Build.VERSION.SDK_INT >= 33) {
                 @Suppress("DEPRECATION") c.startObservingDevicePresence(chosen.address)
             }
-        }.onFailure { Log.w(TAG, "can't observe the car: ${it.message}") }
+        }.onFailure { AppLog.w(TAG, "can't observe the car: ${it.message}") }
     }
 
     /** Stops observing [chosen] and removes its association; never any other. */
     @SuppressLint("MissingPermission")
     private fun drop(chosen: CarDevice) {
+        CarNearby.here.unwatched()
         val c = cdm ?: return
         if (Build.VERSION.SDK_INT < 33) return
         runCatching {
@@ -114,7 +116,7 @@ class AndroidCarPresence(private val context: Context, private val prefs: Prefs)
             }
         }
         runCatching { c.disassociate(chosen.associationId) }
-        Log.i(TAG, "car association ${chosen.associationId} removed")
+        AppLog.i(TAG, "car association ${chosen.associationId} removed")
     }
 
     private companion object {
@@ -126,7 +128,7 @@ class AndroidCarPresence(private val context: Context, private val prefs: Prefs)
  * Bound by Android while the chosen car is connected (`CompanionDeviceService`, full app's
  * manifest, enabled on Android 13+ only). On "connected" it starts the link as the other car
  * triggers do ([startFromCarTrigger], "Tap to connect" if Android refuses); on "disconnected" it
- * clears a stale "Tap to connect". Android 16+ reports through [onDevicePresenceEvent], 13–15
+ * clears a stale "Tap to connect" and lets the service the car started end ([CarNearby]). Android 16+ reports through [onDevicePresenceEvent], 13–15
  * through [onDeviceAppeared]/[onDeviceDisappeared]; both are handled on every version, since a
  * second start finds the link already held.
  */
@@ -150,8 +152,15 @@ class CarPresenceService : CompanionDeviceService() {
     private fun onPresence(associationId: Int, presence: CarTriggerRules.Presence) {
         val container = (applicationContext as DttApp).container
         val chosen = container.prefs.carDevice.value
-        Log.i(TAG, "presence $presence for association $associationId")
-        if (CarTriggerRules.startsOnPresence(container.prefs.connectWithCar.value, container.connection.paired.value != null, chosen, associationId, presence)) {
+        AppLog.i(TAG, "presence $presence for association $associationId")
+        if (chosen?.associationId == associationId) {
+            when (presence) {
+                CarTriggerRules.Presence.CONNECTED -> CarNearby.here.presence(true)
+                CarTriggerRules.Presence.DISCONNECTED -> CarNearby.here.presence(false)
+                else -> Unit
+            }
+        }
+        if (CarTriggerRules.startsOnPresence(container.prefs.connectWithCar.value, container.connectionManager.pairedNow() != null, chosen, associationId, presence)) {
             startFromCarTrigger(this, "car_presence")
         } else if (presence == CarTriggerRules.Presence.DISCONNECTED && chosen?.associationId == associationId) {
             getSystemService(NotificationManager::class.java).cancel(Notifications.ID_TAP_TO_CONNECT)

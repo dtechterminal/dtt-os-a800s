@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
-import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
@@ -16,6 +15,8 @@ import androidx.lifecycle.lifecycleScope
 import dtt.a800s.DttApp
 import dtt.a800s.camera.CameraState
 import dtt.a800s.camera.Feature
+import dtt.a800s.diag.AppLog
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -39,11 +40,17 @@ class CameraConnectionService : LifecycleService() {
     private val container get() = (application as DttApp).container
     private var observing = false
 
+    /** The user started it too (tile, widget, a tap), so the end of the drive does not stop it. */
+    private val byUser = MutableStateFlow(false)
+    private val lastStart = MutableStateFlow(0)
+
     // The type is in the full app's manifest. Lint of the live package (which shares this code
     // but never declares or starts the service) can't see that.
     @SuppressLint("ForegroundServiceType")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
+        lastStart.value = startId
+        if (startedByUser(intent?.action, intent?.getStringExtra(EXTRA_TRIGGER), running = observing)) byUser.value = true
         val session = container.connection
         when (intent?.action) {
             ACTION_DISCONNECT -> {
@@ -54,7 +61,8 @@ class CameraConnectionService : LifecycleService() {
             }
             ACTION_MARK -> lifecycleScope.launch { runCatching { container.repository.markMoment() } }
         }
-        val name = session.paired.value?.name ?: "A800S"
+        val paired = container.connectionManager.pairedNow()
+        val name = paired?.name ?: "A800S"
         val trigger = intent?.getStringExtra(EXTRA_TRIGGER)
         // Started (by a trigger, the tile or a tap on it): "Tap to connect" has done its job.
         getSystemService(NotificationManager::class.java).cancel(Notifications.ID_TAP_TO_CONNECT)
@@ -65,7 +73,7 @@ class CameraConnectionService : LifecycleService() {
             notification(session.connection.value, session.state.value, name, session.features.value, container.linkProgress.segments.value),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
         )
-        if (session.paired.value == null) {
+        if (paired == null) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -75,6 +83,7 @@ class CameraConnectionService : LifecycleService() {
         if (intent?.action == ACTION_CONNECT) container.connectionManager.resume(byUser = trigger !in CAR_TRIGGERS)
         if (!observing) {
             observing = true
+            lifecycleScope.launch { stopAfterTheDrive() }
             val nm = getSystemService(NotificationManager::class.java)
             lifecycleScope.launch {
                 combine(session.connection, session.state, session.features, container.linkProgress.segments) { c, s, f, p -> Quad(c, s, f, p) }
@@ -85,6 +94,19 @@ class CameraConnectionService : LifecycleService() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    /**
+     * Ends a service that only the car started, some minutes after the car and the camera are gone
+     * ([awaitDriveOver]). Without this it would try the parked camera's Wi-Fi about every 45 s
+     * until Disconnect. Clip downloads hold the link themselves ([Want.DOWNLOAD]). A start that
+     * Android has accepted but not delivered yet keeps the service, and the wait begins again.
+     */
+    private suspend fun stopAfterTheDrive() {
+        do {
+            awaitDriveOver(byUser, CarNearby.here.left, container.connection.connection, lastStart)
+        } while (!stopSelfResult(lastStart.value))
+        AppLog.i(TAG, "the car and the camera are gone: stopping until the next drive")
     }
 
     private data class Quad(val c: ConnectionState, val s: CameraState?, val f: Set<Feature>, val p: List<LinkProgress.Segment>)
@@ -103,8 +125,20 @@ class CameraConnectionService : LifecycleService() {
         const val ACTION_MARK = "dtt.a800s.action.MARK"
         const val EXTRA_TRIGGER = "trigger"
 
-        /** Triggers that are not the user's own tap (UI-6): the car's Bluetooth (broadcast or CDM presence) and Android Auto. */
-        val CAR_TRIGGERS = setOf("car_bluetooth", "car_presence", "android_auto")
+        /**
+         * Triggers that are not the user's own tap (UI-6): the car's Bluetooth (broadcast or CDM
+         * presence), Android Auto, and the live app opening on the car's screen.
+         */
+        val CAR_TRIGGERS = setOf("car_bluetooth", "car_presence", "android_auto", "android_auto_session")
+
+        /**
+         * Whether a start is the user's: any connect that is not a car trigger, and a mark that
+         * finds the service not [running]. A mark while it runs says nothing about the drive.
+         */
+        internal fun startedByUser(action: String?, trigger: String?, running: Boolean): Boolean = when (action) {
+            ACTION_CONNECT -> trigger !in CAR_TRIGGERS
+            else -> !running
+        }
         private const val TAG = "DttService"
 
         fun intent(context: Context, action: String, trigger: String? = null): Intent =
@@ -118,7 +152,7 @@ class CameraConnectionService : LifecycleService() {
             true
         } catch (e: IllegalStateException) {
             if (Build.VERSION.SDK_INT >= 31 && e is ForegroundServiceStartNotAllowedException) {
-                Log.w(TAG, "background start refused for trigger $trigger")
+                AppLog.w(TAG, "background start refused for trigger $trigger")
                 false
             } else {
                 throw e

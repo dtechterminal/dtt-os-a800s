@@ -5,6 +5,9 @@
 # dtt-recorderd mounts it at the start, and a removed one is let go (lazily: recorderd's
 # watcher sees the mount gone within a second and closes its clips). recorderd notices both
 # through /proc/mounts. In a cardv boot this does nothing: cardv mounts the card itself.
+# mdev runs its commands with umask 0, and vfat makes the whole card's modes from the umask of
+# the mount: without a mask every service could write to and delete the clips.
+umask 022
 [ -e /run/dtt/recorderd-boot ] || exit 0
 case "$MDEV" in
 mmcblk0p1) ;;
@@ -14,7 +17,9 @@ case "$ACTION" in
 add)
 	mountpoint -q /mnt/mmc && exit 0
 	mkdir -p /mnt/mmc
-	mount -t vfat -o rw,noatime,nosuid,nodev "/dev/$MDEV" /mnt/mmc &&
+	# The options of dtt-recorderd's mount (why errors=continue: there).
+	mount -t vfat -o rw,noatime,nosuid,nodev,errors=continue,fmask=0022,dmask=0022 \
+		"/dev/$MDEV" /mnt/mmc &&
 		echo "dtt-card-hotplug: /dev/$MDEV mounted at /mnt/mmc" >/dev/kmsg
 	;;
 remove)

@@ -183,10 +183,36 @@ pub fn recording_section(i: &RecInput, since: Option<i64>) -> Value {
     Value::Object(m)
 }
 
+/// The set of a clip name without its type code, camera letter and extension
+/// (`NO20261220-195700-000123F.mp4` → `20261220-195700-000123`), if it is one of `letter`'s.
+fn clip_set(name: &str, letter: char) -> Option<&str> {
+    let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
+    let set = stem.strip_suffix(letter)?.get(2..)?;
+    (set.len() == 22 && set.as_bytes()[8] == b'-' && set.as_bytes()[15] == b'-').then_some(set)
+}
+
+/// Whether cardv is writing rear clips: one of the two newest front clip sets (Normal and
+/// Event folders together) has its rear twin (the same name with `B`). Two, because the rear
+/// file of a new set can appear a moment after the front one. The car test of 20 Dec 2026:
+/// cardv wrote real rear clips while nvconf `RearCamStatus` still said `DISCONNECT` (the store's
+/// default; the stock UI kept it, and it no longer runs), so the rear dot was a ring.
+pub fn rear_recording<'a>(
+    front: impl IntoIterator<Item = &'a str>,
+    back: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    let mut fronts: Vec<&str> = front.into_iter().filter_map(|n| clip_set(n, 'F')).collect();
+    fronts.sort_unstable();
+    let backs: std::collections::BTreeSet<&str> =
+        back.into_iter().filter_map(|n| clip_set(n, 'B')).collect();
+    fronts.iter().rev().take(2).any(|s| backs.contains(s))
+}
+
 /// `cameras` section. Front is `ok` while cardv records (it records from the front sensor);
-/// otherwise its state is left out (unknown). Rear: nvconf `RearCamStatus`
-/// (`CONNECT`/`DISCONNECT`, written by cardv). D18: nothing here can turn a camera off.
-pub fn cameras_section(i: &RecInput) -> Value {
+/// otherwise its state is left out (unknown). Rear: `ok` while cardv records and writes rear
+/// clips (`rear_writing`, [`rear_recording`]), else nvconf `RearCamStatus`
+/// (`CONNECT`/`DISCONNECT`; the store's default is `DISCONNECT`, which nothing updates once the
+/// stock UI is gone). D18: nothing here can turn a camera off.
+pub fn cameras_section(i: &RecInput, rear_writing: bool) -> Value {
     let mut front = Map::new();
     if rec_flag(i).is_some_and(RecFlag::recording) {
         front.insert("state".into(), json!("ok"));
@@ -199,7 +225,9 @@ pub fn cameras_section(i: &RecInput) -> Value {
         front.insert("codec".into(), json!(c.to_ascii_lowercase()));
     }
     let mut rear = Map::new();
+    let recording = rec_flag(i).is_some_and(RecFlag::recording);
     match i.nv.get("RearCamStatus").map(String::as_str) {
+        _ if recording && rear_writing => _ = rear.insert("state".into(), json!("ok")),
         Some("CONNECT") => _ = rear.insert("state".into(), json!("ok")),
         Some("DISCONNECT") => _ = rear.insert("state".into(), json!("absent")),
         _ => {}
@@ -471,24 +499,69 @@ mod tests {
             (r["state"].as_str(), r["event_active"].as_bool()),
             (Some("recording"), Some(true))
         );
-        assert_eq!(cameras_section(&ev)["front"]["state"], "ok");
-        let c = cameras_section(&i);
+        assert_eq!(cameras_section(&ev, false)["front"]["state"], "ok");
+        let c = cameras_section(&i, false);
         assert_eq!(c["front"]["state"], "ok");
         assert_eq!(c["front"]["resolution"], "2160p");
         assert_eq!(c["rear"]["state"], "absent");
+        // The car test: the store says DISCONNECT, but cardv writes rear clips.
+        assert_eq!(cameras_section(&i, true)["rear"]["state"], "ok");
+        assert_eq!(cameras_section(&ev, true)["rear"]["state"], "ok");
+        // Not recording: rear files say nothing.
+        let stopped = RecInput {
+            rec_status: Some("0\0".into()),
+            ..i.clone()
+        };
+        assert_eq!(cameras_section(&stopped, true)["rear"]["state"], "absent");
         // Not recording, store unreadable: nothing is claimed.
         let none = RecInput::default();
         assert_eq!(recording_section(&none, None), json!({"state":"unknown"}));
-        assert_eq!(cameras_section(&none), json!({"front":{},"rear":{}}));
+        assert_eq!(cameras_section(&none, false), json!({"front":{},"rear":{}}));
+        assert_eq!(cameras_section(&none, true), json!({"front":{},"rear":{}}));
+    }
+
+    #[test]
+    fn rear_clips_follow_the_front_ones() {
+        let f = [
+            "NO20261220-195600-000122F.mp4",
+            "NO20261220-195700-000123F.mp4",
+        ];
+        // Both sets have their rear twin; or only the previous one (the new B not there yet).
+        assert!(rear_recording(
+            f,
+            [
+                "NO20261220-195600-000122B.mp4",
+                "NO20261220-195700-000123B.mp4"
+            ]
+        ));
+        assert!(rear_recording(f, ["NO20261220-195600-000122B.MP4"]));
+        // An event set in Event/: the newest front is EV, its rear twin EV too.
+        let fe = [
+            "NO20261220-195600-000122F.mp4",
+            "EV20261220-195800-000124F.mp4",
+            "NO20261220-195700-000123F.mp4",
+        ];
+        assert!(rear_recording(fe, ["EV20261220-195800-000124B.mp4"]));
+        // Rear unplugged for a while: the newest rear clip is older than the two newest fronts.
+        let f3 = [
+            "NO20261220-195500-000121F.mp4",
+            "NO20261220-195600-000122F.mp4",
+            "NO20261220-195700-000123F.mp4",
+        ];
+        assert!(!rear_recording(f3, ["NO20261220-195500-000121B.mp4"]));
+        // No rear clips, no front clips, other files.
+        assert!(!rear_recording(f, []));
+        assert!(!rear_recording([], ["NO20261220-195600-000122B.mp4"]));
+        assert!(!rear_recording(["x.mp4", "NOF.mp4"], ["x.mp4"]));
     }
 
     #[test]
     fn gps_columns() {
-        // Camera log, 13 Dec drive: heading 109.8°, 2618 cm/s = 94.2 km/h.
+        // Stock log line format (synthetic position): heading 109.8°, 2618 cm/s = 94.2 km/h.
         let l = parse_gps_line("1780722632,A,12.971600,77.594600,10980,2618,1.31,2.05,2.60,NO20260606-102649-070189B.mp4,0,0,0").unwrap();
         assert!((l.heading_deg - 109.8).abs() < 1e-9);
         assert!((l.speed_mps * 3.6 - 94.248).abs() < 1e-6);
-        let t = "1797643465,A,12.975500,77.606800,26482,0,1.00,2.08,1.98,NO.mp4,0,0,0\n1797643466,A,12.9";
+        let t = "1797643465,A,12.972100,77.595100,26482,0,1.00,2.08,1.98,NO.mp4,0,0,0\n1797643466,A,12.9";
         let g = last_gps_line(t).unwrap();
         assert_eq!(g.unix, 1_797_643_465);
         assert_eq!(gps_section(Some(&g), 1_797_643_467)["fix"], "2d");
@@ -500,12 +573,12 @@ mod tests {
 
     #[test]
     fn wifi_from_netd_status() {
-        // netd ctl status on the camera, 19 Dec 2026.
-        let st: Value = serde_json::from_str(r#"{"capabilities":{"concurrent_home":true},"home":{"configured":true,"connected":true,"ip":"10.85.62.195","mdns":true,"running":true,"ssid":"dtt-lab"},"hotspot":{"address":"192.168.1.1","bssid":"02:3c:7a:91:7f:2c","generation":1,"port":8080,"security":"wpa2-psk","ssid":"DTT-A800S-7F2C","state":"down"},"id":null,"mode":"home","ok":true,"v":1}"#).unwrap();
+        // netd ctl status shape from the camera, 19 Dec 2026 (synthetic values).
+        let st: Value = serde_json::from_str(r#"{"capabilities":{"concurrent_home":true},"home":{"configured":true,"connected":true,"ip":"192.168.1.50","mdns":true,"running":true,"ssid":"home-wifi"},"hotspot":{"address":"192.168.1.1","bssid":"02:3c:7a:91:7f:2c","generation":1,"port":8080,"security":"wpa2-psk","ssid":"DTT-A800S-7F2C","state":"down"},"id":null,"mode":"home","ok":true,"v":1}"#).unwrap();
         assert_eq!(
             wifi_section(&st, Some(2)),
             json!({"mode":"home","hotspot":{"ssid":"DTT-A800S-7F2C","state":"down"},
-                   "home":{"configured":true,"connected":true,"ssid":"dtt-lab","ip":"10.85.62.195"}})
+                   "home":{"configured":true,"connected":true,"ssid":"home-wifi","ip":"192.168.1.50"}})
         );
         assert_eq!(wifi_section(&json!({"ok":false}), None), json!({}));
     }

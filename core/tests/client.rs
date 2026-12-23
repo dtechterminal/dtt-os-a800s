@@ -52,6 +52,12 @@ struct Cam {
     speedcams_ok_reply: bool,
     /// The speed-camera voice pack: (SHA-256 hex, size).
     speedcams_voice: Option<(String, usize)>,
+    /// The update package received so far: (size, bytes).
+    update: Option<(u64, Vec<u8>)>,
+    /// Answer this many update chunks with 409 `busy` (`usize::MAX`: always).
+    update_busy: usize,
+    /// When the camera stops being busy, it cuts the package back to this length.
+    update_cut: Option<usize>,
 }
 
 impl Cam {
@@ -116,7 +122,11 @@ fn error(status: u16, code: &str) -> Reply {
     json_reply(status, json!({"error": {"code": code, "message": code}}))
 }
 
-fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
+/// Reads a request; the body stays unread (and empty) when `refuse` says so.
+fn read_request(
+    stream: &mut TcpStream,
+    refuse: impl FnOnce(&Request) -> bool,
+) -> io::Result<Option<Request>> {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
@@ -150,9 +160,33 @@ fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
         .header("Content-Length")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
+    if refuse(&req) {
+        return Ok(Some(req));
+    }
+    if req.header("Expect") == Some("100-continue") {
+        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+    }
     req.body = vec![0; len];
     stream.read_exact(&mut req.body)?;
     Ok(Some(req))
+}
+
+/// The camera is busy and `req` is an update chunk: camweb answers it 409 without reading its
+/// body and closes the connection.
+fn refused_as_busy(cam: &Shared, req: &Request) -> bool {
+    let mut c = cam.lock().unwrap();
+    if c.update_busy == 0 || req.method != "PUT" || !req.path.starts_with("/api/v1/update/package/")
+    {
+        return false;
+    }
+    c.update_busy -= 1;
+    if c.update_busy == 0
+        && let Some(n) = c.update_cut.take()
+        && let Some((_, got)) = &mut c.update
+    {
+        got.truncate(n);
+    }
+    true
 }
 
 fn write_reply(stream: &mut TcpStream, cam: &Shared, r: Reply) -> io::Result<()> {
@@ -172,8 +206,18 @@ fn write_reply(stream: &mut TcpStream, cam: &Shared, r: Reply) -> io::Result<()>
         out.push_str(&format!("{k}: {v}\r\n"));
     }
     out.push_str("\r\n");
-    stream.write_all(out.as_bytes())?;
-    stream.write_all(&r.body)?;
+    let mut out = out.into_bytes();
+    let head = out.len();
+    out.extend_from_slice(&r.body);
+    // A link that stops: nothing, or that much of the body, and then silence until the client
+    // closes the connection.
+    if let Some((_, n)) = r.headers.iter().find(|(k, _)| k == "X-Stall") {
+        let sent = n.parse::<usize>().map_or(0, |n| head + n);
+        stream.write_all(&out[..sent])?;
+        let _ = stream.read(&mut [0u8; 1]);
+        return Ok(());
+    }
+    stream.write_all(&out)?;
     stream.flush()
 }
 
@@ -396,6 +440,28 @@ fn route(cam: &Shared, req: &Request) -> Reply {
                 },
             }
         }
+        ("GET", "/api/v1/media/Event/Front/STALLS") => Reply {
+            status: 206,
+            headers: vec![
+                ("Content-Range".into(), "bytes 100-299/300".into()),
+                ("ETag".into(), "\"300-1\"".into()),
+                ("X-Stall".into(), "10".into()),
+            ],
+            body: vec![7; 200],
+        },
+        ("GET", "/api/v1/media/Event/Front/SILENT") => Reply {
+            status: 206,
+            headers: vec![("X-Stall".into(), "nothing".into())],
+            body: Vec::new(),
+        },
+        ("GET", "/api/v1/index/Event/Front/EV20261217-101642-000201F.mp4") => json_reply(
+            200,
+            json!({"size": 300, "etag": null, "init_size": 40, "track_id": 1, "timescale": 90000,
+                   "later": true, "fragments": [[40, 100, 0, 45000, 0], [140, 160, 45000, 45000, null]]}),
+        ),
+        ("GET", "/api/v1/index/Event/Front/EV20261217-101642-000202F.mp4") => {
+            error(422, "not_fragmented")
+        }
         ("POST", "/api/v1/moments") => {
             assert_eq!(body, json!({"pre_s": 30, "post_s": 20}));
             json_reply(202, json!({"moment_id": 7, "clip_ids_pending": true}))
@@ -493,6 +559,32 @@ fn route(cam: &Shared, req: &Request) -> Reply {
                 ),
                 None => error(404, "not_found"),
             }
+        }
+        ("GET", p) if p.starts_with("/api/v1/update/package/") => match &c.update {
+            Some((size, got)) => json_reply(
+                200,
+                json!({"received_bytes": got.len(), "size_bytes": size}),
+            ),
+            None => error(404, "not_found"),
+        },
+        ("PUT", p) if p.starts_with("/api/v1/update/package/") => {
+            let q: HashMap<&str, u64> = req
+                .query
+                .split('&')
+                .filter_map(|kv| kv.split_once('='))
+                .map(|(k, v)| (k, v.parse().unwrap()))
+                .collect();
+            if q["offset"] == 0 {
+                c.update = Some((q["size"], Vec::new()));
+            }
+            let Some((_, got)) = &mut c.update else {
+                return error(409, "upload_offset_mismatch");
+            };
+            if q["offset"] != got.len() as u64 {
+                return error(409, "upload_offset_mismatch");
+            }
+            got.extend_from_slice(&req.body);
+            json_reply(200, json!({"received_bytes": got.len()}))
         }
         ("PUT", "/api/v1/time") => {
             // Setting the time steps the clock and rotates the epoch (§10.3).
@@ -626,7 +718,17 @@ fn serve_events(cam: Shared, stream: TcpStream, req: Request) {
 }
 
 fn serve_conn(cam: Shared, mut stream: TcpStream) {
-    while let Ok(Some(req)) = read_request(&mut stream) {
+    loop {
+        let mut busy = false;
+        let read = read_request(&mut stream, |r| {
+            busy = refused_as_busy(&cam, r);
+            busy
+        });
+        let Ok(Some(req)) = read else { return };
+        if busy {
+            let _ = write_reply(&mut stream, &cam, error(409, "busy"));
+            return;
+        }
         if req.path == "/api/v1/events" {
             serve_events(cam, stream, req);
             return;
@@ -667,6 +769,9 @@ fn start_camera() -> (Shared, SocketAddr) {
         speedcams: None,
         speedcams_ok_reply: false,
         speedcams_voice: None,
+        update: None,
+        update_busy: 0,
+        update_cut: None,
     }));
     let c = cam.clone();
     thread::spawn(move || {
@@ -894,6 +999,58 @@ fn speedcams_status_and_put() {
         }
         e => panic!("{e:?}"),
     }
+}
+
+#[test]
+fn update_upload_waits_for_a_busy_camera() {
+    use dtt_core::client::UPDATE_CHUNK_BYTES;
+    let (cam, addr) = start_camera();
+    let client = paired_client(&cam, addr);
+    let file = std::env::temp_dir().join(format!("dtt-core-busy-{}.pkg", std::process::id()));
+    let package: Vec<u8> = (0..UPDATE_CHUNK_BYTES + 1_000)
+        .map(|i| (i % 253) as u8)
+        .collect();
+    std::fs::write(&file, &package).unwrap();
+
+    // The phone comes back while the camera still waits for the chunk the lost link cut off:
+    // busy once, then the camera drops that chunk and holds 100 bytes less.
+    {
+        let mut c = cam.lock().unwrap();
+        c.update = Some((package.len() as u64, package[..600].to_vec()));
+        c.update_busy = 1;
+        c.update_cut = Some(500);
+    }
+    let mut seen = Vec::new();
+    let done = client
+        .upload_update_file(&file, &mut |p| {
+            seen.push(p.bytes_done);
+            true
+        })
+        .unwrap();
+    assert!(!done.cancelled);
+    assert_eq!(done.received_bytes, package.len() as u64);
+    assert_eq!(cam.lock().unwrap().update.as_ref().unwrap().1, package);
+    assert_eq!(seen[..2], [600, 500], "asked again where the camera is now");
+
+    // Still busy after the wait: the camera's code. Stopping while it waits works too.
+    {
+        let mut c = cam.lock().unwrap();
+        c.update = None;
+        c.update_busy = usize::MAX;
+    }
+    let err = client
+        .upload_update_file_within(&file, Duration::from_millis(50), &mut |_| true)
+        .unwrap_err();
+    assert_eq!(err.api_code(), Some("busy"));
+    let mut calls = 0;
+    let stopped = client
+        .upload_update_file(&file, &mut |_| {
+            calls += 1;
+            calls < 2
+        })
+        .unwrap();
+    assert!(stopped.cancelled);
+    std::fs::remove_file(&file).unwrap();
 }
 
 #[test]
@@ -1222,6 +1379,89 @@ mod ffi {
         let info = c.download_to_file(path, dest.clone(), false, None).unwrap();
         assert_eq!((info.status, info.bytes_written), (200, 300_000));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_part_and_the_index_of_a_clip() {
+        let (cam, addr) = start_camera();
+        let c = ffi_client(&cam, addr);
+        let media = cam.lock().unwrap().media.clone();
+        let dir = std::env::temp_dir().join(format!("dtt-core-part-{}", random_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("clip.mp4").to_string_lossy().into_owned();
+        let path = "Event/Front/EV20261217-101642-000201F.mp4".to_owned();
+        let part = |path: &str, start, end, l: Arc<Recorder>| {
+            c.download_range_to_file(path.into(), dest.clone(), start, end, None, l)
+        };
+
+        let l = recorder(None, false);
+        let info = part(&path, 200_000, Some(249_999), l.clone()).unwrap();
+        assert_eq!((info.start, info.bytes_written), (200_000, 50_000));
+        let calls = l.calls.lock().unwrap().clone();
+        assert_eq!(calls.last().unwrap().bytes_done, 250_000);
+        assert_eq!(calls.last().unwrap().total_bytes, Some(300_000));
+        let got = std::fs::read(&dest).unwrap();
+        assert!(got.len() == 250_000 && got[200_000..] == media[200_000..250_000]);
+
+        // The camera falls silent in the middle, or never answers: the listener is still asked,
+        // and its no ends the call at once.
+        for (path, written) in [("Event/Front/STALLS", 10), ("Event/Front/SILENT", 0)] {
+            let l = recorder(Some(4), false);
+            let t0 = Instant::now();
+            let info = part(path, 100, None, l.clone()).unwrap();
+            assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+            assert_eq!((info.start, info.bytes_written), (100, written));
+            let calls = l.calls.lock().unwrap();
+            assert_eq!(calls.len(), 5);
+            assert_eq!(calls[4].bytes_done, 100 + written);
+            assert_eq!(calls[4].etag.is_some(), written > 0);
+        }
+        assert_eq!(std::fs::read(&dest).unwrap()[100..110], [7; 10]);
+        // What a listener throws is rethrown.
+        let e = part(&path, 0, None, recorder(None, true)).unwrap_err();
+        assert!(matches!(e, DttError::InvalidInput { .. }), "{e:?}");
+        // A file that cannot be written is not a lost link.
+        let l = recorder(None, false);
+        let folder = dir.to_string_lossy().into_owned();
+        let e = c
+            .download_range_to_file(path.clone(), folder, 0, None, None, l)
+            .unwrap_err();
+        assert!(matches!(e, DttError::File { full: false, .. }), "{e:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // The first call of a client asks for the epoch first: that too ends at once.
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fresh = DttClient::new(FfiConfig {
+            host: "127.0.0.1".into(),
+            port: silent.local_addr().unwrap().port(),
+            network_handle: None,
+            connect_timeout_ms: 2000,
+            io_timeout_ms: 40_000,
+        })
+        .unwrap();
+        fresh
+            .set_credentials("0011223344556677".into(), vec![1; 32])
+            .unwrap();
+        let t0 = Instant::now();
+        let info = fresh
+            .download_range_to_file(path.clone(), dest, 0, None, None, recorder(Some(2), false))
+            .unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+        assert_eq!((info.status, info.bytes_written), (0, 0));
+
+        let ix = c.clip_index(path.clone()).unwrap();
+        assert_eq!((ix.size, ix.etag, ix.init_size), (300, None, 40));
+        let f = &ix.fragments[1];
+        assert_eq!(
+            (f.offset, f.size, f.start, f.duration, f.key),
+            (140, 160, 45_000, 45_000, None)
+        );
+        match c.clip_index(path.replace("201F", "202F")) {
+            Err(DttError::Api { status, code, .. }) => {
+                assert_eq!((status, code.as_str()), (422, "not_fragmented"));
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     /// A valid 16 kHz mono IMA ADPCM clip (one 256-byte block per 505 samples).

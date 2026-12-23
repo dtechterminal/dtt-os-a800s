@@ -4,7 +4,8 @@
 //! What it draws is the Two dots design ([`crate::dots`]); `views` turns the state into those
 //! screens. The car decides how much the screen shows (`Dots-Notes`): moving, the view chosen
 //! under Device › Screen (or in the app) and every key saves the moment; stopped for 3 s, the trip,
-//! card, heat and key words; parked, the parked screen. Signals take the whole screen.
+//! card, heat and key words; parked, the parked screen. Events (SAVED, HOT) are banners over
+//! the screen; states that stop the camera's work (not recording, shutdown) take the whole screen.
 
 mod remote;
 mod views;
@@ -41,6 +42,11 @@ pub enum Service {
 pub trait Ctl {
     /// Sends `cmd` to `to` and returns the reply.
     fn send(&mut self, to: Service, cmd: &str) -> io::Result<Value>;
+    /// [`Ctl::send`] for a question that can be asked again later: gives up early, so a busy
+    /// service does not hold up the keys and the clock.
+    fn ask(&mut self, to: Service, cmd: &str) -> io::Result<Value> {
+        self.send(to, cmd)
+    }
 }
 
 /// The frame buffer and panel.
@@ -66,8 +72,11 @@ pub enum VideoLayout {
     Front,
     /// Rear only (Aim).
     Rear,
-    /// Video layer off (Speed, Clock and Off views, menus, signals, screen off).
+    /// Video layer off (Speed, Clock and Off views, menus, signals).
     Off,
+    /// The panel is off: the video layer off, and recorderd feeds the display a few frames a
+    /// second instead of 30 (nobody sees them; recorderd `hal::panel`).
+    Sleep,
 }
 
 impl VideoLayout {
@@ -78,7 +87,13 @@ impl VideoLayout {
             VideoLayout::Front => "video front",
             VideoLayout::Rear => "video rear",
             VideoLayout::Off => "video off",
+            VideoLayout::Sleep => "video sleep",
         }
+    }
+
+    /// A camera picture shows (not `off` or `sleep`).
+    pub fn picture(self) -> bool {
+        !matches!(self, VideoLayout::Off | VideoLayout::Sleep)
     }
 }
 
@@ -204,6 +219,8 @@ pub enum Screen {
         /// Auto-close time (monotonic ms).
         until: Option<u64>,
     },
+    /// A slow command is being carried out: no keys, the next screen comes with its answer.
+    Wait,
     /// Facts.
     Info(Info),
     /// Aim (`Dots-Aim`).
@@ -213,6 +230,9 @@ pub enum Screen {
     },
     /// Performance mode ([`crate::perf`]).
     Performance(crate::perf::View),
+    /// The rear camera full screen, from the Stopped screen in one press (hold PHOTO); any key
+    /// goes back to the front.
+    Rear,
 }
 
 /// What a menu column does.
@@ -282,7 +302,6 @@ enum Overlay {
     /// cardv stopped by `dtt-supervisor ctl stop` (a bench test): recording paused on purpose.
     Paused,
     Hold(u32),
-    Signal(Signal),
 }
 
 /// The recorder as the supervisor reports it (`dtt-supervisor` `status`).
@@ -347,6 +366,8 @@ pub struct Now {
 
 /// Keep the screen on this long after a key press while parked.
 const PARK_WAKE_MS: u64 = 30_000;
+/// The hazard screen's reason for `sd.state` `error`.
+const CARD_ERROR: &str = "Card error";
 /// Seconds the power key is held to switch the camera off (powerd `shutdown`).
 const POWER_OFF_HOLD_S: u32 = 3;
 /// Results such as "Paired with …".
@@ -357,6 +378,9 @@ const START_PERFD: &str = r#"{"op":"start","name":"perfd"}"#;
 const PERF_START_RETRY_MS: u64 = 10_000;
 /// A failed Performance `hold` is tried again after this long (perfd starting).
 const PERF_HOLD_RETRY_MS: u64 = 1_000;
+/// A Performance result keeps its screen through the driving rules this long (time to slow
+/// down and read it); then, still moving, the driving view and its screen-off timer take over.
+const PERF_RESULT_KEEP_MS: u64 = 60_000;
 /// The boot screen stays at least this long, so it never just flashes by.
 const BOOT_MIN_MS: u64 = 2_500;
 /// "Ready" stays this long before the start check.
@@ -371,14 +395,18 @@ const START_MS: u64 = 10_000;
 const MOVING_MPS: f64 = 2.0;
 /// Standing still this long is stopped.
 const STOP_MS: u64 = 3_000;
-/// The white SAVED field.
+/// The white SAVED banner.
 const SAVED_MS: u64 = 2_000;
-/// The amber HOT field.
+/// The amber HOT banner.
 const HEAT_MS: u64 = 4_000;
 /// A key's feedback line (`taking`, `saved`).
 const NOTE_MS: u64 = 3_000;
-/// recorderd's `moment_marked` for a mark made here arrives later (stockbridge polls every 5 s).
+/// The `moment_marked` for a mark made here arrives later. stockbridge gives no id and polls
+/// every 5 s: one this soon is the key's own. recorderd names the moment in its reply
+/// ([`Shell::pending_marks`]).
 const MARK_ECHO_MS: u64 = 10_000;
+/// How many clip ids of saved moments are remembered ([`Shell::moment_clips`]).
+const MOMENT_CLIPS: usize = 32;
 /// An event clip this soon after a saved moment is that moment's clip (30 s after the mark).
 const EVENT_ECHO_S: i64 = 90;
 
@@ -405,19 +433,36 @@ pub struct Shell {
     display: Box<dyn Display>,
     ctl: Box<dyn Ctl>,
     now: Now,
+    /// The second [`Shell::on_second`] last ran for; only [`Shell::on_timer`] writes it.
+    last_second: Option<u64>,
     shown_speed: Option<f64>,
     moving: bool,
     slow_since: Option<u64>,
     start_until: Option<u64>,
     signal: Option<(Signal, u64)>,
     saved: Vec<(i64, Saved)>,
+    /// When a key last marked a moment, if the recorder gave no id for it (stockbridge).
     last_mark_ms: Option<u64>,
+    /// Moments marked here whose `moment_marked` has not come: recorderd sends it once the 30 s
+    /// after the mark are written.
+    pending_marks: Vec<u64>,
+    /// Clips of moments already shown as saved: their `clip_saved` is not another one.
+    moment_clips: Vec<String>,
     heat_step: u8,
+    /// Why nothing was being recorded at the last status ([`Shell::not_recording`]).
+    fault: Option<&'static str>,
+    /// The hazard screen a key closed; it comes back for a new `fault`.
     dismissed: Option<&'static str>,
     photo_note: Option<(&'static str, u64)>,
     hold_s: Option<u32>,
+    /// This hold of the power key has sent `shutdown`.
+    power_off_sent: bool,
     last_input: u64,
     swallow: Option<Key>,
+    /// The time now, also while a control call holds up the loop ([`Shell::set_clock`]).
+    clock_ms: Option<Box<dyn Fn() -> u64>>,
+    /// A key pressed before this was meant for the screen shown then ([`Shell::forget_all`]).
+    keys_from: u64,
     force_off: bool,
     screen_on: bool,
     dimmed: bool,
@@ -425,6 +470,13 @@ pub struct Shell {
     video_ok: bool,
     /// In a switch boot, recorderd refused a picture ([`Shell::no_picture`]).
     picture_failed: bool,
+    /// The recorder answered `unsupported` to `video rear` (recorderd until the rear is
+    /// traced): the rear viewer is not offered again until the recorder changes.
+    rear_unsupported: bool,
+    /// The recorder answered `unsupported` to the inset layouts: the front alone instead.
+    inset_unsupported: bool,
+    /// Why the rear viewer did not open or closed, under the PHOTO key for a moment.
+    rear_note: Option<(&'static str, u64)>,
     /// What the supervisor says about the recorder ([`Shell::on_supervisor`]).
     recorder: RecorderInfo,
     powerd_settings: Value,
@@ -443,11 +495,19 @@ pub struct Shell {
     perf_start_at: Option<u64>,
     /// A Performance note in the top bar (error or confirmation) and until when (monotonic ms).
     perf_note: Option<(&'static str, u64)>,
+    /// When the newest Performance result came (monotonic ms; [`PERF_RESULT_KEEP_MS`]).
+    perf_result_at: Option<u64>,
+    /// The car started moving while Performance was busy and its screens stayed
+    /// ([`Shell::perf_busy`]); they close once it is not, if the car still moves.
+    perf_kept: bool,
     passphrase: Option<String>,
     pair_code: Option<String>,
     pair_ssid: Option<String>,
     pair_cancelled: bool,
     clock: Option<String>,
+    /// The zone camweb keeps (seconds east of UTC; CONTRACTS "Camera clock"): the clock holds
+    /// UTC, and every time the screen shows is local, this much later.
+    utc_offset_s: i64,
     boot: Option<Boot>,
     /// Lines describing what happened (simulator trace).
     pub log: Vec<String>,
@@ -456,7 +516,13 @@ pub struct Shell {
 fn ok(v: io::Result<Value>) -> Result<Value, String> {
     match v {
         Ok(v) if v["ok"] == true => Ok(v),
-        Ok(v) => Err(v["error"].as_str().unwrap_or("refused").to_string()),
+        // camweb and stockbridge answer `"error": "code"`, recorderd
+        // `"error": {"code": …, "message": …}`.
+        Ok(v) => Err(v["error"]
+            .as_str()
+            .or_else(|| v["error"]["code"].as_str())
+            .unwrap_or("refused")
+            .to_string()),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -481,6 +547,7 @@ impl Shell {
             display,
             ctl,
             now: Now::default(),
+            last_second: None,
             shown_speed: None,
             moving: false,
             slow_since: None,
@@ -488,12 +555,21 @@ impl Shell {
             signal: None,
             saved: Vec::new(),
             last_mark_ms: None,
+            pending_marks: Vec::new(),
+            moment_clips: Vec::new(),
             heat_step: 0,
+            fault: None,
             dismissed: None,
             photo_note: None,
+            rear_note: None,
+            rear_unsupported: false,
+            inset_unsupported: false,
             hold_s: None,
+            power_off_sent: false,
             last_input: 0,
             swallow: None,
+            clock_ms: None,
+            keys_from: 0,
             force_off: false,
             screen_on: false,
             dimmed: false,
@@ -510,11 +586,14 @@ impl Shell {
             perf_hold_retry: None,
             perf_start_at: None,
             perf_note: None,
+            perf_result_at: None,
+            perf_kept: false,
             passphrase: None,
             pair_code: None,
             pair_ssid: None,
             pair_cancelled: false,
             clock: None,
+            utc_offset_s: 0,
             boot: None,
             log: Vec::new(),
         }
@@ -655,6 +734,12 @@ impl Shell {
         self.screen_on
     }
 
+    /// The clock behind [`Now::mono_ms`], read when a slow control call returns. Without one
+    /// (the simulator) calls take no time.
+    pub fn set_clock(&mut self, ms: impl Fn() -> u64 + 'static) {
+        self.clock_ms = Some(Box::new(ms));
+    }
+
     /// The video layout last requested.
     pub fn video(&self) -> Option<VideoLayout> {
         self.video
@@ -733,7 +818,19 @@ impl Shell {
 
     /// A key went down (`pressed`) or up.
     pub fn on_key(&mut self, key: Key, pressed: bool, now: Now) {
+        self.on_key_at(key, pressed, now.mono_ms, now);
+    }
+
+    /// [`Shell::on_key`] for an event read late: the key moved at `at_ms`, not after `now`. How
+    /// long it was held goes by that time, everything else by `now`. Else a tap during a slow
+    /// control call becomes a long press, and a power tap the hold that switches off.
+    pub fn on_key_at(&mut self, key: Key, pressed: bool, at_ms: u64, now: Now) {
         self.now = now;
+        // Its release then finds no key down.
+        if pressed && at_ms < self.keys_from {
+            self.note(format!("key {key:?} pressed too early: ignored"));
+            return;
+        }
         // While moving every key saves the moment, even with the panel off (the Off view).
         let saves = self.overlay().is_none()
             && *self.screen() == Screen::Home
@@ -751,7 +848,7 @@ impl Shell {
             return;
         }
         self.last_input = now.mono_ms;
-        for g in self.gestures.key(key, pressed, now.mono_ms) {
+        for g in self.gestures.key(key, pressed, at_ms.min(now.mono_ms)) {
             self.on_gesture(g);
         }
         self.render();
@@ -767,20 +864,35 @@ impl Shell {
             .and_then(|p| p.shutdown_in_s)
             .is_some();
         let was_parked = self.mode() == Mode::Parked;
+        let was_done = self.perf.done();
         self.status.merge(data);
         self.perf.merge(data);
+        if self.perf.done() && !was_done && !self.perf_result_fresh() {
+            // The result as perfd's state says it (its event may have been missed).
+            self.perf_result_at = Some(now.mono_ms);
+        }
         if !before_shutdown && self.overlay() == Some(Overlay::Shutdown) {
             self.wake();
         }
-        // A heat step up is the amber field for 4 s.
+        // A heat step up is the amber HOT banner for 4 s.
         let step = self.status.thermal.as_ref().map_or(0, |t| t.step);
         if step > self.heat_step && step >= 1 {
             self.note(format!("heat step {step}"));
             self.signal(Signal::Heat, HEAT_MS);
         }
         self.heat_step = step;
-        if self.not_recording().is_none() {
+        let fault = self.not_recording();
+        // recorderd says `slow` in place of `error` while both hold: not the end of the fault.
+        let slow = fault.is_none()
+            && self.fault == Some(CARD_ERROR)
+            && self.status.sd.as_ref().is_some_and(|s| s.state == "slow");
+        if fault != self.fault && !slow {
+            self.fault = fault;
             self.dismissed = None;
+            if fault.is_some() {
+                // A new fault lights a dark panel.
+                self.wake();
+            }
         }
         if !was_parked && self.mode() == Mode::Parked {
             self.refresh_powerd_settings();
@@ -816,6 +928,8 @@ impl Shell {
             // Another recorder: ask it for the picture again.
             self.video = None;
             self.picture_failed = false;
+            self.rear_unsupported = false;
+            self.inset_unsupported = false;
             self.note(format!(
                 "live picture: {}",
                 if info.switch_boot {
@@ -826,7 +940,58 @@ impl Shell {
             ));
         }
         self.recorder = info;
+        self.recheck_picture();
         self.render();
+    }
+
+    /// A switch boot showing a picture asks recorderd for it again at each supervisor poll
+    /// (quietly; recorderd makes no MI call for it). recorderd refuses a picture while its
+    /// display reports a stall or has lost the preview (CAMERA-ISSUES R18); the views then go
+    /// opaque, so the shell stays readable over a frozen picture and the menus keep working.
+    fn recheck_picture(&mut self) {
+        let Some(v) = self.video else { return };
+        if !self.recorder.switch_boot
+            || self.picture_failed
+            || !self.video_ok
+            || !self.screen_on
+            || !v.picture()
+        {
+            return;
+        }
+        // Only recorderd's own refusal counts: a slow or lost reply (socket timeout) is tried
+        // again at the next poll rather than taking the picture away for the rest of the boot.
+        if let Ok(r) = self.ctl.ask(Service::Recorderd, v.cmd())
+            && r["ok"] != true
+        {
+            // recorderd answers `{"error": {"code", "message"}}`.
+            let code = r["error"]["code"]
+                .as_str()
+                .or_else(|| r["error"].as_str())
+                .unwrap_or("refused");
+            // The rear or the inset alone: `render` asks again and falls back to the front, as
+            // at a layout change; only a refused front latches "no picture". The rear full
+            // screen is refused for reasons of its own too (recorderd `--display-rear`: the
+            // rear camera restarting, its preview failed), so any refusal of it counts here;
+            // a display stall then refuses the front as well.
+            if v == VideoLayout::Rear
+                || code == "unsupported"
+                    && matches!(v, VideoLayout::FrontRear | VideoLayout::FrontRearHigh)
+            {
+                self.video = None;
+                return;
+            }
+            self.note(format!(
+                "live picture: recorderd answered {} ({}) to {:?}; opaque views",
+                code,
+                r["error"]["message"]
+                    .as_str()
+                    .or_else(|| r["message"].as_str())
+                    .unwrap_or(""),
+                v.cmd()
+            ));
+            self.picture_failed = true;
+            // `render` asks for `off` now that the views are opaque.
+        }
     }
 
     /// A live Performance sample from perfd's feed. On the Live, Test and Laps views the speed
@@ -861,16 +1026,32 @@ impl Shell {
     /// An event from a local service (API §5.3 `data`).
     pub fn on_event(&mut self, ev: &Value, now: Now) {
         self.now = now;
-        if self.perf.on_event(ev) && matches!(self.screen(), Screen::Performance(_)) {
-            self.wake();
+        if self.perf.on_event(ev) {
+            self.perf_result_at = Some(now.mono_ms);
+            if matches!(self.screen(), Screen::Performance(_)) {
+                self.wake();
+            }
         }
         let echo = self
             .last_mark_ms
             .is_some_and(|t| now.mono_ms.saturating_sub(t) < MARK_ECHO_MS);
-        match ev["kind"].as_str().unwrap_or("") {
+        let kind = ev["kind"].as_str().unwrap_or("");
+        if matches!(kind, "gsensor" | "moment_marked") {
+            self.remember_clips(&ev["clip_ids"]);
+        }
+        match kind {
             "gsensor" => self.saved_signal(Saved::Impact),
             // A mark made here comes back from the recorder; a mark from the app is new.
-            "moment_marked" if !echo => self.saved_signal(Saved::Mark),
+            "moment_marked" => {
+                let own = ev["moment_id"]
+                    .as_u64()
+                    .and_then(|id| self.pending_marks.iter().position(|p| *p == id));
+                if let Some(i) = own {
+                    self.pending_marks.remove(i);
+                } else if !echo {
+                    self.saved_signal(Saved::Mark);
+                }
+            }
             "clip_saved" if ev["category"] == "Photo" => {
                 self.photo_note = Some(("saved", now.mono_ms + NOTE_MS));
             }
@@ -879,7 +1060,8 @@ impl Shell {
                     .saved
                     .last()
                     .is_some_and(|(t, _)| now.unix_s - t < EVENT_ECHO_S);
-                if !recent {
+                let known = self.moment_clips.iter().any(|c| ev["clip_id"] == **c);
+                if !recent && !known {
                     self.saved_signal(Saved::Event);
                 }
             }
@@ -891,13 +1073,29 @@ impl Shell {
                     Some(RESULT_MS),
                 );
             }
-            "heat" | "storage" => self.wake(),
+            // `heat` and `storage` have nothing of their own to show, so they do not light the
+            // panel: a heat step up and a card fault do, from the status (`on_status`).
             _ => {}
         }
         self.render();
     }
 
     /// camweb rewrote its display file.
+    /// The zone file's offset (`None`: no file yet, a camera never set by a phone: UTC). The
+    /// clock shows it at once.
+    pub fn set_utc_offset(&mut self, offset_s: Option<i64>) {
+        let off = offset_s.unwrap_or(0);
+        if off != self.utc_offset_s {
+            self.utc_offset_s = off;
+            self.clock = clock_text(self.local_s(self.now.unix_s));
+        }
+    }
+
+    /// Local wall time (Unix seconds shifted by the zone) of the UTC instant `utc_s`.
+    fn local_s(&self, utc_s: i64) -> i64 {
+        utc_s + self.utc_offset_s
+    }
+
     pub fn on_display_file(&mut self, df: DisplayFile, now: Now) {
         self.now = now;
         let was_active = self.df.pairing_active();
@@ -1009,12 +1207,16 @@ impl Shell {
 
     /// Advances timers (gestures, signals, messages); call at [`Shell::next_deadline`].
     pub fn on_timer(&mut self, now: Now) {
-        let second = now.mono_ms / 1000 != self.now.mono_ms / 1000 || self.now == Now::default();
+        // Not judged by `self.now`: a key, a feed line or the supervisor's reply handled in the
+        // same pass has moved it into this second already.
+        let second = Some(now.mono_ms / 1000);
+        let new_second = second != self.last_second;
+        self.last_second = second;
         self.now = now;
         for g in self.gestures.tick(now.mono_ms) {
             self.on_gesture(g);
         }
-        if second {
+        if new_second {
             self.on_second();
         }
         if self.signal.is_some_and(|(_, t)| now.mono_ms >= t) {
@@ -1022,6 +1224,9 @@ impl Shell {
         }
         if self.photo_note.is_some_and(|(_, t)| now.mono_ms >= t) {
             self.photo_note = None;
+        }
+        if self.rear_note.is_some_and(|(_, t)| now.mono_ms >= t) {
+            self.rear_note = None;
         }
         if self.perf_note.is_some_and(|(_, t)| now.mono_ms >= t) {
             self.perf_note = None;
@@ -1047,7 +1252,7 @@ impl Shell {
             .as_ref()
             .filter(|g| g.fix == "2d" || g.fix == "3d")
             .and_then(|g| g.speed_mps);
-        self.clock = clock_text(self.now.unix_s);
+        self.clock = clock_text(self.local_s(self.now.unix_s));
         let fast = self.shown_speed.is_some_and(|v| v > MOVING_MPS);
         if fast {
             self.slow_since = None;
@@ -1055,9 +1260,17 @@ impl Shell {
                 self.moving = true;
                 self.start_until = None;
                 self.note("moving".into());
-                // Detail goes away while moving; windows camweb opened stay.
-                self.stack
-                    .retain(|s| matches!(s, Screen::Home | Screen::Pairing { .. } | Screen::Login));
+                // Detail goes away while moving; windows camweb opened stay, and so does
+                // Performance while a test or lap session runs (a 0–100 run starts by moving).
+                let perf = self.perf_busy();
+                self.stack.retain(|s| {
+                    matches!(s, Screen::Home | Screen::Pairing { .. } | Screen::Login)
+                        || (perf && matches!(s, Screen::Performance(_)))
+                });
+                if perf && self.perf_shown() {
+                    self.perf_kept = true;
+                    self.note("moving: Performance stays (test or lap session)".into());
+                }
             }
         } else if self.moving {
             let since = *self.slow_since.get_or_insert(self.now.mono_ms);
@@ -1068,8 +1281,56 @@ impl Shell {
                 self.wake();
             }
         }
+        self.perf_release_if_idle();
         self.perf.second();
         self.perf_hold();
+    }
+
+    /// A Performance screen is open (on top, or under a message).
+    fn perf_shown(&self) -> bool {
+        self.stack
+            .iter()
+            .any(|s| matches!(s, Screen::Performance(_)))
+    }
+
+    /// The newest Performance result is younger than [`PERF_RESULT_KEEP_MS`].
+    fn perf_result_fresh(&self) -> bool {
+        self.perf_result_at
+            .is_some_and(|t| self.now.mono_ms.saturating_sub(t) < PERF_RESULT_KEEP_MS)
+    }
+
+    /// Performance is busy: a test armed, waiting or timing, a lap session open, or a fresh
+    /// result. Its screens then stay through the driving rules: the car moving does not close
+    /// them, so neither the driving view's screen-off timer nor the Off view takes the panel
+    /// (a Performance screen keeps the panel on, [`Shell::wanted_on`]).
+    fn perf_busy(&self) -> bool {
+        self.perf.active() || self.perf_result_fresh()
+    }
+
+    /// Performance screens kept through a moving start close once Performance is not busy and
+    /// the car still moves, as they would have when it started moving: the driving view and its
+    /// screen-off timer take over. A test still set up is cancelled, as Back would.
+    fn perf_release_if_idle(&mut self) {
+        if !self.perf_kept {
+            return;
+        }
+        if !self.moving || !self.perf_shown() {
+            // Stopped (the driving rules no longer close screens) or the owner left.
+            self.perf_kept = false;
+            return;
+        }
+        if self.perf_busy() {
+            return;
+        }
+        self.perf_kept = false;
+        self.note("Performance idle while moving: the driving view".into());
+        let test = self
+            .stack
+            .contains(&Screen::Performance(crate::perf::View::Test));
+        if test && self.perf.test_armed() {
+            let _ = self.call(Service::Perfd, "cancel");
+        }
+        self.stack.retain(|s| !matches!(s, Screen::Performance(_)));
     }
 
     /// While a Performance screen shows, perfd keeps the GPS at 10 Hz (`hold`, renewed every
@@ -1158,6 +1419,7 @@ impl Shell {
             self.gestures.next_deadline(),
             self.signal.map(|s| s.1),
             self.photo_note.map(|n| n.1),
+            self.rear_note.map(|n| n.1),
             self.perf_note.map(|n| n.1),
             self.start_until,
         ]
@@ -1176,7 +1438,7 @@ impl Shell {
         }
         match self.status.sd.as_ref().map(|s| s.state.as_str()) {
             Some("missing") => return Some("No card"),
-            Some("error") => return Some("Card error"),
+            Some("error") => return Some(CARD_ERROR),
             Some("full") => return Some("Card full"),
             Some("needs_format") => return Some("Card needs formatting"),
             _ => {}
@@ -1221,21 +1483,29 @@ impl Shell {
         {
             return Some(Overlay::Hold(s));
         }
-        if let Some((s, t)) = self.signal
-            && self.now.mono_ms < t
-        {
-            return Some(Overlay::Signal(s));
-        }
         None
+    }
+
+    /// The event shown as a banner over the screen (SAVED, HOT): not under a whole-screen
+    /// overlay, and only until its time is up. The screen under it keeps its keys and picture.
+    fn banner(&self) -> Option<Signal> {
+        let (s, t) = self.signal?;
+        (self.now.mono_ms < t && self.overlay().is_none()).then_some(s)
     }
 
     fn on_gesture(&mut self, g: Gesture) {
         self.note(format!("gesture {g:?}"));
         // Holding the power key switches the camera off through powerd, on any screen (the stock
         // UI switched off on a press of it; a short press here only turns the screen off).
-        if g == Gesture::Holding(Key::Power, POWER_OFF_HOLD_S) {
-            let _ = self.call(Service::Powerd, "shutdown");
-            return;
+        // The first report at or past 3 s counts: a slow control call can skip the third second.
+        match g {
+            Gesture::Holding(Key::Power, s) if s >= POWER_OFF_HOLD_S && !self.power_off_sent => {
+                self.power_off_sent = true;
+                let _ = self.call(Service::Powerd, "shutdown");
+                return;
+            }
+            Gesture::Released(Key::Power) => self.power_off_sent = false,
+            _ => {}
         }
         match self.overlay() {
             Some(Overlay::Shutdown) => return,
@@ -1267,23 +1537,26 @@ impl Shell {
             }
             Some(Overlay::NotRecording(r)) => {
                 // Until a key press (`Dots-NotRecording`); it comes back for a new reason.
-                if let Gesture::Short(k) = g
-                    && k != Key::Power
-                {
+                if let Gesture::Short(k) = g {
                     self.dismissed = Some(r);
-                    return;
-                }
-            }
-            Some(Overlay::Signal(_)) => {
-                // Any key goes back (`Dots-Saved`).
-                if let Gesture::Short(k) = g
-                    && k != Key::Power
-                {
+                    if k != Key::Power {
+                        return;
+                    }
+                    // The power key also puts the panel out (below), now: not after a banner
+                    // that waited under the hazard. The recorder may still record (`error`), so
+                    // the hazard is closed, not hidden: on the dark panel the next key while
+                    // moving saves the moment.
                     self.signal = None;
-                    return;
                 }
             }
             Some(Overlay::Hold(_)) | None => {}
+        }
+        // A key clears an event banner and does what it does on the screen under it.
+        if self.banner().is_some()
+            && let Gesture::Short(k) = g
+            && k != Key::Power
+        {
+            self.signal = None;
         }
         if let Gesture::Short(Key::Power) = g {
             self.force_off = true;
@@ -1327,7 +1600,8 @@ impl Shell {
             }
             Screen::Wifi { show_password } => match k {
                 Some(Key::K1) => {
-                    if !show_password && self.passphrase.is_none() {
+                    if !show_password {
+                        // Asked each time: a factory reset from the app changes it.
                         self.fetch_passphrase();
                     }
                     self.set_top(Screen::Wifi {
@@ -1371,6 +1645,7 @@ impl Shell {
                     self.pop();
                 }
             }
+            Screen::Wait => {}
             Screen::Performance(v) => {
                 let unit = self.settings.speed_unit;
                 let e = match g {
@@ -1380,9 +1655,15 @@ impl Shell {
                 };
                 self.perf_effects(e);
             }
+            // Any key goes back to the front (a hold too; its release is not a key).
+            Screen::Rear => {
+                if matches!(g, Gesture::Short(_) | Gesture::Long(_)) {
+                    self.pop();
+                }
+            }
             Screen::Aim { rear } => match k {
                 Some(Key::K1) if rear => self.set_top(Screen::Aim { rear: false }),
-                Some(Key::K2) if !rear && self.rear_ok() && self.video_ok => {
+                Some(Key::K2) if !rear && self.rear_offered() && self.video_ok => {
                     self.set_top(Screen::Aim { rear: true })
                 }
                 Some(Key::K4) => self.pop(),
@@ -1400,6 +1681,12 @@ impl Shell {
             Gesture::Hold10(k) if s10 && k == s10_key => {
                 self.hold_s = None;
                 self.forget_all();
+            }
+            // The rear viewer: hold PHOTO (unless S10 holds that key).
+            Gesture::Long(Key::K1)
+                if self.mode() == Mode::Stopped && !(s10 && s10_key == Key::K1) =>
+            {
+                self.open_rear();
             }
             Gesture::Short(k) => match (self.mode(), k) {
                 // Any key goes on to the driving screen.
@@ -1431,11 +1718,90 @@ impl Shell {
             .is_some_and(|c| c.rear.state == "ok")
     }
 
-    /// Mark this moment: the white SAVED field when the recorder took it.
+    /// The rear picture can be asked for: a rear signal, and the recorder did not say it cannot
+    /// show one.
+    fn rear_offered(&self) -> bool {
+        self.rear_ok() && !self.rear_unsupported
+    }
+
+    /// Why the rear viewer cannot show now, if it cannot (the PHOTO key's note).
+    fn rear_refusal(&self) -> Option<&'static str> {
+        if !self.rear_ok() {
+            Some("no rear signal")
+        } else if self.rear_unsupported {
+            Some("not available yet")
+        } else if self.no_picture() {
+            Some("no live picture")
+        } else if self.live_off() {
+            Some("off for heat")
+        } else {
+            None
+        }
+    }
+
+    /// Hold PHOTO on the Stopped screen: the rear camera full screen, or a note under the key
+    /// saying why not (no video layout is asked for then).
+    fn open_rear(&mut self) {
+        match self.rear_refusal() {
+            Some(why) => self.rear_note = Some((why, self.now.mono_ms + NOTE_MS)),
+            None => {
+                self.rear_note = None;
+                self.push(Screen::Rear);
+            }
+        }
+        self.wake();
+    }
+
+    /// The rear viewer closes when it cannot stay: the car moves (the driving view chosen takes
+    /// over, as `driving_view` and `driving_keys` say), parking, the rear signal lost, heat
+    /// taking the live picture away. A signal on top only covers it for a while.
+    fn close_rear_if_unfit(&mut self) {
+        if *self.screen() != Screen::Rear {
+            return;
+        }
+        let why = if self.mode() != Mode::Stopped {
+            None
+        } else if let Some(why) = self.rear_refusal() {
+            Some(why)
+        } else {
+            return;
+        };
+        self.stack.retain(|s| *s != Screen::Rear);
+        if let Some(why) = why {
+            self.rear_note = Some((why, self.now.mono_ms + NOTE_MS));
+        }
+    }
+
+    /// The recorder refused the rear picture: back to the front, a note why; `unsupported`
+    /// (recorderd until the rear is traced) is remembered for this recorder, and never stands
+    /// for "no picture at all" ([`Shell::no_picture`]).
+    fn rear_refused(&mut self, e: &str) {
+        if e == "unsupported" {
+            if !self.rear_unsupported {
+                self.note("rear picture: the recorder cannot show it yet".into());
+            }
+            self.rear_unsupported = true;
+        }
+        self.stack.retain(|s| *s != Screen::Rear);
+        if let Some(Screen::Aim { rear: true }) = self.stack.last() {
+            self.set_top(Screen::Aim { rear: false });
+        }
+        let why = if e == "unsupported" {
+            "not available yet"
+        } else {
+            "no picture"
+        };
+        self.rear_note = Some((why, self.now.mono_ms + NOTE_MS));
+    }
+
+    /// Mark this moment: the white SAVED banner when the recorder took it.
     fn save_moment(&mut self) {
         match self.call(Service::Recorderd, "mark") {
-            Ok(_) => {
-                self.last_mark_ms = Some(self.now.mono_ms);
+            Ok(v) => {
+                match v["moment_id"].as_u64() {
+                    Some(id) => self.pending_marks.push(id),
+                    None => self.last_mark_ms = Some(self.now.mono_ms),
+                }
                 self.saved_signal(Saved::Mark);
             }
             Err(_) => self.message(
@@ -1445,6 +1811,18 @@ impl Shell {
                 Some(RESULT_MS),
             ),
         }
+    }
+
+    /// Keeps the clip ids of a saved moment, the newest [`MOMENT_CLIPS`] of them: the last of
+    /// its clips can close minutes after it.
+    fn remember_clips(&mut self, ids: &Value) {
+        for id in ids.as_array().into_iter().flatten() {
+            if let Some(id) = id.as_str() {
+                self.moment_clips.push(id.to_owned());
+            }
+        }
+        let old = self.moment_clips.len().saturating_sub(MOMENT_CLIPS);
+        self.moment_clips.drain(..old);
     }
 
     fn saved_signal(&mut self, what: Saved) {
@@ -1490,8 +1868,16 @@ impl Shell {
             })
     }
 
+    /// camweb can take seconds to answer (it asks netd). Until then the screen says so, and what
+    /// was pressed meanwhile does not close the page with the answer before it is read.
     fn forget_all(&mut self) {
-        match self.call(Service::Camweb, "forget-all") {
+        self.push(Screen::Wait);
+        self.wake();
+        self.render();
+        let answer = self.call(Service::Camweb, "forget-all");
+        self.pop();
+        self.passphrase = None;
+        match answer {
             Ok(v) => {
                 let n = v["revoked"].as_u64().unwrap_or(0);
                 let line = format!(
@@ -1503,18 +1889,28 @@ impl Shell {
                     }
                 );
                 self.stack.retain(|s| !matches!(s, Screen::Phones { .. }));
-                self.message(
-                    "FORGOTTEN",
-                    &line,
-                    &["The Wi-Fi password changes, so phones pair again."],
-                    None,
-                );
+                let wifi: &[&str] = if v["rotated"] == true {
+                    &["The Wi-Fi password changed.", "Pair each phone again."]
+                } else {
+                    &[
+                        "The Wi-Fi password did not change.",
+                        "To change it, do Forget all again.",
+                    ]
+                };
+                self.message("FORGOTTEN", &line, wifi, None);
             }
             Err(e) => {
                 let e = views::untrusted(&e);
-                self.message("FAILED", "Forget all did not work.", &[&e], None)
+                self.message(
+                    "FAILED",
+                    "Forget all did not finish. Try again.",
+                    &["The Wi-Fi password may not have changed.", &e],
+                    None,
+                )
             }
         }
+        self.render();
+        self.keys_from = self.clock_ms.as_ref().map_or(self.now.mono_ms, |ms| ms());
     }
 
     fn revoke(&mut self, c: &Client) {
@@ -1575,8 +1971,7 @@ impl Shell {
             .call(Service::Camweb, "wifi-details")
             .or_else(|_| self.call(Service::Netd, "wifi-details"))
             .ok()
-            .and_then(|v| v["passphrase"].as_str().map(str::to_string))
-            .or(self.passphrase.take());
+            .and_then(|v| v["passphrase"].as_str().map(str::to_string));
     }
 
     fn refresh_powerd_settings(&mut self) {
@@ -1699,9 +2094,10 @@ impl Shell {
                         .as_str()
                         .filter(|s| !s.is_empty())
                         .map(str::to_string);
-                    if let Some(p) = v["passphrase"].as_str().filter(|s| !s.is_empty()) {
-                        self.passphrase = Some(p.to_string());
-                    }
+                    self.passphrase = v["passphrase"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
                     self.pair_cancelled = false;
                     if !self
                         .stack
@@ -1855,7 +2251,20 @@ impl Shell {
     // ------------------------------------------------------------ output
 
     fn wanted_on(&self) -> bool {
-        if self.overlay().is_some() {
+        let idle = self.now.mono_ms.saturating_sub(self.last_input);
+        match self.overlay() {
+            // States that may last: the power key puts them out, and a parked camera does not
+            // light the car for one. A new fault wakes the panel (`on_status`).
+            Some(Overlay::NotRecording(_) | Overlay::Paused) if self.force_off => return false,
+            Some(Overlay::NotRecording(_))
+                if self.mode() == Mode::Parked && idle >= PARK_WAKE_MS =>
+            {
+                return false;
+            }
+            Some(_) => return true,
+            None => {}
+        }
+        if self.banner().is_some() {
             return true;
         }
         if self.force_off {
@@ -1864,7 +2273,6 @@ impl Shell {
         if *self.screen() != Screen::Home {
             return true;
         }
-        let idle = self.now.mono_ms.saturating_sub(self.last_input);
         match self.mode() {
             Mode::Moving if self.settings.driving_view == DrivingView::Off => return false,
             Mode::Parked if idle >= PARK_WAKE_MS => return false,
@@ -1903,26 +2311,32 @@ impl Shell {
     }
 
     fn wanted_video(&self, on: bool) -> VideoLayout {
-        if !on || self.overlay().is_some() {
+        if !on {
+            return VideoLayout::Sleep;
+        }
+        if self.overlay().is_some() {
             return VideoLayout::Off;
         }
         let live = self.settings.driving_view == DrivingView::Live && !self.live_off();
+        // The inset layouts only when the recorder did not refuse them.
+        let inset = self.rear_ok() && !self.inset_unsupported;
         match (self.screen(), self.mode()) {
+            (Screen::Rear, Mode::Stopped) => VideoLayout::Rear,
             (Screen::Aim { rear: true }, _) => VideoLayout::Rear,
             (Screen::Aim { rear: false }, _) => VideoLayout::Front,
             (Screen::Home, Mode::Moving) if live => {
-                if self.rear_ok() && self.moving_keys_shown() {
+                if inset && self.moving_keys_shown() {
                     // The key row is where the low corner would be: the rear picture goes up,
                     // as on the Stopped screen.
                     VideoLayout::FrontRearHigh
-                } else if self.rear_ok() {
+                } else if inset {
                     VideoLayout::FrontRear
                 } else {
                     VideoLayout::Front
                 }
             }
             (Screen::Home, Mode::Stopped) if live => {
-                if self.rear_ok() {
+                if inset {
                     VideoLayout::FrontRearHigh
                 } else {
                     VideoLayout::Front
@@ -1945,13 +2359,39 @@ impl Shell {
                 self.comp.invalidate();
             }
         }
+        self.close_rear_if_unfit();
         let video = self.wanted_video(on);
         if self.video != Some(video) {
             self.video = Some(video);
             // Phase 1: stockbridge turns it into cardv's `disp switch N` (cardv's own live
             // view); in a switch boot recorderd shows it (G2).
-            self.video_ok = self.call(Service::Recorderd, video.cmd()).is_ok();
-            if !self.video_ok && video != VideoLayout::Off && self.recorder.switch_boot {
+            let mut r = self.call(Service::Recorderd, video.cmd());
+            // The rear and the inset are refused on their own (recorderd answers
+            // `unsupported` until the rear is traced): the front instead, never "no picture
+            // for the rest of the boot".
+            let retry = match (&r, video) {
+                (Err(e), VideoLayout::Rear) => {
+                    let e = e.clone();
+                    self.rear_refused(&e);
+                    true
+                }
+                (Err(e), VideoLayout::FrontRear | VideoLayout::FrontRearHigh)
+                    if e == "unsupported" =>
+                {
+                    self.note("rear inset: the recorder cannot show it; the front alone".into());
+                    self.inset_unsupported = true;
+                    true
+                }
+                _ => false,
+            };
+            let mut video = video;
+            if retry {
+                video = self.wanted_video(on);
+                self.video = Some(video);
+                r = self.call(Service::Recorderd, video.cmd());
+            }
+            self.video_ok = r.is_ok();
+            if !self.video_ok && video.picture() && self.recorder.switch_boot {
                 // Nothing would show under a see-through view but the power-on logo.
                 if !self.picture_failed {
                     self.note("live picture: recorderd cannot show it; opaque views".into());
@@ -1998,11 +2438,11 @@ fn key_index(k: Key) -> Option<usize> {
     }
 }
 
-/// `HH:MM` of the camera clock, which holds local wall time (camweb sets it from the phone, as
-/// the stock UI shows it); `None` before 2024 (clock never set).
-fn clock_text(unix_s: i64) -> Option<String> {
-    (unix_s >= 1_704_067_200).then(|| {
-        let s = unix_s.rem_euclid(86_400);
+/// `HH:MM` of local wall time `local_s` (UTC plus the zone, [`Shell::set_utc_offset`]); `None`
+/// before 2024 (clock never set).
+fn clock_text(local_s: i64) -> Option<String> {
+    (local_s >= 1_704_067_200).then(|| {
+        let s = local_s.rem_euclid(86_400);
         format!("{:02}:{:02}", s / 3600, s / 60 % 60)
     })
 }

@@ -10,7 +10,8 @@
 //!   black (`rule`) on black screens, see-through over the live picture.
 //! - [`keys`]: the 120-pixel row of key words at the bottom, each column the key under it;
 //!   [`columns`] is the full-height variant for menus ("three choices and a way back").
-//! - Signals take the whole screen: [`saved`] (white), [`heat`] (amber), [`hazard`] (tape).
+//! - Events are banners under the band, over whatever screen shows: [`saved`] (white), [`heat`]
+//!   (amber). States that stop the camera's work take the whole screen: [`hazard`] (tape).
 //! - [`run`] places one line of text by its CSS box (left or right edge and top), so layouts
 //!   copy the board's numbers.
 //!
@@ -513,6 +514,18 @@ pub fn back(word: &str) -> Option<Column> {
     })
 }
 
+/// The font a column's value is drawn in, and the text: Value72 when it fits `max_w` (and has
+/// every glyph), else Lead40, else Line23 shortened with an ellipsis.
+pub fn value_fit(v: &str, max_w: i32) -> (Font, String) {
+    for f in [Font::Value72, Font::Lead40] {
+        let d = f.data();
+        if v.chars().all(|c| d.glyph(c).is_some()) && width(f, v) <= max_w {
+            return (f, v.to_string());
+        }
+    }
+    (Font::Line23, fit(Font::Line23, v, max_w))
+}
+
 /// A menu: four full-height columns under the band (`Dots-Menu`, `Dots-Setting`).
 pub fn columns(out: &mut Vec<Widget>, b: &Band, cols: &[Option<Column>; 4]) {
     band(out, b);
@@ -544,12 +557,15 @@ pub fn columns(out: &mut Vec<Widget>, b: &Band, cols: &[Option<Column>; 4]) {
         match &col.body {
             Body::None => {}
             Body::Value(v) => {
+                // Value72 holds `2160p`; anything longer steps down so it never crosses into
+                // the next column (car test, 20 Dec 2026), shortened as a last resort.
+                let (font, v) = value_fit(v, COL_W - 48);
                 run(
                     out,
-                    Font::Value72,
+                    font,
                     x,
                     body_top,
-                    v,
+                    &v,
                     if chosen { GROUND } else { WORDS },
                 );
             }
@@ -1085,103 +1101,67 @@ pub fn start_check(v: &StartCheck) -> Vec<Widget> {
     out
 }
 
-/// SAVED (`Dots-Saved`): the white field, 2 s.
+/// Top of the event banners: right under the top band, so the clock, the dots and the key row
+/// stay in view.
+pub const BANNER_Y: i32 = BAND_H;
+/// Height of the event banners.
+pub const BANNER_H: i32 = 88;
+
+/// SAVED (`Dots-Saved`, as a banner): a white strip under the band for 2 s, over whatever
+/// screen shows (the live picture keeps showing around it).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Saved {
-    /// Clock.
-    pub clock: Option<(String, String)>,
-    /// Dots.
-    pub cams: Cams,
     /// `18:44 · the current clip`.
     pub line: String,
     /// `Locked on the card. Recording goes on.`
     pub body: String,
 }
 
-/// SAVED.
-pub fn saved(v: &Saved) -> Vec<Widget> {
-    let mut out = Vec::new();
-    band(&mut out, &Band::new(&v.clock, v.cams, BandGround::Black));
-    run(&mut out, Font::Head244, 26.0, 86.0, "SAVED", GROUND);
-    run(&mut out, Font::Lead40, 32.0, 318.0, &v.line, GROUND);
-    run(&mut out, Font::Line26, 32.0, 370.0, &v.body, RULE);
-    tape(
-        &mut out,
-        Rect::new(32, 432, 832, 32),
-        LINES,
-        &[Mark {
-            x: 812,
-            w: 10,
-            color: GROUND,
-        }],
-        Some((826, 6, REC)),
+/// The word, the line and the body of a banner on its field.
+fn banner(out: &mut Vec<Widget>, field: Rgba, ink: Rgba, word: &str, line: &str, body: &str) {
+    rect(out, Rect::new(0, BANNER_Y, W, BANNER_H), field);
+    let top = BANNER_Y as f32;
+    run(out, Font::Key50, MARGIN as f32, top + 20.0, word, ink);
+    let x = MARGIN as f32 + width_f(Font::Key50, word) + 28.0;
+    let room = W - MARGIN - x as i32;
+    run(
+        out,
+        Font::Lead30,
+        x,
+        top + 10.0,
+        &fit(Font::Lead30, line, room),
+        ink,
     );
-    out
+    run(
+        out,
+        Font::Line24,
+        x,
+        top + 50.0,
+        &fit(Font::Line24, body, room),
+        ink,
+    );
 }
 
-/// One step of the heat ladder at the bottom of the HOT screen.
-#[derive(Clone, Debug, PartialEq)]
-pub struct HeatStep {
-    /// Label in capitals (`SCREEN`, `BITRATE`).
-    pub label: String,
-    /// Taken (filled) or the next one (outlined).
-    pub taken: bool,
+/// SAVED, drawn over the screen's widgets.
+pub fn saved(out: &mut Vec<Widget>, v: &Saved) {
+    banner(out, WORDS, GROUND, "SAVED", &v.line, &v.body);
 }
 
-/// HOT (`Dots-Heat`): the amber field, 4 s.
+/// HOT (`Dots-Heat`, as a banner): an amber strip under the band for 4 s, over whatever screen
+/// shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Heat {
-    /// Clock.
-    pub clock: Option<(String, String)>,
-    /// Dots.
-    pub cams: Cams,
-    /// The thresholds (`HEAT STEPS FROM 70° · OFF AT 85°`), when the power service says them.
-    pub right: Option<String>,
     /// `HOT 79°`.
     pub word: String,
     /// What was lowered (`Rear camera lowered to 720p`).
     pub line: String,
-    /// The ladder, at most four steps.
-    pub steps: Vec<HeatStep>,
+    /// The steps taken so far, in capitals (`SCREEN · LIVE VIEW`), or the thresholds.
+    pub steps: String,
 }
 
-/// HOT.
-pub fn heat(v: &Heat) -> Vec<Widget> {
-    let mut out = Vec::new();
-    let mut b = Band::new(&v.clock, v.cams, BandGround::Black);
-    if let Some(r) = &v.right {
-        b.right = Right::Small(r.clone(), LINES);
-    }
-    band(&mut out, &b);
-    run(&mut out, Font::Head236, 28.0, 82.0, &v.word, ON_HEAT);
-    run(&mut out, Font::Lead40, 32.0, 300.0, &v.line, ON_HEAT);
-    for (i, s) in v.steps.iter().take(4).enumerate() {
-        let i = i as i32;
-        let h = 96 - 16 * i;
-        let r = Rect::new(32 + 212 * i, 478 - h, 196, h);
-        if s.taken {
-            rect(&mut out, r, ON_HEAT);
-            run(
-                &mut out,
-                Font::Caps20,
-                (r.x + 14) as f32,
-                (r.y + 12) as f32,
-                &s.label,
-                HEAT,
-            );
-        } else {
-            outline(&mut out, r, 3, ON_HEAT);
-            run(
-                &mut out,
-                Font::Caps20,
-                (r.x + 14) as f32,
-                (r.y + 12) as f32,
-                &s.label,
-                ON_HEAT,
-            );
-        }
-    }
-    out
+/// HOT, drawn over the screen's widgets.
+pub fn heat(out: &mut Vec<Widget>, v: &Heat) {
+    banner(out, HEAT, ON_HEAT, &v.word, &v.line, &v.steps);
 }
 
 /// A hazard screen (`Dots-NotRecording`, `Dots-Overheat`): tape round a black panel.
@@ -1405,6 +1385,29 @@ pub fn aim(v: &Aim) -> Vec<Widget> {
         "KEEP THE HORIZON BETWEEN THE LINES",
         WORDS,
     );
+    keys(&mut out, &v.keys, KeysGround::Video);
+    out
+}
+
+/// The rear viewer (no board: the Live view's band and the Stopped screen's key row on a
+/// see-through ground, everything else the rear picture).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RearView {
+    /// Clock.
+    pub clock: Option<(String, String)>,
+    /// Dots.
+    pub cams: Cams,
+    /// Keys: Front (any key goes back).
+    pub keys: Keys,
+}
+
+/// The rear viewer.
+pub fn rear_view(v: &RearView) -> Vec<Widget> {
+    let mut out = Vec::new();
+    let mut b = Band::new(&v.clock, v.cams, BandGround::See);
+    b.title = Some(("REAR".into(), WORDS));
+    band(&mut out, &b);
+    rect(&mut out, Rect::new(0, KEYS_Y, W, H - KEYS_Y), SEE);
     keys(&mut out, &v.keys, KeysGround::Video);
     out
 }

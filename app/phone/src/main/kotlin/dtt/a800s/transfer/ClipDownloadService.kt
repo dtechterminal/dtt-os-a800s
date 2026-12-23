@@ -9,13 +9,13 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.SystemClock
-import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import dtt.a800s.DttApp
 import dtt.a800s.connection.Want
+import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -111,7 +111,7 @@ class ClipDownloadService : LifecycleService() {
             true
         } catch (e: IllegalStateException) {
             if (Build.VERSION.SDK_INT >= 31 && e is ForegroundServiceStartNotAllowedException) {
-                Log.w(TAG, "foreground start refused")
+                AppLog.w(TAG, "foreground start refused")
                 false
             } else {
                 throw e

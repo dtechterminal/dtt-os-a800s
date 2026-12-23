@@ -7,6 +7,7 @@ import dtt.a800s.camera.CameraEvent
 import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.CameraUpdate
 import dtt.a800s.camera.ClipCategory
+import dtt.a800s.camera.ClipIndex
 import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.camera.FragmentCheck
 import dtt.a800s.camera.LiveFrame
@@ -19,11 +20,14 @@ import dtt.a800s.camera.RecordingState
 import dtt.a800s.camera.SdState
 import dtt.a800s.camera.SettingType
 import dtt.a800s.camera.TimeSource
+import dtt.a800s.camera.logic.Fmp4Index
 import kotlinx.coroutines.runBlocking
 import org.testng.annotations.Test
 import uniffi.dtt_core.CameraSection
 import uniffi.dtt_core.CamerasSection
 import uniffi.dtt_core.ClipEntry
+import uniffi.dtt_core.ClipFragment
+import uniffi.dtt_core.ClipIndex as CoreClipIndex
 import uniffi.dtt_core.DeviceSection
 import uniffi.dtt_core.CursorStep
 import uniffi.dtt_core.DttException
@@ -79,6 +83,7 @@ class CoreMappingTest {
         for (wire in listOf(
             "events,live,files,gps,settings,actions,time,clients,performance,speedcams",
             "events,still,live,files,gps,thumbs,moments,not_event,incident,settings,actions,time,clients,performance,speedcams",
+            "events,still,live,files,gps,thumbs,clip_index,moments,not_event,incident,settings,actions,time,clients,performance,speedcams",
         )) {
             val offered = wire.split(',')
             val h = CoreMapping.hello(
@@ -116,7 +121,7 @@ class CoreMappingTest {
     @Test
     fun stateMergeReplacesWholeSections() {
         val first = status(
-            device = DeviceSection("id", "A800S", "0.2.4", "1.0", 10u, "2026-12-17T04:45:00Z", false, "unset", 0, "e1"),
+            device = DeviceSection("id", "A800S", "0.2.4", "1.0", 10u, "2026-12-17T04:45:00Z", false, "unset", 0, "e1", "IN"),
             recording = RecordingSection("recording", "normal", true, "2026-12-17T04:40:00Z", false),
             sd = SdSection("ok", 64_000_000_000u, 20_000_000_000u, 1_000_000_000u, 12.5, true),
         )
@@ -126,6 +131,7 @@ class CoreMappingTest {
         assertEquals(SdState.SLOW, s.sd?.state)
         assertEquals(0L, s.sd?.protectedBytes, "a section is replaced whole, not field by field")
         assertEquals(TimeSource.UNSET, s.device?.timeSource)
+        assertEquals("IN", s.device?.country)
     }
 
     @Test
@@ -178,6 +184,63 @@ class CoreMappingTest {
         assertEquals(7L, e.historyId)
     }
 
+    /** The camera's answers are not authenticated: a name must not become a path on the phone. */
+    @Test
+    fun fileNamesThatAreNotPlainNamesAreDropped() {
+        fun file(name: String, camera: String = "front") = FileEntry(camera, name, "Event/Front/x.mp4", 1u, null, "video", false, true, null)
+        fun clip(id: String, vararg files: FileEntry) =
+            ClipEntry(id, "Event", "EV", "2026-12-17T10:16:42", 201u, 60.0, true, "gsensor", true, files.toList())
+        val good = "EV20261217-101642-000201F.mp4"
+        val page = CoreMapping.page(
+            FilesPage(
+                listOf(
+                    clip("Event/a", file("../../../data/data/dtt.a800s/no_backup/pairing.bin"), file(good, "rear")),
+                    clip("Event/b", file("../x.mp4")),
+                    clip("Event/c", file(good)),
+                ),
+                null, null,
+            ),
+        )
+        assertEquals(listOf("Event/a", "Event/c"), page.items.map { it.id }, "a clip without a usable file is left out")
+        assertEquals(listOf(good), page.items.first().files.map { it.name })
+        for (bad in listOf("", ".", "..", ".hidden", "a/b", "a\\b", "a\u0000b", "a\nb")) assertFalse(CoreMapping.plainName(bad), bad)
+        assertTrue(CoreMapping.plainName(good))
+    }
+
+    /** recorderd's schema: number options go back as numbers, strings of digits stay strings. */
+    @Test
+    fun clipIndexKeepsEveryNumber() {
+        val ix = CoreMapping.clipIndex(
+            CoreClipIndex(
+                5_000_000_000uL, "\"5-1\"", 1_204uL, 1u, 90_000u,
+                listOf(ClipFragment(1_204uL, 2_000uL, 0uL, 45_000uL, 3_000uL), ClipFragment(4_999_990_000uL, 10_000uL, 45_000uL, 45_000uL, null)),
+            ),
+        )
+        assertEquals(
+            ClipIndex(
+                5_000_000_000, "\"5-1\"", 1_204, 1, 90_000,
+                listOf(Fmp4Index.Fragment(1_204, 2_000, 0, 45_000, 3_000), Fmp4Index.Fragment(4_999_990_000, 10_000, 45_000, 45_000, null)),
+            ),
+            ix,
+        )
+    }
+
+    @Test
+    fun numberOptionsArePatchedAsNumbers() {
+        val doc = CoreMapping.settings(
+            """{"schema":[{"id":"clip_length_s","type":"enum","options":[{"value":60,"label":"1 minute"},{"value":120,"label":"2 minutes"}],"apply":"live"},
+               {"id":"anti_flicker","type":"enum","options":[{"value":"off"},{"value":"50"},{"value":"60"}],"apply":"live"},
+               {"id":"name","type":"string","apply":"live"}],
+               "values":{"clip_length_s":60,"anti_flicker":"60","name":"7"}}""",
+        )
+        assertEquals("60", doc.values["clip_length_s"])
+        assertEquals("60", doc.schema.first().options.first().value, "the row finds its chosen option")
+        assertEquals(
+            """{"clip_length_s":120,"anti_flicker":"50","name":"7"}""",
+            CoreMapping.settingsPatch(linkedMapOf("clip_length_s" to "120", "anti_flicker" to "50", "name" to "7"), doc.schema),
+        )
+    }
+
     @Test
     fun settingsAreSchemaDriven() {
         val doc = CoreMapping.settings(
@@ -211,6 +274,8 @@ class CoreMappingTest {
         assertEquals("no_thumbnail", CoreMapping.error(DttException.Api(404u, "no_thumbnail", "none", null)).code)
         assertEquals(ErrorCodes.NOT_CONNECTED, CoreMapping.error(IllegalStateException("DttClient object has already been destroyed")).code)
         assertEquals("io_error", CoreMapping.error(java.io.IOException("disk full")).code)
+        assertEquals(ErrorCodes.PHONE_FULL, CoreMapping.error(DttException.File(true, "no space")).code)
+        assertEquals("io_error", CoreMapping.error(DttException.File(false, "denied")).code)
         assertFailsWith<IllegalArgumentException> { CoreMapping.error(IllegalArgumentException("a bug, not a camera error")) }
     }
 
@@ -249,8 +314,9 @@ class CoreMappingTest {
         assertFalse(CoreMapping.verification("p", Verification(true, false, false, emptyList(), false, "format")).ok, "a bad manifest fails the file")
         assertFalse(CoreMapping.verification("p", Verification(false, false, false, emptyList(), false, "signature")).ok)
         assertEquals(CameraAction.entries.size, CameraAction.entries.map(CoreMapping::action).toSet().size)
-        val u = CoreMapping.update(uniffi.dtt_core.UpdateStatus("verified", UpdateCurrent("0.2.4", 2u), UpdateStaged("0.3.0", "ab"), 100.0, null))
+        val u = CoreMapping.update(uniffi.dtt_core.UpdateStatus("verified", UpdateCurrent("0.2.4", 2u), UpdateStaged("0.3.0", "ab"), 100.0, null, false))
         assertEquals(UpdateState.VERIFIED, u.state)
+        assertEquals(false, u.armed, "a camera that is not armed says so")
         assertEquals("0.2.4" to 2, u.currentVersion to u.currentCounter)
         assertEquals("ab", u.stagedSha256)
     }

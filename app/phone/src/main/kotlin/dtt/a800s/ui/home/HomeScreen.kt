@@ -8,6 +8,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.AndroidEmbeddedExternalSurface
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -57,7 +58,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -70,9 +70,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
@@ -117,7 +119,12 @@ import dtt.a800s.ui.common.PictureIconButton
 import dtt.a800s.ui.common.PicturePill
 import dtt.a800s.ui.common.rememberLocalNetworkGate
 import dtt.a800s.ui.common.rememberUserGate
+import dtt.a800s.ui.haptics.HapticEvent
+import dtt.a800s.ui.haptics.HapticOutcomes
+import dtt.a800s.ui.haptics.onClick
+import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.library.clipLabel
+import dtt.a800s.ui.library.rememberThumb
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.LocalFixedColors
 import dtt.a800s.ui.theme.Txt
@@ -170,6 +177,7 @@ fun HomeScreen(vm: HomeViewModel, nav: HomeNav) {
     }
     LaunchedEffect(raised) { vm.setSheetRaised(raised) }
     LaunchedEffect(vm) { vm.messages.collect { snackbar.showSnackbar(it) } }
+    HapticOutcomes(vm.outcomes)
 
     val density = LocalDensity.current
     val statusTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
@@ -239,7 +247,7 @@ private fun connectionLine(ui: HomeUi): String = when (val c = ui.connection) {
     is ConnectionState.Disconnected -> when {
         c.needsPairing -> "Removed from the camera"
         c.wifiOff -> "Not connected · ${WifiOffWords.SHORT}"
-        c.joinFailure != null -> "Not connected · ${JoinFailureWords.title(c.joinFailure)}"
+        c.joinFailure != null -> "Not connected · ${JoinFailureWords.title(c.joinFailure, c.retrying)}"
         else -> c.lastSeen?.let { "Not connected · last seen ${Format.time(it)}" } ?: "Not connected"
     }
     ConnectionState.NotPaired -> "Not paired"
@@ -288,7 +296,7 @@ private fun Hero(ui: HomeUi, p: PictureController.Picture, raised: Boolean, onTa
     }
     BoxWithConstraints(
         modifier.clipToBounds()
-            .clickable(enabled = connected && !raised, onClickLabel = if (p.mode == PictureRules.Mode.LIVE) "Full-screen live view" else "Watch live", role = Role.Button, onClick = onTap)
+            .clickable(enabled = connected && !raised, onClickLabel = if (p.mode == PictureRules.Mode.LIVE) "Full-screen live view" else "Watch live", role = Role.Button, onClick = rememberHaptics().onClick(action = onTap))
             .semantics { contentDescription = description },
     ) {
         if (p.mode == PictureRules.Mode.LIVE && p.video) {
@@ -423,6 +431,9 @@ private fun Sheet(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit, vm: H
 
 @Composable
 private fun SheetContent(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit, vm: HomeViewModel, nav: HomeNav, connected: Boolean, modifier: Modifier, handle: Boolean = true) {
+    val haptics = rememberHaptics()
+    // The drag calls this for every step of the finger; the sheet moves, and is felt, once.
+    val drag = { up: Boolean -> if (up != raised) { haptics.perform(HapticEvent.Tick); onRaise(up) } }
     run {
         Column(
             Modifier.fillMaxWidth().then(modifier).padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
@@ -435,8 +446,8 @@ private fun SheetContent(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit
                     val p = m.measure(c.copy(minHeight = 44.dp.roundToPx(), maxHeight = 44.dp.roundToPx()))
                     layout(p.width, p.height - 12.dp.roundToPx()) { p.place(0, 0) }
                 }
-                    .draggable(rememberDraggableState { d -> if (d < -8) onRaise(true) else if (d > 8) onRaise(false) }, Orientation.Vertical)
-                    .clickable(onClickLabel = if (raised) "Lower the sheet" else "Raise the sheet for details", role = Role.Button) { onRaise(!raised) }
+                    .draggable(rememberDraggableState { d -> if (d < -8) drag(true) else if (d > 8) drag(false) }, Orientation.Vertical)
+                    .clickable(onClickLabel = if (raised) "Lower the sheet" else "Raise the sheet for details", role = Role.Button) { haptics.perform(HapticEvent.Press); onRaise(!raised) }
                     .semantics { stateDescription = if (raised) "Details shown" else "Details hidden" },
                 contentAlignment = Alignment.Center,
             ) {
@@ -680,7 +691,7 @@ private fun UpdateCard(title: String, detail: String, onClick: () -> Unit, insta
             Txt(detail, style = BoardText.rowSub, color = s.onTertiaryContainer, maxLines = if (install != null) 3 else 1, overflow = TextOverflow.Ellipsis)
         }
         if (install != null) {
-            androidx.compose.material3.FilledTonalButton(onClick = install, modifier = Modifier.heightIn(min = 48.dp)) { Txt("Install now", style = Dt.style(14f, 600)) }
+            androidx.compose.material3.FilledTonalButton(onClick = rememberHaptics().onClick(action = install), modifier = Modifier.heightIn(min = 48.dp)) { Txt("Install now", style = Dt.style(14f, 600)) }
         } else {
             Icon(BoardIcons.ChevronRight, contentDescription = null, tint = s.onTertiaryContainer, modifier = Modifier.size(20.dp))
         }
@@ -739,18 +750,18 @@ private fun RecentEvents(ui: HomeUi, vm: HomeViewModel, nav: HomeNav) {
         } else {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(ui.recentEvents.take(2).withIndex().toList(), key = { it.value.id }) { (i, c) ->
-                    EventThumb(c, if (i == 0) 200.dp else 116.dp, { vm.thumbnail(c) }) { nav.viewer(c.id) }
+                    EventThumb(c, if (i == 0) 200.dp else 116.dp, rememberThumb(vm.thumbs, c)) { nav.viewer(c.id) }
                 }
                 item(key = "more") {
                     val next = ui.recentEvents.getOrNull(2)
-                    val thumb by produceState<ByteArray?>(null, next?.id) { value = next?.let { vm.thumbnail(it) } }
+                    val thumb = rememberThumb(vm.thumbs, next)
                     Box(
                         Modifier.width(48.dp).height(160.dp).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
                             .clickable(onClickLabel = "All events in Library", role = Role.Button) { nav.library(ClipCategory.EVENT) }
                             .semantics { contentDescription = "All events in Library" },
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (thumb != null) JpegImage(thumb, contentDescription = null, modifier = Modifier.fillMaxSize())
+                        if (thumb != null) Image(thumb, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                         else Icon(BoardIcons.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -760,9 +771,8 @@ private fun RecentEvents(ui: HomeUi, vm: HomeViewModel, nav: HomeNav) {
 }
 
 @Composable
-private fun EventThumb(c: Clip, width: Dp, thumbnail: suspend () -> ByteArray?, onClick: () -> Unit) {
+private fun EventThumb(c: Clip, width: Dp, thumb: ImageBitmap?, onClick: () -> Unit) {
     val fixed = LocalFixedColors.current
-    val thumb by produceState<ByteArray?>(null, c.id) { value = thumbnail() }
     val kind = when {
         c.category == ClipCategory.PARKING -> "Parked"
         c.type == "MK" || c.reason == "marked" -> "Locked"
@@ -774,7 +784,7 @@ private fun EventThumb(c: Clip, width: Dp, thumbnail: suspend () -> ByteArray?, 
             .clickable(onClickLabel = "Open clip", role = Role.Button, onClick = onClick)
             .semantics { contentDescription = "${clipLabel(c)}, $stamp" },
     ) {
-        if (thumb != null) JpegImage(thumb, contentDescription = null, modifier = Modifier.fillMaxSize())
+        if (thumb != null) Image(thumb, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         Row(
             Modifier.align(Alignment.TopStart).padding(10.dp).clip(RoundedCornerShape(8.dp)).background(fixed.scrim).padding(start = 5.dp, end = 7.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp),

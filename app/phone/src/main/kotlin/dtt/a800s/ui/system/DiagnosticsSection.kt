@@ -36,16 +36,25 @@ import java.util.Locale
  * System › Diagnostics: the last live session's figures (latency, frames the player dropped, and
  * the compositor's jank where the view is a SurfaceView on Android 17 QPR2), the phone's heat,
  * why the app's last runs ended (Android 11+), and the Android 17 profiling results with Share
- * and Delete. Everything stays on the phone until the owner shares it.
+ * and Delete; and Report a problem ([ReportScreen]). Everything stays on the phone until the owner
+ * shares it.
  */
 @Composable
-fun DiagnosticsSection(profiles: ProfileStore, files: DeviceFiles) {
+fun DiagnosticsSection(profiles: ProfileStore, files: DeviceFiles, onReport: () -> Unit = {}) {
     val context = LocalContext.current
     val live by LiveDiagnostics.last.collectAsStateWithLifecycle()
     val exits by produceState<List<ExitRecord>?>(null) { value = withContext(Dispatchers.IO) { ExitReasons.read(context) } }
     val saved by profiles.files.collectAsStateWithLifecycle()
     Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         BoardSection("Diagnostics")
+        BoardGroup {
+            BoardRow(
+                "Report a problem", groupShape(0, 1),
+                subtitle = "Opens a GitHub issue with redacted logs from the app and the camera; you see everything first",
+                onClick = onReport, onClickLabel = "Report",
+                leading = { BlobIcon(BoardIcons.Upload, BlobShapes.Burst, BlobTone.Secondary) },
+            )
+        }
         BoardGroup {
             val session = live
             val liveText = if (session == null) {

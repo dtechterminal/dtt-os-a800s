@@ -1,5 +1,6 @@
 package dtt.a800s.camera
 
+import dtt.a800s.camera.logic.Fmp4Index
 import java.time.Instant
 import java.time.LocalDateTime
 
@@ -24,7 +25,11 @@ enum class Feature(val wire: String) {
     /** API §17: timed tests, laps and results (perfd). */
     PERFORMANCE("performance"),
     /** Speed-camera alerts: the camera takes a list of cameras from the phone (`/api/v1/speedcams`). */
-    SPEEDCAMS("speedcams");
+    SPEEDCAMS("speedcams"),
+    /** API §19: the redacted diagnostics bundle for problem reports (`GET /api/v1/diagnostics`). */
+    DIAGNOSTICS("diagnostics"),
+    /** Where the fragments of a recording lie (`GET /api/v1/index/{path}`), to play it while it downloads. */
+    CLIP_INDEX("clip_index");
 
     companion object {
         fun parse(values: Iterable<String>): Set<Feature> =
@@ -168,6 +173,11 @@ data class DeviceInfo(
     val timeSource: TimeSource,
     val utcOffsetS: Int,
     val epoch: String,
+    /**
+     * The country the phone last gave with the time (ISO 3166-1 alpha-2; the camera's anti-flicker
+     * follows its mains): `""` before any, `null` from a camera that does not take one.
+     */
+    val country: String? = null,
 )
 
 data class Recording(
@@ -428,6 +438,20 @@ data class DeleteResult(val deleted: List<String>, val failed: Map<String, ApiEr
 
 data class GpsLog(val name: String, val sizeBytes: Long, val modifiedAt: Instant)
 
+/**
+ * `GET /api/v1/index/{path}` (feature `clip_index`): where the fragments of a recording lie, for
+ * its video track, without a cut tail. [etag] is the media's; null while the camera still records it.
+ */
+data class ClipIndex(
+    val sizeBytes: Long,
+    val etag: String?,
+    /** Bytes before the first fragment. */
+    val initSize: Long,
+    val trackId: Long,
+    val timescale: Long,
+    val fragments: List<Fmp4Index.Fragment>,
+)
+
 // ---- Downloads (API §8.4) ----
 
 /** Where a download or a pack is written. [open] is called with append = true when resuming. */
@@ -497,6 +521,11 @@ data class SettingSpec(
     val min: Int? = null,
     val max: Int? = null,
     val apply: ApplyMode,
+    /**
+     * The camera gave the option values as numbers (recorderd's clip length: 60, 120, 180) and
+     * takes only a number back. Others are strings also when they look like numbers (`"50"` Hz).
+     */
+    val numericOptions: Boolean = false,
 )
 
 data class SettingsDoc(val schema: List<SettingSpec>, val values: Map<String, String>)
@@ -576,6 +605,12 @@ enum class CameraAction(val wire: String, val needsConfirm: Boolean = false) {
     FACTORY_RESET("factory_reset", needsConfirm = true),
 }
 
+/**
+ * What the camera says it did (API §10.2). Only `factory_reset` fills these in; null: it did not say.
+ * [rotated]: the hotspot's Wi-Fi password changes. [homeCleared]: the saved home network is gone.
+ */
+data class ActionResult(val rotated: Boolean? = null, val homeCleared: Boolean? = null)
+
 data class TimeResult(val time: Instant, val epoch: String)
 
 // ---- Updates (API §11) ----
@@ -590,6 +625,11 @@ data class UpdateStatus(
     val stagedSha256: String? = null,
     val progressPct: Int? = null,
     val code: String? = null,
+    /**
+     * The camera can install slot packages (API §11 `armed`); every release package is one.
+     * `false`: it needs a one-time setup over the SD card first. `null`: a camera older than the field.
+     */
+    val armed: Boolean? = null,
 )
 
 /**

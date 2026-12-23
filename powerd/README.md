@@ -45,7 +45,7 @@ must stay under the stock bootcmd read.
 ## Build and test
 
 ```sh
-cargo test -p powerd                       # 23 tests, one end to end over the socket
+cargo test -p powerd                       # one test end to end over the socket
 cargo clippy -p powerd --all-targets -- -D warnings
 sh powerd/build.sh                         # powerd/dist/powerd (ARMv7, static, ~0.5 MB)
 cargo run -p powerd -- sim powerd/sim/drive-park.script   # a scenario through the decision core
@@ -65,10 +65,13 @@ Proposed thresholds from `docs/research/picture-quality.md` §5, to calibrate wi
 |---|---|---|---|
 | 0 normal | < 70 °C | – | |
 | 1 warm | ≥ 70 | `screen_dim` | shell (backlight), recorderd lowers bitrate on both channels |
-| 2 hot | ≥ 76 | `screen_dim`, `live_off`, `downloads_paused` | camweb ends live view (API §7) and refuses updates; recorderd lowers bitrate further |
+| 2 hot | ≥ 76 | `screen_dim`, `live_off`, `downloads_paused` | camweb refuses updates; live view goes on (DECISIONS D24), and only the shell stops its own; recorderd lowers bitrate further |
 | 3 critical | ≥ 81 | + `fps_reduced` | recorderd lowers frame rate on both channels |
 | shutdown (driving) | > 84 for more than 10 samples (the stock rule) | + `shutdown_pending` | everyone, see Shutdown |
 
+- While camweb sends a clip (a shared `flock` on `/run/dtt/download.lock`), the step is 0 and the chip
+  is at most 95 °C, the processor runs at 1200 MHz instead of the 800 MHz the camera starts with,
+  which makes the download about 8 % faster (`src/clock.rs`). Then the limits are as they were.
 - Rising needs 5 consecutive samples above a threshold (steps can jump). Falling needs the value
   below the threshold minus 3 °C for 60 s. Failed reads keep the last value.
 - The chip sensor (`TEMP_R`) is read and reported as `soc_c` but drives no step until Phase 0
@@ -88,15 +91,36 @@ Proposed thresholds from `docs/research/picture-quality.md` §5, to calibrate wi
 | Condition | Result |
 |---|---|
 | External power, ACC on | `source: acc`; `acc_on` (and `parking_end` if parked) |
-| ACC goes off, ACC wired, parking on | `acc_off` with `parking_in_s` (default 300), then `parking_start` |
-| ACC goes off, ACC wired, parking off | `acc_off` with `shutdown_in_s: 10`, `shutdown_pending`, shutdown |
+| ACC off, ACC wired, parking on | `acc_off` with `parking_in_s` (default 300), then `parking_start` |
+| ACC off, ACC wired, parking off | `acc_off` with `shutdown_in_s: 10`, `shutdown_pending`, shutdown |
 | In parking for `parking.max_h` (default 24 h) | `shutdown_pending`, shutdown (`parking_timeout`) |
 | External power without ACC ever seen (USB cable) | `source: usb`, never parks |
 | External power lost | `source: battery`, `shutdown_pending` after a 2 s grace (engine cranking), cancelled if power returns before files start closing; `battery_low` below 3.5 V |
 | On battery below 3.4 V (`battery_shutdown_mv`) | the power-loss countdown ends at once, reason `low_battery` |
 
 "ACC wired" is the `power.acc_wired` setting: `auto` (ACC has been seen on since boot), `yes`
-or `no`. Settings (`settings`, `set <id> <json>` on the socket; stored atomically in
+or `no`.
+
+powerd goes by the ignition's level, not by the moment it changes, so a change that falls into a
+power dip is not lost and a setting applies at once: turning the guard off while parked (or during
+the delay) sends `parking_end` and `shutdown_pending` and switches the camera off after 10 s,
+turning it on again before that starts the delay over, `yes` starts it with the ignition already
+off, `no` ends parking. Nothing is decided before ACC was read once: the driver's file appears
+about 8 s after boot, and not read is not off.
+
+A restart while parked (recorderd ended, a panic, the watchdog) finds the ignition off, which under
+`auto` looks like a USB cable. So parking leaves a marker, the file `powerd.parked` beside the
+settings, if the ignition was seen on in that run: it is written when the delay starts and removed
+when the ignition comes on, the guard is turned off or the wire is set to `no`. A restart with the
+marker there and the ignition still off parks again after the delay, with a new `parking.max_h`.
+The marker serves three restarts of one stop (the file's length in bytes is the count); a camera
+that restarts more often than that while parked needs `power.acc_wired` set to `yes`, which has no
+such limit and is the right setting for every hardwired camera. "ACC seen" itself is not stored: a
+camera moved to a USB cable would park during every drive. With the marker it does so in its first
+drive only, because a run that used the marker also removes it when it switches off in order, as it
+does when the cable's power goes. With a battery too weak for that it is the first three.
+
+Settings (`settings`, `set <id> <json>` on the socket; stored atomically in
 `/data/powerd.json`): `parking.enabled` (true), `parking.delay_s` (300, 0–3600),
 `parking.max_h` (24, 1–168), `power.acc_wired` (`auto`). There is no rear-camera setting (D18).
 
@@ -165,6 +189,14 @@ JSON line per reply:
 
 A subscriber more than 64 KB behind is dropped. camweb maps the sections into `GET /status` and
 the events WebSocket, and stores `heat`/`power` events in its history.
+
+## Reading the sensors
+
+External power and ignition are read 4 times a second, the rest once a second. The sysfs files stay
+open and are read again at offset 0, which asks the driver again (22 Dec 2026; before, each
+read walked the path's nine directories and links). A read that fails or gives no number, as after a driver was unloaded,
+opens the path anew, now and at every later read until it gives a number again; a driver that is
+loaded late is found the same way (`open_files_follow_the_drivers`).
 
 ## Measurements
 

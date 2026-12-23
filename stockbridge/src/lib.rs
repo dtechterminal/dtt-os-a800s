@@ -166,6 +166,52 @@ impl DirWatch {
     }
 }
 
+/// The newest clip names of cardv's Normal and Event folders, front and back (for
+/// [`sources::rear_recording`]); each folder is listed again only when its mtime changes.
+struct ClipFolders {
+    dirs: Vec<(PathBuf, bool, Option<SystemTime>, Vec<String>)>,
+}
+
+impl ClipFolders {
+    fn new(paths: &Paths) -> ClipFolders {
+        let dirs = [
+            ("mnt/mmc/Normal/Front", true),
+            ("mnt/mmc/Normal/Back", false),
+            ("mnt/mmc/Event/Front", true),
+            ("mnt/mmc/Event/Back", false),
+        ]
+        .into_iter()
+        .map(|(d, front)| (paths.at(d), front, None, Vec::new()))
+        .collect();
+        ClipFolders { dirs }
+    }
+
+    /// Whether cardv writes rear clips now.
+    fn rear_recording(&mut self) -> bool {
+        for (dir, _, mtime, names) in &mut self.dirs {
+            let m = std::fs::metadata(&*dir).and_then(|m| m.modified()).ok();
+            if m.is_some() && m == *mtime {
+                continue;
+            }
+            *mtime = m;
+            *names = std::fs::read_dir(&*dir)
+                .map(|rd| {
+                    rd.filter_map(|e| e.ok())
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
+        let pick = |front: bool| {
+            self.dirs
+                .iter()
+                .filter(move |d| d.1 == front)
+                .flat_map(|d| d.3.iter().map(String::as_str))
+        };
+        sources::rear_recording(pick(true), pick(false))
+    }
+}
+
 /// Everything except the sockets.
 pub struct Bridge {
     cfg: Config,
@@ -173,6 +219,7 @@ pub struct Bridge {
     gps_log: Option<PathBuf>,
     photos: DirWatch,
     events: DirWatch,
+    clips: ClipFolders,
     mark_until: Option<Instant>,
     last_1s: Option<Instant>,
     last_5s: Option<Instant>,
@@ -192,7 +239,7 @@ pub struct Bridge {
 /// an unknown layout.
 pub fn preview_index(layout: &str) -> Option<Option<u8>> {
     match layout {
-        "off" => Some(None),
+        "off" | "sleep" => Some(None),
         "front" => Some(Some(0)),
         "rear" => Some(Some(1)),
         "front+rear" | "front+rear-high" => Some(Some(2)),
@@ -201,8 +248,8 @@ pub fn preview_index(layout: &str) -> Option<Option<u8>> {
 }
 
 /// How far the wall clock was set between two samples of `wall - monotonic` (seconds), if it
-/// moved more than 2 s. In Phase 1 camweb sets the clock to the phone's local time when a phone
-/// connects (API.md §2.2), which moves it by the time-zone offset while cardv records.
+/// moved more than 2 s: a phone or GPS setting a clock that was off (API.md §2.2; the clock
+/// holds UTC, CONTRACTS "Camera clock").
 pub fn clock_jump(prev: Option<i64>, offset: i64) -> Option<i64> {
     prev.map(|p| offset - p).filter(|d| d.abs() > 2)
 }
@@ -214,6 +261,7 @@ impl Bridge {
         Bridge {
             photos: DirWatch::new(paths.at("mnt/mmc/Photo/Front")),
             events: DirWatch::new(paths.at("mnt/mmc/Event/Front")),
+            clips: ClipFolders::new(&paths),
             paths,
             gps_log: None,
             mark_until: None,
@@ -290,7 +338,7 @@ impl Bridge {
             // The shell's view switch (Aim rear, Live layouts) as the stock UI did it:
             // `disp switch N` (libzkgui `SetPreviewCamIdx`); cardv stops and restarts its
             // preview on the camera asked for, and stays on the front with no rear signal (bench:
-            // N 1 and 2 restart the front preview). `video off` needs nothing: the shell's
+            // N 1 and 2 restart the front preview). `video off` and `video sleep` need nothing: the shell's
             // opaque views cover cardv's picture. Only a change is sent: each switch restarts
             // the preview (a blink).
             c if c.starts_with("video ") => match preview_index(&c["video ".len()..]) {
@@ -431,7 +479,8 @@ impl Bridge {
             };
             self.was_recording = recording == Some(true);
             rec.publish("recording", sources::recording_section(&ri, self.rec_since));
-            rec.publish("cameras", sources::cameras_section(&ri));
+            let rear = recording == Some(true) && self.clips.rear_recording();
+            rec.publish("cameras", sources::cameras_section(&ri, rear));
             let line = self
                 .gps_log
                 .as_deref()

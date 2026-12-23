@@ -4,7 +4,8 @@ name: rust
 
 on:
   push:
-    branches: [main]
+    # Work and release tags are on api-core (owner, 22 Dec 2026: all checks on every push).
+    branches: [main, api-core]
   pull_request:
   workflow_dispatch:
 
@@ -38,6 +39,9 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # recorderd as a normal image has it: the camera backend, no bench subcommands
+      # (os/build.sh without a lab directory).
+      - run: cargo clippy --locked -p recorderd --no-default-features --features sigmastar --all-targets -- -D warnings
       # The device crates again for the camera target (Linux-only code paths).
       # camweb is not listed yet: on 32-bit ARM it trips clippy::result_large_err
       # (camweb owner to fix; see the Phase 1 OS report).
@@ -50,7 +54,20 @@ jobs:
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The simulated cameras make their streams with it (camweb's mock, recorderd's).
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: cargo test --locked --workspace
+      # The recorder simulations again with card I/O on the writer thread, as on the camera
+      # (CAMERA-ISSUES R20); the run above is the deterministic in-line mode.
+      - run: cargo test --locked -p recorderd
+        env:
+          RECORDERD_SIM_WRITER_THREAD: "1"
+      # And with the write-back left to the kernel (recorderd/README.md "Write-back paced
+      # by the card writer"): the path kept for comparisons on the camera has to pass what
+      # the paced one passes. A value the simulations do not know stops them.
+      - run: cargo test --locked -p recorderd
+        env:
+          RECORDERD_SIM_WRITEBACK: kernel
       # The boot-chain refusal tests by name, so a rename cannot drop them silently.
       - run: cargo test --locked -p dtt-updater --test boot_chain
       # The release scripts with throwaway keys (RELEASING.md "Testing the pipeline").

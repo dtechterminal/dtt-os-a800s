@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use dtt_core::events::{
@@ -23,7 +23,7 @@ use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde_json::Value;
 use tokio::io::AsyncWriteExt as _;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 
 use super::http::{ApiError, bad_request, hdr};
 use super::store::HISTORY_MAX;
@@ -295,6 +295,9 @@ pub fn events(s: Arc<AppState>, req: Request<Incoming>, _: Params) -> BoxFut {
                 .unwrap_or("")
                 .split('&')
                 .any(|p| p == "performance=1");
+        // What happened while nobody was connected goes into the stream first: a resumed client
+        // gets it replayed, a new one has it in its snapshot.
+        fresh(&s.v1).await;
         let (id, rx, queued, kill) = {
             let v1 = &s.v1;
             let mut g = v1.lock();
@@ -494,6 +497,81 @@ async fn run_conn<S>(
 
 // -------------------------------------------------------------------- sampler
 
+/// Time between the sampler's rounds while somebody looks.
+pub const SAMPLE_EVERY: Duration = Duration::from_secs(2);
+/// How long a reader waits for that round; then it reads what there is (a card that hangs).
+const SAMPLE_WAIT: Duration = Duration::from_secs(1);
+
+/// The sampler as its readers see it ([`fresh`]).
+pub struct Sampling {
+    /// The last tick had no round to do ([`round_due`]): the state may be old.
+    resting: AtomicBool,
+    ask: Notify,
+    /// The end of the last round.
+    done: watch::Sender<Option<Instant>>,
+    slow_said: AtomicBool,
+}
+
+impl Default for Sampling {
+    fn default() -> Sampling {
+        Sampling {
+            resting: AtomicBool::new(false),
+            ask: Notify::new(),
+            done: watch::channel(None).0,
+            slow_said: AtomicBool::new(false),
+        }
+    }
+}
+
+fn recent(t: &Option<Instant>) -> bool {
+    t.is_some_and(|t| t.elapsed() < SAMPLE_EVERY)
+}
+
+/// Brings the sampled state up to date before it is read, if the sampler rests: one round,
+/// waited for at most [`SAMPLE_WAIT`]. Nothing to do while it runs.
+pub async fn fresh(v1: &V1) {
+    let s = &v1.sampling;
+    if !s.resting.load(Ordering::Acquire) || recent(&s.done.borrow()) {
+        return;
+    }
+    let mut done = s.done.subscribe();
+    s.ask.notify_one();
+    if tokio::time::timeout(SAMPLE_WAIT, done.wait_for(recent))
+        .await
+        .is_err()
+        && !s.slow_said.swap(true, Ordering::Relaxed)
+    {
+        log("status: a sampling round takes more than 1 s, the state before it is served");
+    }
+}
+
+/// [`fresh`] for the handlers on the blocking pool.
+pub fn fresh_blocking(v1: &V1) {
+    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        rt.block_on(fresh(v1));
+    }
+}
+
+/// Whether the sampler's round is due without a reader asking. With recorderd, each round asks
+/// it for its status and lists the card's folders, so it is left out while nothing uses it: no
+/// events client, no viewer, no download, no clip length to read. It still runs until the clock has a source and after
+/// a clock jump (the round asks recorderd for GPS), and when the card goes or comes back (the
+/// history keeps that). With cardv the times in the state are those of the rounds: always.
+fn round_due(v1: &V1, sm: &Sampler) -> bool {
+    if v1.rec.is_none() || sm.sd_mounted != Some(v1.dev.sd_mounted()) {
+        return true;
+    }
+    if v1.live.viewers() > 0 || v1.downloads.load(Ordering::Relaxed) > 0 {
+        return true;
+    }
+    // The reader of clip lengths goes by the card's state in the rounds.
+    if v1.lengths.busy() {
+        return true;
+    }
+    let g = v1.lock();
+    g.hub.connections() > 0 || g.clock_check || !v1.time_valid(&g)
+}
+
 /// What the sampler remembers between rounds.
 #[derive(Default)]
 pub struct Sampler {
@@ -505,6 +583,8 @@ pub struct Sampler {
     slow: Status,
     last_slow: Option<Instant>,
     protected_bytes: Option<u64>,
+    /// When recorderd was last asked about the clock.
+    clock_asked: Option<Instant>,
 }
 
 fn nv(v1: &V1, key: &str) -> Option<String> {
@@ -727,20 +807,57 @@ pub fn sample(v1: &V1, sm: &mut Sampler) -> (Status, Vec<EventKind>) {
             progress_pct: g.update.progress_pct,
         });
     }
+    // GPS (recorderd) may have set the clock, or found it right: at start, after a clock jump,
+    // and every 30 s while nothing has set it.
+    if v1.rec.is_some() {
+        let ask = {
+            let mut g = v1.lock();
+            std::mem::take(&mut g.clock_check)
+                || (!v1.time_valid(&g)
+                    && sm
+                        .clock_asked
+                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(30)))
+        };
+        if ask {
+            sm.clock_asked = Some(Instant::now());
+            v1.learn_gps_clock();
+        }
+    }
+    // Whether `sd` comes from the recorder: camweb alone sees only that a card is mounted.
+    let mut card_known = v1.rec.is_none();
+    // What recorderd says of its recording; none while it does not answer.
+    let mut recording = None;
     // recorderd's own sections (recording, cameras, sd, gps) replace what camweb sampled.
     if let Some(r) = &v1.rec
-        && let Some(rs) = super::recorder::status(r)
+        && let Some((rs, heat_step)) = super::recorder::status(r)
     {
         st.apply(super::recorder::owned_sections(rs));
+        card_known = true;
+        recording = st.recording.as_ref().and_then(|r| r.state.clone());
+        v1.lock().heat_step = heat_step;
+        if super::recorder::HEAT_STEP_TO_CLIENTS {
+            super::recorder::set_heat(st.thermal.get_or_insert_default(), heat_step);
+        }
     }
+    let stopped = recording.is_some_and(|r| r == "stopped" || r == "error");
+    v1.rec_stopped.store(stopped, Ordering::Relaxed);
     // Mock overrides (POST /api/v1/debug/state) win.
     st.apply(v1.lock().mock.overrides.clone());
+    // A recorderd that does not answer leaves the last state: it may be the card it waits for.
+    if card_known && let Some(state) = st.sd.as_ref().and_then(|sd| sd.state.as_deref()) {
+        // recorderd's `slow` is about its last writes, and stays when it stops writing.
+        v1.lengths.card_state(if stopped && state == "slow" {
+            "ok"
+        } else {
+            state
+        });
+    }
     (st, events)
 }
 
 /// SoC temperature: the kernel's thermal zone if there is one, else the SigmaStar driver's
 /// `TEMP_R` (`Temperature 83`, °C; the A800S kernel has no thermal class).
-fn soc_temp() -> Option<f64> {
+pub(crate) fn soc_temp() -> Option<f64> {
     if let Ok(s) = std::fs::read_to_string("/sys/class/thermal/thermal_zone0/temp") {
         let v: f64 = s.trim().parse().ok()?;
         return Some(if v > 1000.0 { v / 1000.0 } else { v });
@@ -750,7 +867,7 @@ fn soc_temp() -> Option<f64> {
 
 /// Battery temperature from the ip6303 PMIC's NTC input (°C), when camweb may read it (the
 /// node is root-only on the Phase 1 image; see docs/CAMERA-ISSUES.md).
-fn battery_temp() -> Option<f64> {
+pub(crate) fn battery_temp() -> Option<f64> {
     parse_celsius(
         &std::fs::read_to_string(
             "/sys/class/power_supply/battery/subsystem/battery/device/ip6303/NTC",
@@ -773,7 +890,7 @@ pub fn activity(v1: &V1) -> ActivitySection {
     ActivitySection {
         live_viewers: Some(v1.live.viewers() as u32),
         downloads: Some(v1.downloads.load(Ordering::Relaxed) as u32),
-        downloads_throttled: Some(v1.throttled.load(Ordering::Relaxed)),
+        downloads_throttled: Some(v1.paused.load(Ordering::Relaxed) > 0),
         event_clients: Some(v1.lock().hub.connections() as u32),
     }
 }
@@ -787,7 +904,8 @@ pub fn update_activity(v1: &V1) {
     });
 }
 
-/// Starts the 1 s ticker (windows, display file, clock watch) and the 2 s sampler.
+/// Starts the 1 s ticker (windows, display file, clock watch) and the 2 s sampler. The ticker
+/// always runs: pairing and sign-in windows close on time with nobody connected.
 pub fn start(state: Arc<AppState>) {
     super::performance::start(&state.v1);
     let s = state.clone();
@@ -807,10 +925,27 @@ pub fn start(state: Arc<AppState>) {
     });
     tokio::spawn(async move {
         let sampler = Arc::new(std::sync::Mutex::new(Sampler::default()));
-        let mut iv = tokio::time::interval(Duration::from_secs(2));
+        let mut iv = tokio::time::interval(SAMPLE_EVERY);
         iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            iv.tick().await;
+            let asked = tokio::select! {
+                _ = iv.tick() => false,
+                _ = state.v1.sampling.ask.notified() => true,
+            };
+            let sampling = &state.v1.sampling;
+            if asked {
+                if recent(&sampling.done.borrow()) {
+                    continue;
+                }
+            } else if !round_due(
+                &state.v1,
+                &sampler.lock().unwrap_or_else(|e| e.into_inner()),
+            ) {
+                sampling.resting.store(true, Ordering::Release);
+                // It may start again unseen: a clip counts as growing until a round says better.
+                state.v1.rec_stopped.store(false, Ordering::Relaxed);
+                continue;
+            }
             let st = state.clone();
             let sm = sampler.clone();
             let res = tokio::task::spawn_blocking(move || {
@@ -822,6 +957,11 @@ pub fn start(state: Arc<AppState>) {
                 state.v1.set_status(status);
                 for e in events {
                     state.v1.emit(e);
+                }
+                sampling.done.send_replace(Some(Instant::now()));
+                if !asked {
+                    // Only now: until here the state was the old one.
+                    sampling.resting.store(false, Ordering::Release);
                 }
             }
         }

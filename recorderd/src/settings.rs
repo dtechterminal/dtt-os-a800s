@@ -139,18 +139,20 @@ impl Default for Settings {
             front_qp_max: 44,
             front_mirror: false,
             front_flip: false,
-            rear_bitrate_mbps: 8,
+            rear_bitrate_mbps: 12,
             rear_rate_control: "vbr".into(),
             rear_gop: 25,
             rear_mirror: true,
             picture_preset: "stock".into(),
-            sharpness: 50,
+            sharpness: 40,
             saturation: 50,
             contrast: 50,
             brightness: 50,
             denoise_temporal: 50,
             ev_comp: 0,
-            anti_flicker: "off".into(),
+            // Most of the world's mains (India included); the phone's country sets 60 where
+            // that is the mains (camweb, API.md §10.3).
+            anti_flicker: "50".into(),
             ae_max_shutter_us: 0,
             ae_max_gain: 0,
             burnin_logo: true,
@@ -386,7 +388,10 @@ static SPECS: &[Spec] = &[
     spec("rear_mirror", "Video", "Mirror rear picture", Kind::Bool),
     // Picture (front ISP).
     Spec {
-        help: Some("Stock uses the camera's tuning file unchanged. Custom uses the values below."),
+        help: Some(
+            "Stock is the camera's tuning with less sharpening (fewer halos round text). \
+             Night keeps the camera's exposure. Custom uses the values below.",
+        ),
         ..spec(
             "picture_preset",
             "Picture",
@@ -398,12 +403,19 @@ static SPECS: &[Spec] = &[
     spec("saturation", "Picture", "Colour", Kind::Int(0, 100)),
     spec("contrast", "Picture", "Contrast", Kind::Int(0, 100)),
     spec("brightness", "Picture", "Brightness", Kind::Int(0, 100)),
-    spec(
-        "denoise_temporal",
-        "Picture",
-        "Noise reduction",
-        Kind::Int(0, 100),
-    ),
+    // The VPE 3DNR level is set only when the front pipeline starts: changed on the running
+    // camera it stopped the front video for about 2 s (README "Picture quality"). Every preset
+    // uses the same level, so only this custom value waits for a restart.
+    Spec {
+        apply: "restart",
+        help: Some("Applies when the recorder next starts. Above 50 smears text and plates."),
+        ..spec(
+            "denoise_temporal",
+            "Picture",
+            "Noise reduction",
+            Kind::Int(0, 100),
+        )
+    },
     Spec {
         unit: Some("1/3 EV"),
         ..spec(
@@ -605,11 +617,15 @@ fn check(kind: Kind, v: &Value) -> Result<Value, String> {
 /// Why a value was refused.
 pub type Errors = BTreeMap<String, String>;
 
-/// Picture values of a preset (`None` for `custom`). Starting points, to be calibrated with
-/// the A/B harness (README, "Picture tuning").
+/// Picture values of a preset (`None` for `custom`). `stock` and `night` follow the owner's
+/// night measurements of 20 Dec 2026 (README "Picture quality"); every preset keeps the
+/// temporal noise filter at the camera's level (`denoise_temporal` 25–50 is 3DNR level 1),
+/// so switching presets never waits for a restart.
 fn preset(name: &str) -> Option<PictureTuning> {
     let stock = PictureTuning {
-        sharpness: 50,
+        // The IQ file's sharpening (50) puts halos round sign text and plates; 35–40 keeps
+        // them legible with less speckle.
+        sharpness: 40,
         saturation: 50,
         contrast: 50,
         brightness: 50,
@@ -628,13 +644,11 @@ fn preset(name: &str) -> Option<PictureTuning> {
             denoise_temporal: 35,
             ..stock
         }),
+        // The camera's own exposure (no EV offset, no shutter or gain cap: each lost to it on
+        // lit text and plates), the low end of the legible sharpening, less colour noise.
         "night" => Some(PictureTuning {
-            sharpness: 45,
+            sharpness: 35,
             saturation: 45,
-            denoise_temporal: 70,
-            ev_comp_thirds: 1,
-            ae_max_shutter_us: 16_667,
-            ae_max_gain_x1024: 16 * 1024,
             ..stock
         }),
         _ => None,
@@ -937,7 +951,7 @@ mod tests {
     #[test]
     fn picture_knob_switches_to_custom() {
         let mut s = Settings::default();
-        assert_eq!(s.picture().sharpness, 50);
+        assert_eq!(s.picture().sharpness, 40);
         let changed = s
             .patch(json!({"sharpness": 80}).as_object().unwrap())
             .unwrap();
@@ -945,8 +959,34 @@ mod tests {
         assert_eq!(s.picture().sharpness, 80);
         s.patch(json!({"picture_preset": "night"}).as_object().unwrap())
             .unwrap();
-        assert_eq!(s.picture().sharpness, 45);
-        assert_eq!(s.picture().ae_max_shutter_us, 16_667);
+        assert_eq!(s.picture().sharpness, 35);
+        assert_eq!(s.picture().ae_max_shutter_us, 0);
+    }
+
+    /// The owner's night measurements (README "Picture quality"): stock sharpening 40, rear
+    /// 12 Mbit/s, a night preset with the camera's exposure and no more noise filtering than
+    /// stock; no preset changes the temporal filter, the one setting that waits for a restart.
+    #[test]
+    fn picture_defaults_follow_the_night_measurements() {
+        let d = Settings::default();
+        assert_eq!(d.picture_preset, "stock");
+        assert_eq!(d.picture().sharpness, 40);
+        assert_eq!(d.sharpness, 40, "custom starts where stock is");
+        assert_eq!(d.tuning().rear.bitrate_bps, 12_000_000);
+        let night = preset("night").unwrap();
+        assert!(night.ev_comp_thirds <= 1);
+        assert_eq!(night.ae_max_shutter_us, 0, "no hard shutter cap");
+        assert!(night.denoise_temporal <= 50);
+        assert!((35..=40).contains(&night.sharpness));
+        for name in ["stock", "sharper", "night"] {
+            let p = preset(name).unwrap();
+            assert!(
+                (25..=50).contains(&p.denoise_temporal),
+                "{name}: 3DNR level 1 like stock"
+            );
+        }
+        assert_eq!(apply_kind("denoise_temporal"), Some("restart"));
+        assert_eq!(apply_kind("contrast"), Some("live"));
     }
 
     #[test]

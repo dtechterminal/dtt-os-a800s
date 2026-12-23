@@ -720,6 +720,10 @@ pub mod rgn_pixfmt {
     pub const ARGB1555: u32 = 0;
     /// 16 bit, 4 bit alpha: what recorderd draws.
     pub const ARGB4444: u32 = 1;
+    /// 4 bit palette index, two pixels a byte (stock cardv's stamps).
+    pub const I4: u32 = 3;
+    /// 8 bit palette index.
+    pub const I8: u32 = 4;
 }
 
 /// Width and height of a region (32-bit fields, unlike [`Size`]).

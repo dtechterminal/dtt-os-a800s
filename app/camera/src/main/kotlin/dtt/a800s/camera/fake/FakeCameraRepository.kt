@@ -1,5 +1,6 @@
 package dtt.a800s.camera.fake
 
+import dtt.a800s.camera.ActionResult
 import dtt.a800s.camera.Activity
 import dtt.a800s.camera.ApiError
 import dtt.a800s.camera.ApplyMode
@@ -16,6 +17,8 @@ import dtt.a800s.camera.ClientCredentials
 import dtt.a800s.camera.ClientInfo
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
+import dtt.a800s.camera.ClipFile
+import dtt.a800s.camera.ClipIndex
 import dtt.a800s.camera.ClipVerification
 import dtt.a800s.camera.Confirmation
 import dtt.a800s.camera.DeleteResult
@@ -24,6 +27,7 @@ import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.Feed
 import dtt.a800s.camera.FeedState
+import dtt.a800s.camera.FileKind
 import dtt.a800s.camera.FilePage
 import dtt.a800s.camera.FileQuery
 import dtt.a800s.camera.FilesSummary
@@ -71,6 +75,7 @@ import dtt.a800s.camera.VoiceStatus
 import dtt.a800s.camera.WifiMode
 import dtt.a800s.camera.WifiStatus
 import dtt.a800s.camera.logic.ClipNames
+import dtt.a800s.camera.logic.Fmp4Index
 import dtt.a800s.camera.logic.GpsLines
 import dtt.a800s.camera.logic.IncidentZip
 import dtt.a800s.camera.logic.Trips
@@ -144,6 +149,11 @@ class FakeCameraRepository(
         val startInPairingMode: Boolean = true,
         /** Bytes actually written by a simulated download (the listed sizes are realistic, the data is not). */
         val downloadBytesCap: Long = 2L * 1024 * 1024,
+        /**
+         * A real (small, synthetic) fragmented MP4 sent for every video file instead of filler bytes,
+         * so the Viewer can play the simulated camera's clips; null: filler bytes up to [downloadBytesCap].
+         */
+        val sampleClip: (() -> ByteArray?)? = null,
         /** Other clients the camera already knows (name to kind), for the *Paired phones* screen. */
         val otherClients: List<Pair<String, String>> = emptyList(),
         /** The speed-camera list the camera starts with (null: none); by default an older one, so the app sends its own. */
@@ -164,7 +174,7 @@ class FakeCameraRepository(
     val cameraId = "7f2c1c0e5b7d2468"
     val ssid = "DTT-A800S-7F2C"
     val bssid = "02:3c:7a:91:7f:2c"
-    /** The hotspot passphrase (rotated by *Forget all*). */
+    /** The hotspot passphrase (rotated by *Forget all* and a factory reset). */
     @Volatile var passphrase = "k7m2p-xq4rt-9hnwe-c3vja"
         private set
     private var epoch = hex(8)
@@ -329,6 +339,11 @@ class FakeCameraRepository(
 
     /** The bytes of [sha256] the camera holds (the resume point of an interrupted upload). */
     fun updateReceivedBytes(sha256: String): Long = synchronized(lock) { updateReceived[sha256.lowercase()] ?: 0 }
+
+    /** Whether slot packages can be installed (API §11 `armed`; false: needs the one-time SD setup). */
+    @Volatile var armed: Boolean = true
+    /** False: `GET /update` has no `armed` (a camera older than the field). */
+    @Volatile var reportsArmed: Boolean = true
 
     /** Sets the installed version and counter (tests; a camera updated another way). */
     fun setInstalled(version: String, counter: Int) {
@@ -594,10 +609,12 @@ class FakeCameraRepository(
     override suspend fun rotateHotspotPassphrase(): String {
         call(needsAuth = true)
         requireFeature(Feature.NETWORK)
+        return newPassphrase().also { passphrase = it }
+    }
+
+    private fun newPassphrase(): String {
         val alphabet = "23456789abcdefghjkmnpqrstuvwxyz"
-        val p = (0 until 4).joinToString("-") { (0 until 5).map { alphabet[random.nextInt(alphabet.length)] }.joinToString("") }
-        passphrase = p
-        return p
+        return (0 until 4).joinToString("-") { (0 until 5).map { alphabet[random.nextInt(alphabet.length)] }.joinToString("") }
     }
 
     /** The camera's own screen removes a phone (Paired phones › Remove): no API call, no auth. */
@@ -646,6 +663,36 @@ class FakeCameraRepository(
             setSection { it.copy(activity = it.activity!!.copy(eventClients = max(0, it.activity.eventClients - 1))) }
             if (performance && Feature.PERFORMANCE in features) perf.listen(false)
         }
+    }
+
+    // ---- §19 Diagnostics ----
+
+    /** A small SIMULATED bundle in the camera's format, with lines the redaction must catch. */
+    override suspend fun diagnostics(boots: Int?): ByteArray {
+        call(needsAuth = true)
+        requireFeature(Feature.DIAGNOSTICS)
+        if (boots != null && boots !in 0..8) throw CameraApiException(ErrorCodes.INVALID_VALUE, "boots is 0 to 8.", 400)
+        val files = linkedMapOf(
+            "manifest.json" to """{"format":"dtt-diag-camera-v1","simulated":true,"files":["versions.json","logs/current.log"]}""",
+            "versions.json" to """{"release":{"product":"dtt-os-a800s","version":"0.0.0-simulated","counter":0},""" +
+                """"git_rev":"simulated","recorder":"recorderd","recorder_firmware":"SIMULATED"}""",
+            "logs/current.log" to listOf(
+                "     1.204 kernel: <4>SIMULATED camera bundle",
+                "     5.310 recorderd: recording started, front 2560x1440, rear 1920x1080",
+                "     9.022 netd: client aa:bb:cc:dd:ee:ff joined",
+                "    12.400 recorderd: gps \$GPRMC,123519.00,A,4807.0380,N,01131.0000,E,22.4,84.4,230394,,,A*00",
+                "    30.002 recorderd: warning: card write slow (812 ms)",
+            ).joinToString("\n", postfix = "\n"),
+        )
+        val out = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(out).use { z ->
+            for ((name, text) in files) {
+                z.putNextEntry(java.util.zip.ZipEntry(name))
+                z.write(text.toByteArray())
+                z.closeEntry()
+            }
+        }
+        return out.toByteArray()
     }
 
     // ---- §17 Performance ----
@@ -792,18 +839,17 @@ class FakeCameraRepository(
 
     override fun download(path: String, sink: ByteSink, resumeFrom: Long): Flow<TransferProgress> = flow {
         call(needsAuth = true)
-        val file = synchronized(lock) { clips.flatMap { it.files }.firstOrNull { it.path == path || it.lowResPath == path } }
-            ?: throw CameraApiException("not_found", "No such file.", 404)
+        val (file, sample) = media(path)
         if (file.growing) throw CameraApiException(ErrorCodes.FILE_IN_USE, "Still being recorded.", 409)
-        val total = minOf(file.sizeBytes, config.downloadBytesCap)
+        val total = sample?.size?.toLong() ?: minOf(file.sizeBytes, config.downloadBytesCap)
         var sent = resumeFrom.coerceIn(0, total)
-        val etag = "\"${file.sizeBytes}-${file.modifiedAt.epochSecond}\""
+        val etag = etag(file)
         val chunk = 256 * 1024
         sink.open(append = sent > 0).use { out ->
             val buf = ByteArray(chunk) { (it % 251).toByte() }
             while (sent < total) {
                 val n = minOf(chunk.toLong(), total - sent).toInt()
-                out.write(buf, 0, n)
+                if (sample != null) out.write(sample, sent.toInt(), n) else out.write(buf, 0, n)
                 sent += n
                 val throttled = (_state.value.thermal?.actions ?: emptySet()).contains("downloads_paused")
                 emit(TransferProgress(sent, total, throttled = throttled, etag = etag))
@@ -811,6 +857,55 @@ class FakeCameraRepository(
             }
         }
         emit(TransferProgress(sent, total, done = true, etag = etag))
+    }
+
+    override suspend fun clipIndex(path: String): ClipIndex? {
+        call(needsAuth = true)
+        if (Feature.CLIP_INDEX !in features) return null
+        val (file, sample) = media(path)
+        if (sample == null) return null
+        val ix = sampleIndex ?: try {
+            val tmp = java.io.File.createTempFile("fake-clip", ".mp4")
+            try { Fmp4Index.index(tmp.apply { writeBytes(sample) }) } finally { tmp.delete() }
+        } catch (e: Fmp4Index.Fmp4IndexException) {
+            return null
+        }.also { sampleIndex = it }
+        if (ix.fragments.isEmpty()) return null
+        return ClipIndex(sample.size.toLong(), if (file.growing) null else etag(file), ix.initSize, ix.trackId, ix.timescale, ix.fragments)
+    }
+
+    private var sampleIndex: Fmp4Index.Index? = null
+
+    override fun downloadRange(path: String, file: java.io.File, start: Long, end: Long?, etag: String?): Flow<TransferProgress> = flow {
+        call(needsAuth = true)
+        requireFeature(Feature.CLIP_INDEX)
+        val (clip, sample) = media(path)
+        if (etag != null && etag != etag(clip)) throw CameraApiException("file_changed", "The file is another one now.", 412)
+        val total = sample?.size?.toLong() ?: minOf(clip.sizeBytes, config.downloadBytesCap)
+        val until = minOf(total, end?.let { it + 1 } ?: total)
+        var at = start
+        java.io.RandomAccessFile(file, "rw").use { out ->
+            out.seek(start)
+            while (at < until) {
+                val n = minOf(rangeChunk, until - at).toInt()
+                out.write(sample?.copyOfRange(at.toInt(), at.toInt() + n) ?: ByteArray(n) { ((at + it) % 251).toByte() })
+                at += n
+                emit(TransferProgress(at, total, etag = etag(clip)))
+                delay(15)
+            }
+        }
+        emit(TransferProgress(at, total, done = true, etag = etag(clip)))
+    }
+
+    private val rangeChunk = 64L * 1024
+
+    private fun etag(f: ClipFile) = "\"${f.sizeBytes}-${f.modifiedAt.epochSecond}\""
+
+    /** The listed file at [path] and the MP4 sent for it, if there is one. */
+    private fun media(path: String): Pair<ClipFile, ByteArray?> {
+        val f = synchronized(lock) { clips.flatMap { it.files }.firstOrNull { it.path == path || it.lowResPath == path } }
+            ?: throw CameraApiException(ErrorCodes.NOT_FOUND, "No such file.", 404)
+        return f to (if (f.kind == FileKind.VIDEO) config.sampleClip?.invoke() else null)
     }
 
     override suspend fun delete(paths: List<String>, ids: List<String>, includeProtected: Boolean): DeleteResult {
@@ -950,7 +1045,10 @@ class FakeCameraRepository(
         return values.keys.associateWith { id -> data.schema.first { it.id == id }.apply }
     }
 
-    override suspend fun action(action: CameraAction) {
+    /** Factory reset: the Wi-Fi password changes. False: the camera's Wi-Fi service did not answer. */
+    @Volatile var resetRotates = true
+
+    override suspend fun action(action: CameraAction): ActionResult {
         call(needsAuth = true)
         when (action) {
             CameraAction.PHOTO -> {
@@ -961,23 +1059,33 @@ class FakeCameraRepository(
             }
             CameraAction.RECORD_START -> setSection { it.copy(recording = it.recording!!.copy(state = RecordingState.RECORDING, since = clock())) }
             CameraAction.RECORD_STOP -> setSection { it.copy(recording = it.recording!!.copy(state = RecordingState.STOPPED, since = null)) }
-            CameraAction.FACTORY_RESET -> synchronized(lock) { activeVoice = null; speedcamList = null; speedcamVoicePack = null }
+            CameraAction.FACTORY_RESET -> {
+                val known = synchronized(lock) {
+                    activeVoice = null; speedcamList = null; speedcamVoicePack = null
+                    clients.keys.toList().also { clients.clear(); clientMeta.clear() }
+                }
+                if (resetRotates) passphrase = newPassphrase()
+                known.forEach(revoked::tryEmit)
+                return ActionResult(rotated = resetRotates, homeCleared = resetRotates)
+            }
             CameraAction.REBOOT, CameraAction.FORMAT_SD -> Unit
         }
+        return ActionResult()
     }
 
-    override suspend fun setTime(utc: Instant, utcOffsetS: Int): TimeResult {
+    override suspend fun setTime(utc: Instant, utcOffsetS: Int, country: String?): TimeResult {
         call(needsAuth = true)
         if (utc.atZone(ZoneId.of("UTC")).year !in 2024..2099) throw CameraApiException(ErrorCodes.INVALID_VALUE, "Out of range.", 400)
         epoch = hex(8)
-        setSection { it.copy(device = it.device!!.copy(time = utc, timeValid = true, timeSource = TimeSource.PHONE, utcOffsetS = utcOffsetS, epoch = epoch)) }
+        setSection { it.copy(device = it.device!!.copy(time = utc, timeValid = true, timeSource = TimeSource.PHONE, utcOffsetS = utcOffsetS, epoch = epoch,
+            country = country?.uppercase() ?: it.device.country)) }
         emitEvent(CameraEvent.EpochChanged(clock(), epoch = epoch, reason = "clock_set"))
         return TimeResult(utc, epoch)
     }
 
     override suspend fun updateStatus(): UpdateStatus {
         call(needsAuth = true)
-        return updateStatus
+        return updateStatus.copy(armed = armed.takeIf { reportsArmed })
     }
 
     /**
@@ -990,6 +1098,9 @@ class FakeCameraRepository(
         call(needsAuth = true)
         if ((_state.value.thermal?.step ?: 0) >= 2) throw CameraApiException(ErrorCodes.HEAT, "Too hot to update.", 503)
         val sha = pkg.sha256.lowercase()
+        if (!armed && synchronized(lock) { updateReceived[sha] ?: 0 } == 0L) {
+            throw CameraApiException(ErrorCodes.NOT_ARMED, "This camera needs a one-time setup over the SD card.", 409)
+        }
         if (updateStatus.state == UpdateState.VERIFIED && updateStatus.stagedSha256 == sha) {
             emit(TransferProgress(pkg.sizeBytes, pkg.sizeBytes, done = true))
             return@flow
@@ -1026,6 +1137,7 @@ class FakeCameraRepository(
 
     override suspend fun installUpdate(sha256: String) {
         call(needsAuth = true)
+        if (!armed) throw CameraApiException(ErrorCodes.NOT_ARMED, "This camera needs a one-time setup over the SD card.", 409)
         if (updateStatus.state != UpdateState.VERIFIED || !updateStatus.stagedSha256.equals(sha256, ignoreCase = true)) {
             throw CameraApiException(ErrorCodes.INVALID_VALUE, "Nothing verified to install.", 409)
         }
@@ -1136,7 +1248,7 @@ class FakeCameraRepository(
         val total = 128_000_000_000L
         return CameraState(
             device = DeviceInfo(cameraId, "A800S", "0.2.4", "1.1", 8040, now - Duration.ofSeconds(3), timeValid = false,
-                timeSource = TimeSource.UNSET, utcOffsetS = zone.rules.getOffset(now).totalSeconds, epoch = epoch),
+                timeSource = TimeSource.UNSET, utcOffsetS = zone.rules.getOffset(now).totalSeconds, epoch = epoch, country = ""),
             recording = Recording(RecordingState.RECORDING, RecordingMode.NORMAL, audio = true, since = now - Duration.ofMinutes(42), eventActive = false),
             cameras = mapOf(
                 CameraSide.FRONT to Feed(FeedState.OK, "3840x2160", 30, "h265"),

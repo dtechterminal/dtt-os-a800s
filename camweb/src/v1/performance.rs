@@ -117,6 +117,7 @@ pub fn start(v1: &Arc<V1>) {
                     accel: false,
                     sidecars: true,
                     clock_offset_s: 0,
+                    zone_file: Some(v1.zone_file()),
                     receiver: None,
                     clock: (speed != 1.0).then_some(sim.gps_ms),
                     settings: Some(cfg.socket.with_file_name("perfd.json")),
@@ -159,32 +160,20 @@ fn ask_start(v1: &V1, supervisor: &Path) -> bool {
         return true;
     }
     lk.asked_ms.store(now, Ordering::Relaxed);
-    let reply = (|| -> std::io::Result<String> {
-        let mut s = UnixStream::connect(supervisor)?;
-        s.set_read_timeout(Some(Duration::from_secs(2)))?;
-        s.set_write_timeout(Some(Duration::from_secs(2)))?;
-        s.write_all(b"{\"op\":\"start\",\"name\":\"perfd\"}\n")?;
-        let mut line = String::new();
-        BufReader::new(s).read_line(&mut line)?;
-        Ok(line)
-    })();
-    let ok = reply
-        .as_deref()
-        .ok()
-        .and_then(|l| serde_json::from_str::<Value>(l).ok())
-        .is_some_and(|v| v["ok"] == true);
-    if ok {
-        if lk.warned.swap(false, Ordering::Relaxed) {
-            log("performance: the supervisor starts perfd again");
+    let r = super::updater::ask_supervisor(supervisor, "{\"op\":\"start\",\"name\":\"perfd\"}\n");
+    match &r {
+        Ok(()) => {
+            if lk.warned.swap(false, Ordering::Relaxed) {
+                log("performance: the supervisor starts perfd again");
+            }
         }
-    } else if !lk.warned.swap(true, Ordering::Relaxed) {
-        let why = match reply {
-            Ok(l) => l.trim().to_owned(),
-            Err(e) => format!("{}: {e}", supervisor.display()),
-        };
-        log(&format!("performance: start:perfd failed: {why}"));
+        Err(e) => {
+            if !lk.warned.swap(true, Ordering::Relaxed) {
+                log(&format!("performance: start:perfd failed: {e}"));
+            }
+        }
     }
-    ok
+    r.is_ok()
 }
 
 fn link(v1: &Arc<V1>, cfg: &PerfdCfg) {
@@ -619,6 +608,11 @@ pub fn result(s: &AppState, req: &Req) -> HResult {
     };
     let (mut d, t0, rows) = load(s, req)?;
     d.trace = perf::engine::trace(&rows, t0, max);
+    // The clips as they are on the card now (perf::clips: perfd on demand saves none, and the
+    // lock after a test renames the clip).
+    perf::clips::resolve(s.v1.dev.sd_root(), &mut d.summary, t0, &rows, &|p| {
+        s.v1.lengths.read(p)
+    });
     ok(&d)
 }
 

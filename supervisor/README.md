@@ -46,8 +46,9 @@ camweb = ["reboot", "restart:cardv", "start:updater", "start:perfd"]
 file = "/data/recorder"           # `recorder=recorderd` selects `config`
 config = "/etc/dtt/services-recorderd.toml"
 attempts = "/data/recorder.attempts"
-max_attempts = 2                  # boots in a row without recorderd settling, then cardv
+max_attempts = 2                  # boots in a row without recorderd recording, then cardv
 service = "recorderd"             # its stable_s of running clears `attempts`
+ready = "/tmp/recorderd_rec"      # optional: this file seen while it runs clears `attempts` too
 
 [[service]]
 name = "camweb"
@@ -78,17 +79,22 @@ working_dir = "/"
 nice = 0
 oom_score_adj = 300               # -1000..1000, written at spawn; absent: 0 ("OOM priorities")
 reboot_on_exit = false            # true: starts once per boot; an exit it did not ask for reboots
+kill_group_on_exit = false        # true: its own exit also kills what is left of its process group
+# oneshot only: run it again with `arg` when the kernel says so ("Driver restart")
+restart_on_kernel = { all = ["MAX SDIO Error"], count = 1, within_s = 60, arg = "reload" }
 ```
 
 ## Behaviour
 
 - **Start.** Services start in file order. The first start waits for the `after` list and the gate (`wait_for_file`, `start_delay_s`); every start waits for `requires` ("Dependencies", "Boot tiers"). `on_demand` services start only when asked for. A failed spawn counts as a failure.
 - **Restart.** Exits are restarted per `restart`, with exponential backoff. After `max_failures` quick failures a non-critical service is marked `failed`. A critical service keeps being retried at `backoff_max_ms`.
+- **Children left behind.** A stop signals the whole process group. A service that dies on its own leaves its children running, reparented to the supervisor; with `kill_group_on_exit` they get SIGKILL before it is started again. Only netd has it: a new netd does not know the old hostapd, udhcpd and wpa_supplicant and would start a second set on the same interface. Never cardv or recorderd: their group holds what the vendor bring-up started, which runs once per boot.
 - **Watchdog.** The supervisor writes to the watchdog every `watchdog_interval_s`. It stops when a critical service has been down for `critical_down_reset_s`, and the hardware then resets the camera. A service is down from the moment it is due to start (its `after` list up and its gate open) until it runs, and from any exit or stop until it runs again. While it waits for its `after` list, its first-start gate or a `start` request it is not down: a delayed Wi-Fi service never counts, and neither does a critical service whose non-critical dependency gave up (netd when the Wi-Fi driver fails), because a reset would cut the recording for the sake of Wi-Fi. If the device is missing, it runs without one and says so on the console. The magic close `V` is never written, so the watchdog stays armed while the supervisor is restarted.
 - **Shutdown** (SIGTERM, or `ctl shutdown`). The supervisor stops services one by one in reverse file order: `stop_signal` to the process group, then SIGKILL after `stop_timeout_s`. It answers `ctl shutdown` when all are stopped, then exits 0. busybox init does not respawn during shutdown.
 - **Child setup** (in the forked child, before `exec`). This order is required on Linux 4.9: `setsid`; drop every capability not listed from the bounding set; `PR_SET_KEEPCAPS`; `setgroups`, `setresgid`, `setresuid`; `capset` (permitted = inheritable = effective = listed); raise the listed caps to the ambient set; `PR_SET_NO_NEW_PRIVS`; `PR_SET_PDEATHSIG` = SIGTERM. Ambient capabilities exist since 4.3. stdin is `/dev/null`; stdout and stderr are the supervisor's (the console).
 - **Slot.** `dtt.slot=` from `/proc/cmdline` picks `/pkg/<slot>/bin` overrides. A slot update therefore never runs binaries left over from the other slot.
 
+- **Driver restart** (`restart_on_kernel`, wifi-driver). The log store's reader sees every kernel message of level warning or worse; `count` of them within `within_s` that have all the words of `all` mean the driver this oneshot loaded has died, and it runs again with `arg` appended (also when that run fails and is retried). At once the first time, then at most after 1, 2, 4 … 60 minutes; an hour without trouble starts over. The trouble is remembered over the wait, because the Wi-Fi driver says only once or twice that it has given the chip up (docs/CAMERA-ISSUES.md A61). Messages while the oneshot runs and for 2 s after are the old driver's and do not count. `dtt-wifi-driver reload` stops netd, unloads the driver, cuts the chip's power for 3 s, loads it and starts netd, whatever came of it. It never reboots the camera: Wi-Fi is not worth a gap in the recording. Needs `[supervisor.log] kmsg`.
 - **Once per boot** (`reboot_on_exit`, recorderd). The service starts once; `start` and `restart` requests are refused ("starts once per boot"), and any exit the supervisor did not ask for, exit 0 included, makes it reboot the camera cleanly (as `ctl reboot`). A stop the supervisor asked for (`ctl stop`, shutdown) does not. Needs `restart = "never"`, and no `oneshot` or `on_demand`. Why: a second MI start in one boot is not known to be safe (docs/CAMERA-ISSUES.md R5, R8), and the camera must record.
 
 ## OOM priorities
@@ -110,7 +116,8 @@ Which recorder runs is chosen once, when the supervisor starts (docs/RECORDERD-V
 | `recorder=recorderd` | absent or below `max_attempts` | recorderd; the count goes up by one before any service starts (written through a synced temporary file) |
 | `recorder=recorderd` | `max_attempts` or more, or not a number | cardv, with a console line saying why |
 
-- **Settling.** Once the `service` has run for its `stable_s` (120 s in the generated file) the supervisor removes the attempts file. So a recorderd that crashes (and reboots, `reboot_on_exit`), hangs the board or loses power before it settles is tried twice, then cardv records until someone removes `/data/recorder.attempts`. A recorderd that settles and fails later is tried again at the next boot.
+- **Recording clears the count.** The supervisor removes the attempts file (and syncs the directory) as soon as the `service` is running and its `ready` file exists (`/tmp/recorderd_rec`, written by `recorderd run --ready-file` when its first clip opens, about 13 s after boot; tmpfs, so it is new every boot), or once the service has run for its `stable_s` (120 s in the generated file), whichever is first. So a power cut after recording started (engine start, unplugging: two such boots sent the car's camera to cardv on 20 Dec) is not a failure.
+- **What counts.** A boot counts when recorderd crashes, hangs the board or loses power before it records; and when it exits on its own after recording but before its `stable_s` (a crash; `reboot_on_exit` reboots the camera): the supervisor writes this boot's count back before it asks init to reboot, so a crash loop after recording starts also ends on cardv after two boots. An exit during a shutdown (powerd's ignition-off or power-loss shutdown, `ctl shutdown`) does not count. A recorderd that settles and fails later is tried again at the next boot. After `max_attempts` boots in a row that count, cardv records until someone removes `/data/recorder.attempts`.
 - **Anything unexpected means cardv:** the second file missing or invalid, its `service` missing, or the count not writable (without the count a crash loop would never end). A camera whose /data is not mounted has no switch file, so it records with cardv.
 - `ctl` needs only the socket, which both files name, so `inittab`'s `ctl shutdown` works with either.
 - The switch file also carries recorderd's `sd=` (where it records; `dtt-recorderd`). Nothing writes the file yet: the lab sets it over SSH; camweb will (G5).
@@ -151,9 +158,61 @@ Delay chosen without a camera measurement (no camera access for this change): in
 
 **On demand.** An `on_demand` service is `stopped` at boot (`ctl status` adds `"on_demand": true`) unless `boot_if_file` exists when the supervisor starts. `start` (or `restart`) from a permitted caller starts it at once (only `requires` holds it). A `boot_if_file` start goes through its `after` ordering and gate like a first start. With `restart = "on-failure"` an exit 0 leaves it `stopped` until it is asked for again. It may not be `critical`, may have a gate only with `boot_if_file`, and no other service may name it in `after` or `requires` (it might never start). Config errors say so.
 
+## Logs
+
+`[supervisor.log]` (src/journal.rs) keeps what the services print, so a problem can be read
+after the fact from the phone (`GET /api/v1/diagnostics`, docs/API.md §19) or from the card,
+without a UART. docs/DIAGNOSTICS.md describes the whole report.
+
+- **Sources.** Each service start gets its own pseudo-terminal for stdout and stderr (raw mode;
+  a pty and not a pipe, so cardv and other glibc programs stay line-buffered and lose nothing
+  when they crash; a pipe if no pty can be had). Children the service starts (hostapd under
+  netd) inherit it and are logged under the service's name. The supervisor's own stdout and
+  stderr go through a pipe (tag `supervisor`), and `/dev/kmsg` records of level warning or worse
+  (tag `kernel`, with the kernel's timestamp). Lines: `<uptime s> <source>: <text>`, at most
+  1,000 bytes, control characters and colour codes removed. Every 10 minutes a `log: wall clock`
+  line places the uptimes in time.
+- **Never blocking.** A reader thread only reads and appends to a 256 KiB buffer in memory
+  (the oldest lines go when it is full; counted). Each source has a budget of 2,000 lines in a
+  burst and 20 a second after that; beyond it lines are dropped and the count is logged. A writer
+  thread does all file work every 2 s, so a slow or dying card can only lose lines, never stall a
+  service's writes (and so never cardv or recorderd). The console copy (`console = "stderr"`, the
+  console in a release image and dtt-sdlog's pty in a debug one) is non-blocking too.
+- **Redaction before writing.** The writer runs every line through `dtt_core::redact` with the
+  secrets it learns once a minute from `secret_files` (netd's state, hostapd's and
+  wpa_supplicant's configurations, the lab's wifi.conf): passphrases and network names are
+  replaced wherever they appear, and GPS positions, MAC addresses beyond the OUI, e-mail
+  addresses and the rest of the rules (docs/DIAGNOSTICS.md) never reach a file. netd owns some
+  of those files, so only regular files of at most 64 KiB are read (`dtt_core::clock::read_small`):
+  a FIFO or a link there cannot stop the log writer.
+- **Where.** The current boot in RAM, `/run/dtt/log/current.log` (tmpfs, at most 512 KiB: the
+  older half goes when it is full) and `state.json` (the boot number and kernel sequence, so a
+  supervisor restarted by init in the same boot carries on). The last 8 boots in the first
+  available store: the card (`/mnt/mmc/.dtt-logs`, only while `/mnt/mmc` is mounted
+  read-write), else after `fallback_after_s` (120 s: the card is mounted by the recorder's
+  bring-up) or a write error, `/data/logs`. Files `boot-NNNNN-PP.log`, each part a quarter of
+  `boot_kb` and starting with a `# dtt-log boot … boot_id … release …` header; per boot the first
+  part and the newest three stay. A new boot removes the oldest boots beyond `keep_boots` or
+  beyond `total_kb`. Directories 0750 and files 0640, group `dtt-ctl` (camweb reads them).
+- **Write budget** (`hour_kb`, a token bucket that starts full; what does not fit waits in RAM up
+  to `boot_kb`). Card: 1 MiB an hour at most, one append + `fdatasync` every 30 s (120 a
+  hour), within 10 s of a failure. /data (UBI on NAND): 128 KiB an hour at most, every 5 minutes
+  (12 a hour), within 60 s of a failure. A regular write in the second after a failure does
+  not count as the failure's: the service's last lines may only come after it. Files are opened, appended, synced and closed each time:
+  an open file would keep cardv from unmounting the card (format, `Card_Other_Files`). The card
+  store holds at most 4 MB, far below the ~500 MB of other files cardv tolerates.
+- **Shutdown** (`ctl shutdown`/`reboot`, SIGTERM from init): after the last service stopped the
+  writer stores the rest (64 KiB beyond the budget, at most 5 s), then the supervisor exits. A
+  power cut loses at most the last 30 s (card) or 5 minutes (/data); a crash is stored sooner.
+- **Versions.** At start the writer puts `/run/dtt/log/versions.json`: the release and the
+  U-Boot variables `PackTime` and `dtt_*` read through `fw_env` (only those; the supervisor runs
+  as root, camweb does not), for the diagnostics bundle.
+- Without `[supervisor.log]` services write to the supervisor's stdout and stderr, as before.
+
 ## Control socket
 
 `/run/dtt/supervisor.sock`, mode 0660, group `dtt-ctl`. One JSON request per line, one reply line.
+The supervisor answers in its main loop, so a request has 1 s in all to arrive (then the connection is dropped), and the loop takes one client a turn: exits, restarts and the watchdog have theirs between two slow clients.
 
 ```
 {"op":"status"}                      → {"ok":true,"slot":"a","shutting_down":false,"watchdog_ok":true,
@@ -180,7 +239,7 @@ Recording paused" card (shell/README.md "Test running and switch boots").
 - Shipped rules:
   - camweb: `reboot` (`POST /api/v1/actions/reboot`), `restart:cardv` (settings whose `apply` is `restart`), `start:updater` (the updater runs on demand: camweb starts it before it talks to the updater socket) and `start:perfd` (Performance, on demand the same way).
   - updater: `restart:camweb`, `restart:netd` and `reboot`.
-  - netd: nothing.
+  - netd: nothing; it is not in `dtt-ctl`, so it cannot open the socket.
 
 ## Users and capabilities (S14)
 
@@ -190,9 +249,9 @@ Recording paused" card (shell/README.md "Test running and switch boots").
 | `powerd` (`shell powerd`) | **root** | all | — | Writes the IP6303 `SWWDOG` attribute and powers the camera off on heat (powerd/README.md "Phase 1 on the camera"). Critical |
 | `stockbridge` (`shell stockbridge`) | **root** | all | — | Reads cardv's root-owned files and nvconf store for the screen UI |
 | `ui` (`dtt-ui`, the DTT OS shell) | **root** | all | — | Draws on `/dev/fb0` and sends `disp start` to cardv's FIFO. The stock UI (zkgui) is not in the vendor image any more |
-| `wifi-driver` (oneshot, delayed tier) | **root** | all | — | `insmod` of the vendor Wi-Fi module, once cardv records |
-| `netd` | netd (1002) | `CAP_NET_ADMIN`, `CAP_NET_RAW`, `CAP_NET_BIND_SERVICE` | dtt-ctl | Interfaces, addresses, routes, nl80211; DHCP raw sockets and port 67. hostapd and wpa_supplicant run as its children and inherit only these |
-| `camweb` | camweb (1001) | `CAP_SYS_TIME` | dtt-ctl, media, dtt-update, cardv-ctl | `PUT /api/v1/time` sets the clock. Port 8080 needs nothing |
+| `wifi-driver` (oneshot, delayed tier) | **root** | all | — | `insmod` of the vendor Wi-Fi module, once cardv records; again when the driver died ("Driver restart") |
+| `netd` | netd (1002) | `CAP_NET_ADMIN`, `CAP_NET_RAW`, `CAP_NET_BIND_SERVICE` | none | Interfaces, addresses, routes, nl80211; DHCP raw sockets and port 67. hostapd and wpa_supplicant run as its children and inherit only these. They parse radio frames from anyone in range, so never dtt-ctl: that group may stop recording and format the card through recorderd's socket |
+| `camweb` | camweb (1001) | `CAP_SYS_TIME` | dtt-ctl, media, dtt-update, cardv-ctl, netd-ctl | `PUT /api/v1/time` sets the clock (UTC) and, when it was far off, the RTC (`/dev/rtc0`, group camweb by mdev.conf). Port 8080 needs nothing. recorderd (root) sets the clock from GPS (CONTRACTS "Camera clock") |
 | `perfd` (on demand) | **root** | all | — | Reads the MC3413 on `/dev/i2c-2` (read only, root-only node), connects to the GPS mux `/tmp/gps.sock` (`root:gps` 0660), writes results to `/mnt/mmc/DTT/Performance` (cardv's vfat mount, root-only writes). Not critical: a failure never resets the board. Not running unless camweb started it |
 | `updater` (on demand) | updater (1003) | none | dtt-ctl, mtdw, media, dtt-update | Writes only the slot partitions and ENV (`/dev/mtdN` group `mtdw`, set by `dtt-updater mtd-perms`). Not running unless camweb started it or a trial boot waits for confirmation |
 | `rearfix` (oneshot, once per boot) | sdfix (1004) | `CAP_DAC_OVERRIDE`, `CAP_FOWNER` | media | `camweb rearfix --once`: hides the stock rear clip's disabled track on the card (CAMERA-ISSUES R3), one pass 120 s after recording starts, then exits. The stock recorder mounts the card root-only, so writing those files needs DAC override, and putting their modified time back needs FOWNER. No network. Gone with `recorderd` |
@@ -217,7 +276,7 @@ PHASE0: the stock FIFO (`/tmp/cardv_fifo`, CONTRACTS) stop command, and how long
 ## Checks
 
 ```sh
-cargo test -p dtt-supervisor                 # 30 state-machine tests, 5 real-process tests
+cargo test -p dtt-supervisor                 # state machine (fakes), real processes, scripts
 cargo clippy -p dtt-supervisor --all-targets -- -D warnings
 cargo build --release --target armv7-unknown-linux-musleabihf -p dtt-supervisor
 ```

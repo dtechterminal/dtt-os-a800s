@@ -15,6 +15,7 @@ pub mod device;
 pub mod files;
 pub mod hotspot;
 pub mod httputil;
+pub mod lengths;
 pub mod live;
 pub mod logx;
 pub mod rearfix;
@@ -58,6 +59,14 @@ pub fn local_paths(cfg: &cli::Config) -> (PathBuf, PathBuf) {
     )
 }
 
+/// dtt-supervisor's control socket (`-supervisor-socket`).
+fn supervisor_socket(cfg: &cli::Config) -> PathBuf {
+    PathBuf::from(match cfg.supervisor_socket.as_str() {
+        "" => v1::performance::SUPERVISOR_SOCKET,
+        p => p,
+    })
+}
+
 /// The v1 configuration from the flags.
 pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
     let data = match (cfg.data.as_str(), cfg.mock) {
@@ -79,7 +88,9 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
         .hotspot_ip
         .parse()
         .map_err(|_| format!("bad -hotspot-ip {:?}", cfg.hotspot_ip))?;
-    v.display_file = Some(local_paths(cfg).1);
+    let (ctl, display) = local_paths(cfg);
+    v.display_file = Some(display);
+    v.download_lock = (!cfg.mock).then(|| ctl.with_file_name("download.lock"));
     v.voice_builtin = match (cfg.voice_builtin.as_str(), cfg.mock) {
         ("", true) => None,
         ("", false) => Some(PathBuf::from(BUILTIN_VOICE)),
@@ -102,12 +113,7 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
         (p, false) => Some(PathBuf::from(p)),
     };
     // On demand (services.toml): the supervisor starts perfd when camweb asks.
-    let supervisor = (cfg.perfd_on_demand && !cfg.mock).then(|| {
-        PathBuf::from(match cfg.supervisor_socket.as_str() {
-            "" => v1::performance::SUPERVISOR_SOCKET,
-            p => p,
-        })
-    });
+    let supervisor = (cfg.perfd_on_demand && !cfg.mock).then(|| supervisor_socket(cfg));
     match (cfg.perfd_socket.as_str(), cfg.mock) {
         ("none", _) => {}
         ("", false) if supervisor.is_none() => {}
@@ -129,6 +135,20 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
     }
     if !cfg.recorderd.is_empty() && !cfg.mock {
         v.enable_recorderd(PathBuf::from(&cfg.recorderd));
+    }
+    // The updater (API.md §11): on the camera only with its socket; -mock simulates one.
+    if !cfg.updater_socket.is_empty() && cfg.updater_socket != "none" {
+        let sup = cfg.updater_on_demand.then(|| supervisor_socket(cfg));
+        v.enable_updater(v1::updater::UpdaterCfg {
+            socket: PathBuf::from(&cfg.updater_socket),
+            supervisor: sup,
+            ram_staging: (!cfg.mock).then(|| PathBuf::from(v1::updater::RAM_STAGING)),
+            data_staging: match cfg.update_data_dir.as_str() {
+                "none" => None,
+                "" => Some(PathBuf::from(v1::updater::DATA_STAGING)),
+                p => Some(PathBuf::from(p)),
+            },
+        });
     }
     v.hotspot = hotspot::HotspotFlags {
         ssid: cfg.hotspot_ssid.clone(),
@@ -184,7 +204,8 @@ pub fn build_state(cfg: &cli::Config) -> Result<Arc<AppState>, String> {
         logx::log(&format!("mock camera: SD at {}", md.sd_root().display()));
         (md.clone(), Some(md))
     } else {
-        (Arc::new(RealDevice::new(&cfg.sd, &cfg.rtsp)), None)
+        let dev = RealDevice::new(&cfg.sd, &cfg.rtsp, supervisor_socket(cfg));
+        (Arc::new(dev), None)
     };
     let max_viewers = usize::try_from(cfg.max_viewers).unwrap_or(0);
     // -recorderd implies live view from it; -recorderd-live alone relays only the live view.
@@ -213,6 +234,9 @@ pub fn build_state(cfg: &cli::Config) -> Result<Arc<AppState>, String> {
             r.socket.display()
         ));
         v1::recorder::start_migration(&state);
+    } else {
+        // cardv's anti-flicker follows the phone's country (a country given in a recorderd boot).
+        v1::mains::apply(&state);
     }
     Ok(state)
 }

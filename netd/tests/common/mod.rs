@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use netd::fake::FakeSys;
 use netd::sys::CmdOutput;
 
+/// A documentation MAC (RFC 7042, 00-00-5E-00-53-xx), never a real device.
 pub const HW_MAC: &str = "00:00:5e:00:53:2c";
 
 /// `iw phy` (synthetic). `combos` adds an AP + managed interface combination.

@@ -2,6 +2,7 @@
 //! RFC 6381 codec string, and the sample check the recovery pass uses.
 
 use std::fmt::Write as _;
+use std::ops::Range;
 
 /// NAL unit types used here (ITU-T H.265 Table 7-1).
 pub mod nal {
@@ -34,6 +35,12 @@ pub fn is_vcl(n: &[u8]) -> bool {
     nal_type(n).is_some_and(|t| t < 32)
 }
 
+/// True for a NAL type that starts a decodable picture (BLA, IDR, CRA: 16–21) or is a VPS,
+/// which the encoder puts in front of one.
+pub fn is_key_type(t: u8) -> bool {
+    (nal::IRAP_FIRST..=21).contains(&t) || t == nal::VPS
+}
+
 /// A valid NAL header: forbidden bit 0, `nuh_layer_id` 0 (single layer), and
 /// `nuh_temporal_id_plus1` not 0. Zero-filled data fails this, which is what the recovery pass
 /// relies on to spot a fragment whose data never reached the card.
@@ -41,34 +48,62 @@ pub fn valid_header(n: &[u8]) -> bool {
     n.len() >= 2 && n[0] & 0x80 == 0 && (n[0] & 1) == 0 && (n[1] >> 3) == 0 && (n[1] & 7) != 0
 }
 
-/// Splits an Annex-B byte stream into NAL units (start codes and trailing zero bytes removed).
-pub fn split_annex_b(b: &[u8]) -> Vec<&[u8]> {
-    let mut out = Vec::new();
-    let mut start: Option<usize> = None;
-    let mut i = 0;
-    while i + 2 < b.len() {
-        if b[i] == 0 && b[i + 1] == 0 && b[i + 2] == 1 {
-            if let Some(s) = start {
-                let mut end = i;
-                while end > s && b[end - 1] == 0 {
-                    end -= 1;
-                }
-                if end > s {
-                    out.push(&b[s..end]);
-                }
+/// The first start code (`00 00 01`) at or after `from`: the position of its first zero.
+///
+/// Every encoded byte of the recording goes through here, so it looks at eight bytes at a time
+/// and only reads single bytes where one of them is zero (about one group in 32 of coded video).
+pub fn find_start_code(b: &[u8], from: usize) -> Option<usize> {
+    // Not zero if a byte of the word is zero (exact for "none is", which is what is asked).
+    let zero = |w: [u8; 4]| {
+        let w = u32::from_ne_bytes(w);
+        w.wrapping_sub(0x0101_0101) & !w & 0x8080_8080
+    };
+    let mut i = from;
+    loop {
+        // A start code that begins in these eight bytes has a zero in them.
+        while let Some(&[a, b, c, d, e, f, g, h]) = b.get(i..).and_then(<[u8]>::first_chunk) {
+            if zero([a, b, c, d]) | zero([e, f, g, h]) != 0 {
+                break;
             }
-            i += 3;
-            start = Some(i);
-            continue;
+            i += 8;
         }
-        i += 1;
+        for _ in 0..8 {
+            match b.get(i..i + 3) {
+                Some([0, 0, 1]) => return Some(i),
+                Some(_) => i += 1,
+                None => return None,
+            }
+        }
     }
-    if let Some(s) = start
-        && s < b.len()
-    {
-        out.push(&b[s..]);
+}
+
+/// Where the NAL units of an Annex-B byte stream lie, start codes and the zero bytes before
+/// the next one left out. Reads every byte ([`find_start_code`]).
+pub fn nal_ranges(b: &[u8]) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let Some(first) = find_start_code(b, 0) else {
+        return out;
+    };
+    let mut start = first + 3;
+    while let Some(i) = find_start_code(b, start) {
+        let mut end = i;
+        while end > start && b[end - 1] == 0 {
+            end -= 1;
+        }
+        if end > start {
+            out.push(start..end);
+        }
+        start = i + 3;
+    }
+    if start < b.len() {
+        out.push(start..b.len());
     }
     out
+}
+
+/// Splits an Annex-B byte stream into NAL units (start codes and trailing zero bytes removed).
+pub fn split_annex_b(b: &[u8]) -> Vec<&[u8]> {
+    nal_ranges(b).into_iter().map(|r| &b[r]).collect()
 }
 
 /// VPS, SPS and PPS of a stream.
@@ -84,7 +119,7 @@ pub struct ParamSets {
 
 impl ParamSets {
     /// Collects the parameter sets of one access unit; `None` unless all three are present.
-    pub fn from_nals(nals: &[&[u8]]) -> Option<Self> {
+    pub fn from_nals<'a>(nals: impl IntoIterator<Item = &'a [u8]>) -> Option<Self> {
         let mut ps = Self::default();
         for n in nals {
             match nal_type(n) {
@@ -268,4 +303,42 @@ pub fn valid_sample(sample: &[u8]) -> bool {
         i += 4 + len;
     }
     slices > 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The search eight bytes at a time finds what reading every byte finds: streams of zeros,
+    /// ones, twos and threes put start codes, near misses and runs of zeros at every offset of
+    /// a group and across its ends.
+    #[test]
+    fn the_start_code_search_misses_nothing() {
+        let plain = |b: &[u8], from: usize| {
+            (from..b.len().saturating_sub(2)).find(|&i| b[i..i + 3] == [0, 0, 1])
+        };
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        for len in 0..1500usize {
+            let sparse = len % 3;
+            let b: Vec<u8> = (0..len % 97)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    match sparse {
+                        0 => (x >> 40) as u8 & 1,
+                        1 => (x >> 40) as u8 & 3,
+                        _ => ((x >> 40) as u8) & ((x >> 48) as u8) & ((x >> 56) as u8),
+                    }
+                })
+                .collect();
+            for from in 0..b.len() + 2 {
+                assert_eq!(find_start_code(&b, from), plain(&b, from), "{from} {b:?}");
+            }
+        }
+        // High bytes on both sides of a word's borrow.
+        let b = [0x80, 0xff, 0, 0, 1, 0x80, 1, 0x81];
+        assert_eq!(find_start_code(&b, 0), Some(2));
+        assert_eq!(find_start_code(&[0x80; 64], 0), None);
+    }
 }

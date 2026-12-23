@@ -14,7 +14,7 @@
 //! | `status` | | the display state (same as the display file) |
 //! | `clients` | client list | `{"ok":true,"clients":[{"kid","kind","name"}]}` |
 //! | `revoke <kid>` | revoke one | `{"ok":true}` or `{"ok":false,"error":"…"}` |
-//! | `forget-all` | *Forget all* | `{"ok":true,"revoked":n}` |
+//! | `forget-all` | *Forget all* | `{"ok":true,"revoked":n,"rotated":true}` (`rotated`: netd changed the Wi-Fi password; `false` also when netd did not answer or refused); `revoke` and `forget-all` add `"saved":false` when `/data` could not be written: the keys are refused now, but may work again after a restart |
 //! | `settings` | Camera menus | `{"ok":true,"values":{"VideoRes":"3840x2160P30",…}}` (the values of `GET /api/v1/settings`) |
 //! | `setting <id> <value>` | *Front camera*, *Clip* | `{"ok":true}`, or `{"ok":false,"error":"unknown_setting"\|"invalid_value"\|"internal"}` (validated as `PATCH /api/v1/settings`) |
 //! | `wifi-details` | *Wi-Fi details* | `{"ok":true,"ssid":"…","passphrase":"…"}`, or `{"ok":false,"error":"unavailable","message":"…"}` while the SSID or passphrase is unknown |
@@ -105,14 +105,14 @@ pub fn command(v1: &V1, line: &str) -> Value {
                 .collect();
             json!({"ok": true, "clients": c})
         }
-        ("revoke", Some(kid)) => {
-            if control::revoke_kid(v1, kid) {
-                json!({"ok": true})
-            } else {
-                json!({"ok": false, "error": "no such client"})
-            }
+        ("revoke", Some(kid)) => match control::revoke_kid(v1, kid) {
+            Some(saved) => control::revoked(saved, json!({"ok": true})),
+            None => json!({"ok": false, "error": "no such client"}),
+        },
+        ("forget-all", None) => {
+            let (n, saved, rotated) = control::forget_all(v1);
+            control::revoked(saved, json!({"ok": true, "revoked": n, "rotated": rotated}))
         }
-        ("forget-all", None) => json!({"ok": true, "revoked": control::forget_all(v1)}),
         ("wifi-details", None) => wifi_details(v1),
         ("watermark", None) => json!({"ok": true, "on": watermark::is_on(&v1.cfg.data_dir)}),
         ("watermark", Some(w @ ("on" | "off"))) => {
@@ -126,7 +126,7 @@ pub fn command(v1: &V1, line: &str) -> Value {
 }
 
 /// `wifi-details`: the hotspot as camweb knows it (netd's `hotspot` answer, else the flags or the
-/// stock configuration, with a passphrase rotated by camweb taking precedence: [`V1::hotspot_info`]).
+/// stock configuration: [`V1::hotspot_info`]).
 /// Unknown details are an error, so the display asks its netd feed instead of showing blanks.
 fn wifi_details(v1: &V1) -> Value {
     let hs = {

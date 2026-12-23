@@ -52,8 +52,6 @@ pub struct SimSpec {
     pub start_utc_s: i64,
     /// Clock valid at start (otherwise GPS sets it).
     pub clock_valid: bool,
-    /// The boot (a new one after a simulated reboot).
-    pub boot_id: String,
     /// Card size.
     pub capacity: u64,
     /// A test quota on the card (`--sd-quota-mb`).
@@ -62,6 +60,21 @@ pub struct SimSpec {
     pub gps_fix_after_s: u64,
     /// Rear signal-loss intervals `[from, to)` (D18 fault tests).
     pub rear_gaps: Vec<(u64, u64)>,
+    /// The same for the front sensor: neither of its streams delivers.
+    pub front_gaps: Vec<(u64, u64)>,
+    /// Card recovery on a thread while recording, as `run` does on the camera
+    /// ([`crate::engine::Config::background_recovery`]); off: before the engine opens.
+    pub background_recovery: bool,
+    /// Card I/O on the writer thread, as `run` does ([`Config::writer_thread`]).
+    pub writer_thread: bool,
+    /// The writer's media budget ([`Config::writer_bytes`]).
+    pub writer_bytes: u64,
+    /// Who paces the write-back ([`Config::writeback`]).
+    pub writeback: crate::writer::Writeback,
+    /// The Incident hasher's budget, and a pace for tests ([`Config::hasher`]).
+    pub hasher: crate::incident::HasherConfig,
+    /// When clips are synced (the default policy unless a test sets another).
+    pub fsync: crate::clip::FsyncPolicy,
 }
 
 impl SimSpec {
@@ -85,13 +98,57 @@ impl SimSpec {
             pmu: Vec::new(),
             start_utc_s: 1_797_584_400, // 2026-12-18T09:00:00Z
             clock_valid: true,
-            boot_id: "sim-boot".into(),
             capacity: 8 << 30,
             sd_quota: None,
             gps_fix_after_s: 3,
             rear_gaps: Vec::new(),
+            front_gaps: Vec::new(),
+            background_recovery: false,
+            writer_thread: writer_thread_from_env(),
+            writer_bytes: if writer_thread_from_env() {
+                // Unpaced sims feed far faster than real time: a budget that never drops, so
+                // the same assertions hold in both modes (slow_card sets its own).
+                1 << 30
+            } else {
+                writeback_from_env().writer_bytes()
+            },
+            writeback: writeback_from_env(),
+            hasher: Default::default(),
+            fsync: Default::default(),
         }
     }
+}
+
+/// `RECORDERD_SIM_WRITER_THREAD=1` runs every simulation with card I/O on the writer thread,
+/// as on the camera (CI runs the suite in both modes; CAMERA-ISSUES R20).
+pub fn writer_thread_from_env() -> bool {
+    std::env::var("RECORDERD_SIM_WRITER_THREAD").is_ok_and(|v| v == "1")
+}
+
+/// `RECORDERD_SIM_WRITEBACK=kernel` runs every simulation with the write-back left to the
+/// kernel, as before S15 ([`crate::writer::Writeback::Kernel`]): the path kept for a
+/// comparison on the camera has to pass what the paced one passes. `paced`, or the variable
+/// not set, is the card writer's own pacing.
+///
+/// # Panics
+/// On any other value ([`writeback_of`]).
+pub fn writeback_from_env() -> crate::writer::Writeback {
+    writeback_of(std::env::var_os("RECORDERD_SIM_WRITEBACK").as_deref())
+}
+
+/// [`writeback_from_env`] for a value of the variable (`None`: not set).
+///
+/// # Panics
+/// On a value that is neither `paced` nor `kernel`, an empty one included. It used to mean
+/// paced: a mistyped value in the CI workflow would have run the paced simulations once
+/// more and passed, with the kernel's path never run (the review of S15).
+pub fn writeback_of(value: Option<&std::ffi::OsStr>) -> crate::writer::Writeback {
+    let Some(v) = value else {
+        return crate::writer::Writeback::default();
+    };
+    v.to_str()
+        .and_then(crate::writer::Writeback::parse)
+        .unwrap_or_else(|| panic!("RECORDERD_SIM_WRITEBACK={v:?} is neither `paced` nor `kernel`"))
 }
 
 /// A built simulation.
@@ -110,7 +167,7 @@ pub struct SimEnv {
 
 fn name(spec: &VideoSpec, tag: &str) -> String {
     format!(
-        "{tag}-{}x{}-{}fps-{}s-{}.h265",
+        "{tag}-{}x{}-{}fps-{}s-{}-idr.h265",
         spec.width, spec.height, spec.fps, spec.seconds, spec.pattern
     )
 }
@@ -132,9 +189,14 @@ pub fn build(spec: &SimSpec, sd: &Path, data: &Path) -> io::Result<SimEnv> {
             video.push(Box::new(src));
             Ok(())
         };
-    add(&spec.front, StreamId::FRONT_MAIN, "front", Vec::new())?;
+    add(
+        &spec.front,
+        StreamId::FRONT_MAIN,
+        "front",
+        spec.front_gaps.clone(),
+    )?;
     if let Some(v) = &spec.front_low {
-        add(v, StreamId::FRONT_LOW, "frontlow", Vec::new())?;
+        add(v, StreamId::FRONT_LOW, "frontlow", spec.front_gaps.clone())?;
     }
     if let Some(v) = &spec.rear {
         add(v, StreamId::REAR_MAIN, "rear", spec.rear_gaps.clone())?;
@@ -167,8 +229,7 @@ pub fn build(spec: &SimSpec, sd: &Path, data: &Path) -> io::Result<SimEnv> {
             jpeg.add(cam, size, &frames)?;
         }
     }
-    let clock =
-        Arc::new(SimClock::new(spec.start_utc_s, spec.clock_valid).with_boot_id(&spec.boot_id));
+    let clock = Arc::new(SimClock::new(spec.start_utc_s, spec.clock_valid));
     let mut storage = SimStorage::new(sd, spec.capacity);
     if let Some(q) = spec.sd_quota {
         storage = storage.with_quota(q);
@@ -179,10 +240,18 @@ pub fn build(spec: &SimSpec, sd: &Path, data: &Path) -> io::Result<SimEnv> {
     let cfg = Config {
         sd_root: sd.to_owned(),
         data_dir: data.to_owned(),
-        writer: default_writer(fps),
+        writer: crate::clip::WriterConfig {
+            fsync: spec.fsync,
+            ..default_writer(fps)
+        },
         streams,
         audio: audio.as_ref().map(|a| a.config()),
-        recovered: None,
+        background_recovery: spec.background_recovery,
+        writer_thread: spec.writer_thread,
+        writer_bytes: spec.writer_bytes,
+        writeback: spec.writeback,
+        hasher: spec.hasher,
+        live: Arc::new(crate::live::LiveHub::new()),
     };
     let engine = Engine::open(
         cfg,
@@ -227,5 +296,33 @@ impl InfoClone for FileVideoSource {
     fn info_clone(&self) -> crate::hal::StreamInfo {
         use crate::hal::VideoSource as _;
         self.info()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use super::writeback_of;
+    use crate::writer::Writeback;
+
+    /// `RECORDERD_SIM_WRITEBACK` takes `paced` and `kernel`. Anything else stops the run
+    /// instead of meaning paced: the suite that is to run the kernel's path cannot pass
+    /// without running it.
+    #[test]
+    fn the_write_back_variable_takes_two_values_and_stops_at_any_other() {
+        assert_eq!(writeback_of(None), Writeback::Paced);
+        assert_eq!(writeback_of(Some(OsStr::new("paced"))), Writeback::Paced);
+        assert_eq!(writeback_of(Some(OsStr::new("kernel"))), Writeback::Kernel);
+        for bad in ["", "Kernel", "kernal", "kernel ", "1", "on", "paced,kernel"] {
+            let taken = std::panic::catch_unwind(|| writeback_of(Some(OsStr::new(bad))));
+            assert!(taken.is_err(), "{bad:?} was taken as {taken:?}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            let bad = OsStr::from_bytes(b"kern\xffel");
+            assert!(std::panic::catch_unwind(|| writeback_of(Some(bad))).is_err());
+        }
     }
 }

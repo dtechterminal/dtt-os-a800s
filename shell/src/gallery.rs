@@ -170,16 +170,25 @@ pub fn entries() -> Vec<Entry> {
         }),
         clear,
     );
-    add(
-        "Saved",
-        dots::saved(&dots::Saved {
+    // SAVED and HOT are banners over whatever screen shows: here over Live view.
+    let live = || {
+        dots::live_view(&dots::LiveView {
             clock: c.clone(),
             cams: [R, R],
+            speed: Some(("47".into(), "KM/H".into())),
+            rear: true,
+            keys: None,
+        })
+    };
+    let mut saved = live();
+    dots::saved(
+        &mut saved,
+        &dots::Saved {
             line: "18:44 · the last 30 s".into(),
             body: "Locked on the card. Recording goes on.".into(),
-        }),
-        dots::WORDS,
+        },
     );
+    add("Saved", saved, clear);
     add(
         "Review",
         dots::review(&dots::Review {
@@ -238,27 +247,16 @@ pub fn entries() -> Vec<Entry> {
         }),
         black,
     );
-    add(
-        "Heat",
-        dots::heat(&dots::Heat {
-            clock: c.clone(),
-            cams: [Cam::Lowered, Cam::Lowered],
-            right: Some("HEAT STEPS FROM 70° · OFF AT 85°".into()),
+    let mut heat = live();
+    dots::heat(
+        &mut heat,
+        &dots::Heat {
             word: "HOT 79°".into(),
             line: "Rear camera lowered to 720p".into(),
-            // The board's ladder, for comparison only: its last step (pausing the rear camera)
-            // is never offered on the camera (D18).
-            steps: ["SCREEN", "BITRATE", "REAR 720p", "PAUSE REAR"]
-                .iter()
-                .enumerate()
-                .map(|(i, s)| dots::HeatStep {
-                    label: s.to_string(),
-                    taken: i < 3,
-                })
-                .collect(),
-        }),
-        dots::HEAT,
+            steps: "So far: screen dimmed · bitrate lowered · rear 720p.".into(),
+        },
     );
+    add("Heat", heat, clear);
     add(
         "Overheat",
         dots::hazard(&dots::Hazard {

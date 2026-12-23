@@ -24,6 +24,7 @@ members = [
     "speedcam",
     "tools/bench",
     "tools/mitrace",
+    "tools/diagbundle",
     "dtt",
 ]
 

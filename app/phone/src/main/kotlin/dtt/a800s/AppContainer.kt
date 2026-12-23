@@ -1,5 +1,6 @@
 package dtt.a800s
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import dtt.a800s.camera.CameraRepository
@@ -14,13 +15,18 @@ import dtt.a800s.connection.CdmAssociations
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionManager
 import dtt.a800s.connection.SimulatedCameraLink
+import dtt.a800s.connection.phoneCountry
 import dtt.a800s.core.CoreCameraRepository
 import dtt.a800s.data.AppPrefs
 import dtt.a800s.data.AssetFrameSource
 import dtt.a800s.data.KeystorePairingStore
 import dtt.a800s.data.PairingStore
 import dtt.a800s.data.Prefs
+import dtt.a800s.diag.AndroidReportSource
 import dtt.a800s.diag.ProfileStore
+import dtt.a800s.diag.ReportSource
+import dtt.a800s.live.AndroidWifiLocks
+import dtt.a800s.live.LiveWifiLock
 import dtt.a800s.live.PhoneHeatMonitor
 import dtt.a800s.transfer.ClipDownloadService
 import dtt.a800s.transfer.ClipTransferRunner
@@ -29,6 +35,8 @@ import dtt.a800s.transfer.MediaStoreGallery
 import dtt.a800s.transfer.linkReady
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.library.ClipListCache
+import dtt.a800s.ui.library.LibraryStore
+import dtt.a800s.ui.library.ThumbnailCache
 import dtt.a800s.ui.map.InternetMonitor
 import dtt.a800s.ui.perf.AndroidPerfStore
 import dtt.a800s.ui.perf.PerfStore
@@ -49,6 +57,7 @@ import dtt.a800s.voice.VoiceSync
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
  * Manual dependency wiring. `-Pdtt.camera=fake` (default) runs the simulated camera with the
@@ -68,7 +77,11 @@ class AppContainer(context: Context) {
         if (simulated) FakeCameraRepository(
             AssetFrameSource(app.assets), scope,
             // Two more clients for the Paired phones screen.
-            config = FakeCameraRepository.Config(otherClients = listOf("Pixel 8" to "phone", "Laptop browser" to "browser")),
+            config = FakeCameraRepository.Config(
+                otherClients = listOf("Pixel 8" to "phone", "Laptop browser" to "browser"),
+                // A 6 s synthetic clip (ffmpeg testsrc2 + a tone, fragmented like recorderd's), so the Viewer plays.
+                sampleClip = { runCatching { app.assets.open("fake/clip.mp4").use { it.readBytes() } }.getOrNull() },
+            ),
         ) else null
 
     val repository: CameraRepository = fakeCamera ?: CoreCameraRepository(scratchDir = app.cacheDir)
@@ -85,8 +98,14 @@ class AppContainer(context: Context) {
     /** Extra progress on the link notification (a file transfer, later): [LinkProgress]. */
     val linkProgress = LinkProgress()
 
-    val connectionManager = ConnectionManager(repository, link, pairingStore, prefs, scope)
+    val connectionManager = ConnectionManager(repository, link, pairingStore, prefs, scope, country = { phoneCountry(app) })
     val connection: CameraSession get() = connectionManager
+
+    /** What a factory reset did, for the pairing screen that opens after it; read once. */
+    val pairNote = MutableStateFlow<String?>(null)
+
+    /** The camera's settings as last read, for every page of Settings; in memory only. */
+    val cameraSettings = MutableStateFlow<dtt.a800s.camera.SettingsDoc?>(null)
 
     /** UI-13: the camera's voice, kept in the app's language unless the owner picked one. */
     val voices: VoiceSource = CarriedVoices(app.assets)
@@ -99,7 +118,15 @@ class AppContainer(context: Context) {
 
     val trips = TripsRepository(repository, connection, scope, fakeCamera?.data?.places ?: emptyList())
 
+    /** The place Library shows clips near to; in memory only, never kept. */
+    val pickedPlace = MutableStateFlow<dtt.a800s.ui.library.PickedPlace?>(null)
+
     val files = DeviceFiles(app)
+    /** The Viewer's clip copies to play. */
+    val playCache = dtt.a800s.ui.library.PlayCache(repository, { files.playback })
+
+    /** Settings › System › Report a problem (docs/DIAGNOSTICS.md). */
+    val reports: ReportSource = AndroidReportSource(app, repository, connectionManager, prefs, files)
 
     /**
      * Clip downloads (Save, Save to gallery, Share). On Android 14+ a Save runs in
@@ -135,11 +162,29 @@ class AppContainer(context: Context) {
         slug = BuildConfig.UPDATE_REPO,
     )
 
-    /** The last clip listing, for Library while the camera is out of reach (A35). */
-    val clips = ClipListCache()
+    /**
+     * The clip list and thumbnails kept on the phone, so that Library opens at once. The list is in
+     * the app's files, which are never backed up; the pictures in its cache, which Android may clear.
+     */
+    val library = LibraryStore(
+        ClipListCache(java.io.File(app.filesDir, "library"), scope),
+        ThumbnailCache(
+            repository, { connection.paired.value?.cameraId }, connection.connection,
+            java.io.File(app.cacheDir, "thumbs"), scope,
+            // A quarter of the memory class: 48 MB is about 50 pictures, two screens and a half.
+            maxMemoryBytes = minOf(48L, (app.getSystemService(ActivityManager::class.java)?.memoryClass ?: 192) / 4L) shl 20,
+        ),
+        repository, connection, trips, scope,
+    )
 
     /** Performance: the garage and settings kept on the phone. */
     val perf: PerfStore = AndroidPerfStore.open(app)
+
+    /**
+     * Wi-Fi lock while live video plays (app/README.md "Wi-Fi lock for live video"). Live
+     * consumers get [repository] through [dtt.a800s.live.holdingWifiForLive].
+     */
+    val liveWifi = LiveWifiLock(AndroidWifiLocks(app))
 
     /** The phone's own heat, for the live view (never the camera's). */
     val phoneHeat = PhoneHeatMonitor(app)

@@ -41,7 +41,7 @@ fn fake_camera() -> PathBuf {
     w(
         &root,
         "mnt/mmc/GPSData000008.txt",
-        &format!("$V02\n{t},A,12.975500,77.606800,26482,1389,1.00,2.08,1.98,NO.mp4,0,0,0\n"),
+        &format!("$V02\n{t},A,12.972100,77.595100,26482,1389,1.00,2.08,1.98,NO.mp4,0,0,0\n"),
     );
     w(&root, "mnt/mmc/Photo/Front/.keep", "");
     w(
@@ -93,7 +93,7 @@ fn fake_netd(path: PathBuf) {
             let reply = match req["cmd"].as_str() {
                 Some("status") => json!({"v":1,"ok":true,"mode":"home",
                     "hotspot":{"ssid":"DTT-A800S-7F2C","state":"down"},
-                    "home":{"configured":true,"connected":true,"ssid":"dtt-lab","ip":"10.85.62.195"}}),
+                    "home":{"configured":true,"connected":true,"ssid":"home-wifi","ip":"192.168.1.50"}}),
                 Some("hotspot") => json!({"v":1,"ok":true,
                     "hotspot":{"ssid":"DTT-A800S-7F2C","passphrase":"k7m2p-xq4rt-9hnwe-c3vja","state":"down"}}),
                 _ => json!({"v":1,"ok":false}),
@@ -166,14 +166,34 @@ fn feeds_and_commands() {
     assert_eq!(d["gps"]["fix"], "2d");
     assert!((d["gps"]["speed_mps"].as_f64().unwrap() - 13.89).abs() < 1e-9);
 
+    // cardv writes rear clips while the store still says DISCONNECT (the car test, 20 Dec):
+    // the rear dot follows the clips.
+    for (dir, name) in [
+        ("Normal/Front", "NO20261220-195700-000123F.mp4"),
+        ("Normal/Back", "NO20261220-195700-000123B.mp4"),
+    ] {
+        let d = root.join("mnt/mmc").join(dir);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(name), b"").unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let m = rec.line();
+        if m["type"] == "state" && m["data"]["cameras"]["rear"]["state"] == "ok" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "rear never ok: {m}");
+    }
+
     // Commands on a second connection; the FIFO gets cardv's commands.
     let mut c = Conn::open(&sock("recorderd"));
     assert_eq!(c.cmd("photo")["ok"], true);
     assert_eq!(c.cmd("mic on")["ok"], true);
-    // The view switch: only changes reach cardv; `off` needs nothing.
+    // The view switch: only changes reach cardv; `off` and `sleep` need nothing.
     assert_eq!(c.cmd("video front")["ok"], true);
     assert_eq!(c.cmd("video rear")["ok"], true);
     assert_eq!(c.cmd("video off")["ok"], true);
+    assert_eq!(c.cmd("video sleep")["ok"], true);
     assert_eq!(c.cmd("video rear")["ok"], true);
     assert_eq!(c.cmd("video front+rear-high")["ok"], true);
     assert_eq!(c.cmd("video sideways")["error"], "invalid_value");
@@ -213,7 +233,7 @@ fn feeds_and_commands() {
     let s = n.cmd("subscribe");
     assert_eq!(s["data"]["wifi"]["mode"], "home");
     assert_eq!(s["data"]["wifi"]["hotspot"]["ssid"], "DTT-A800S-7F2C");
-    assert_eq!(s["data"]["wifi"]["home"]["ip"], "10.85.62.195");
+    assert_eq!(s["data"]["wifi"]["home"]["ip"], "192.168.1.50");
     let wd = Conn::open(&sock("netd")).cmd("wifi-details");
     assert_eq!(wd["passphrase"], "k7m2p-xq4rt-9hnwe-c3vja");
 

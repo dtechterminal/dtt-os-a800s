@@ -79,8 +79,9 @@ pub struct Paths {
     pub state: PathBuf,
     pub release: PathBuf,
     pub cmdline: PathBuf,
-    /// The only directories `serve` reads packages from (camweb stages uploads
-    /// there). A request naming any other path is refused.
+    /// The only directories `serve` reads packages from: camweb stages uploads in the RAM
+    /// one (rcS) or on `/data`, and the card's is for a package root copies there over SSH.
+    /// A request naming any other path is refused.
     pub staging: Vec<PathBuf>,
     /// Socket camweb talks to.
     pub socket: PathBuf,
@@ -92,7 +93,11 @@ impl Default for Paths {
             state: "/data/updater/state.json".into(),
             release: "/etc/dtt/release.json".into(),
             cmdline: "/proc/cmdline".into(),
-            staging: vec!["/mnt/mmc/.dtt-update".into(), "/data/update".into()],
+            staging: vec![
+                "/run/dtt-update".into(),
+                "/data/update".into(),
+                "/mnt/mmc/.dtt-update".into(),
+            ],
             socket: "/run/dtt/updater.sock".into(),
         }
     }

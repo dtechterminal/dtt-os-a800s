@@ -5,4 +5,6 @@
     <cache-path name="perf" path="perf/" />
     <!-- Android 17 profiling results (System › Diagnostics › Share profiles). -->
     <files-path name="profiles" path="diagnostics/profiles/" />
+    <!-- Report a problem: the redacted report zip, before it goes to the share sheet. -->
+    <cache-path name="reports" path="reports/" />
 </paths>

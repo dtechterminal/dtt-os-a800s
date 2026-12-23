@@ -21,7 +21,7 @@ use crate::nand::Nand;
 use crate::qemu::Qemu;
 use crate::uboot::{SdCard, UBoot, Update};
 use crate::verify::{
-    self, Opts, Report, SD_CARD_SIZE, cpio_names, env_diff, power_on, region_hashes, sh,
+    self, Opts, Report, SD_CARD_SIZE, cpio_names, power_on, region_hashes, sd_env_check, sh,
 };
 use crate::{phase0, sd};
 
@@ -251,15 +251,13 @@ fn sd_update(o: &Opts, flash: &Path, built: &phase0::Built, r: &mut Report) -> R
         "flash writes: only KERNEL, RECOVERY, rootfs, customer, then the environment",
         &ub.writes.join("\n"),
     );
-    let diff = env_diff(&env0, &ub.env);
+    let (env_ok, env_what, diff) = sd_env_check(&env0, &ub.env, &p.script, &img);
     r.check(
-        diff.iter().all(|l| {
-            ["PackTime", "filesize", "initrd_size", "fileaddr"]
-                .iter()
-                .any(|k| l.starts_with(&format!("~ {k}:")) || l.starts_with(&format!("+ {k}=")))
-        }),
-        "environment: only PackTime, filesize and initrd_size change (bootcmd, bootargs, mtdparts kept)",
-        &diff.join("\n"),
+        env_ok,
+        &format!(
+            "environment: PackTime, the initrd variables and the boot-slot variables as the script sets them ({env_what}); bootargs (but for that heap), mtdparts kept"
+        ),
+        &diff,
     );
     drop(ub);
     let saved = UBoot::power_on(&f)?

@@ -105,6 +105,75 @@ pub(crate) fn env_diff(a: &EnvVars, b: &EnvVars) -> Vec<String> {
     d
 }
 
+/// Kernel arguments with the media heap of `size`, the rest as it is.
+fn with_heap(args: &str, size: u64) -> String {
+    let heap = fwpack::bootenv::HEAP_PREFIX;
+    args.split(' ')
+        .map(|w| match w.starts_with(heap) {
+            true => format!("{heap}0x{size:X}"),
+            false => w.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// What an SD install may change in the environment: PackTime and the stock initrd
+/// variables, and the boot-slot variables (fwpack `bootenv`), each set to exactly the value
+/// the image's script writes. mtdparts is kept, and so is bootargs, except for the media heap
+/// size when the script sets one (`fwpack pack --mma-heap`). Returns (ok, what the image
+/// leaves, the differences).
+pub fn sd_env_check(
+    env0: &EnvVars,
+    env1: &EnvVars,
+    script: &str,
+    img: &[u8],
+) -> (bool, String, String) {
+    let diff = env_diff(env0, env1);
+    let (env, len) = match fwpack::bootenv::check(script, img) {
+        Ok(x) => x,
+        Err(e) => return (false, "no boot-slot environment".into(), e),
+    };
+    let mut vars = fwpack::bootenv::vars(&env, len);
+    // The script's bootargs as U-Boot stores them, and what they may change.
+    let parts = env0.get("mtdparts").map_or("", String::as_str);
+    let mut heap = String::new();
+    if let Some((_, Some(a))) = vars.iter_mut().find(|(k, _)| k == "bootargs") {
+        *a = a.replace("$(mtdparts)", parts);
+        let size = env.heap().unwrap_or_default();
+        let old = env0.get("bootargs").map_or("", String::as_str);
+        if with_heap(old, size) != *a {
+            return (
+                false,
+                "bootargs that change more than the media heap".into(),
+                diff.join("\n"),
+            );
+        }
+        heap = format!(", media heap {size:#x}");
+    }
+    let stock = ["PackTime", "filesize", "initrd_size", "fileaddr"];
+    let key = |l: &str| -> String {
+        l[2..]
+            .split([':', '='])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let ok = diff.iter().all(|l| {
+        let k = key(l);
+        stock.contains(&k.as_str()) || vars.iter().any(|(n, _)| *n == k)
+    }) && vars.iter().all(|(k, v)| env1.get(k) == v.as_ref());
+    let what = match env.mode() {
+        fwpack::bootenv::Mode::Ab => {
+            format!("A/B boot script, slot A ({len:#x} bytes) confirmed, no trial{heap}")
+        }
+        fwpack::bootenv::Mode::Stock => {
+            format!("70mai's bootcmd (not armed), slot A ({len:#x} bytes), no trial{heap}")
+        }
+    };
+    (ok, what, diff.join("\n"))
+}
+
 /// Region hashes of the whole flash by U-Boot partition, plus the area before
 /// the first partition (CIS).
 pub(crate) fn region_hashes(
@@ -164,6 +233,87 @@ pub(crate) struct Boot {
 
 /// The files U-Boot's update check looks for on the card.
 const SD_UPDATE_FILES: [&str; 3] = ["FW_DR2800.bin", "FORCEUPD.txt", "SKIPMD5.txt"];
+
+/// A slot package to install in the third boot ([`SLOT_UPDATE`]).
+#[derive(Debug, PartialEq, Eq)]
+pub struct SlotUpdate {
+    pub version: String,
+    pub counter: u64,
+    /// The slot image the package installs.
+    pub size: usize,
+    pub sha256: String,
+}
+
+/// The environment variable naming the package. It must be signed with a key the image under
+/// test trusts, and have a higher counter.
+const SLOT_UPDATE: &str = "DTT_EMU_UPDATE";
+/// Its name on the card (8.3).
+const SLOT_UPDATE_FILE: &str = "UPDATE.PKG";
+
+/// What a package installs, from its manifest. The signature is the camera's to check.
+pub fn slot_update(pkg: &[u8]) -> Result<SlotUpdate, String> {
+    use dtt_updater::manifest::{Manifest, SLOT_COMPONENT};
+    let len = pkg.get(8..12).ok_or("not a package")?;
+    let len = u32::from_le_bytes(len.try_into().unwrap_or_default()) as usize;
+    let json = pkg.get(12..12 + len).ok_or("truncated package")?;
+    let m = Manifest::parse(json).map_err(|e| e.message)?;
+    match &m.components[..] {
+        [c] if c.name == SLOT_COMPONENT => Ok(SlotUpdate {
+            version: m.version.clone(),
+            counter: m.counter,
+            size: c.size_bytes as usize,
+            sha256: c.sha256.clone(),
+        }),
+        _ => Err("not a slot package".into()),
+    }
+}
+
+/// In the running guest: the package staged as camweb stages it, then verified and installed by
+/// the updater's own user, on the MTD devices.
+fn install_slot_update(q: &mut Qemu, r: &mut Report, u: &SlotUpdate) {
+    let pkg = "/run/dtt-update/emu.pkg";
+    let (code, out) = sh(
+        q,
+        &format!(
+            "dtt-supervisor --config /etc/dtt/services.toml ctl stop updater >/dev/null; \
+             mkdir -p /tmp/emu-sd && mount -t vfat -o noatime /dev/vdb1 /tmp/emu-sd && \
+             su -s /bin/sh camweb -c 'cp /tmp/emu-sd/{SLOT_UPDATE_FILE} {pkg}'; rc=$?; \
+             umount /tmp/emu-sd; ls -l /run/dtt-update; free; (exit $rc)"
+        ),
+    );
+    r.check(code == 0, "camweb's user stages the package in RAM", &out);
+    let updater = |cmd: &str| format!("su -s /bin/sh updater -c 'dtt-updater {cmd}' 2>&1");
+    let (code, out) = sh(q, &updater(&format!("verify {pkg}")));
+    r.check(
+        code == 0 && out.contains(&format!("\"version\":\"{}\"", u.version)),
+        "the updater's user reads the package and accepts it",
+        &out,
+    );
+    let (code, out) = sh(q, &updater(&format!("install {pkg} --no-reboot")));
+    r.check(
+        code == 0 && out.contains("\"trial_slot\":\"b\""),
+        "slot install on /dev/mtdN: erase, write, read-back, trial armed",
+        &out,
+    );
+    let (_, out) = sh(
+        q,
+        "[ -e /pkg/b/bin ] && echo kept || echo cleared; ls -lR /pkg",
+    );
+    r.check(
+        out.starts_with("cleared"),
+        "slot B's old service override is gone",
+        &out,
+    );
+    let (_, out) = sh(
+        q,
+        &format!("{}; {}", updater("boot-check"), updater("status")),
+    );
+    r.check(
+        out.contains("Normal") && out.contains("\"trial\":\"b3\""),
+        "a boot check before the reboot leaves the trial armed",
+        &out,
+    );
+}
 
 /// U-Boot's update check at power-on, with the card in: an image already
 /// installed must be found with the same PackTime, or the camera updates again on every
@@ -549,6 +699,131 @@ fn check_first_sd_log(r: &mut Report, log: &str, secrets: &[String]) {
     );
 }
 
+/// One field of the SD log daemon's counters (`/.dtt-sdlog/stats`: `passes=7 copies=3 …`).
+pub fn sdlog_stat(stats: &str, key: &str) -> Option<u64> {
+    stats
+        .split_whitespace()
+        .find_map(|t| t.strip_prefix(key)?.strip_prefix('='))
+        .and_then(|v| v.parse().ok())
+}
+
+/// The two uptimes of the daemon's last line, `clean shutdown at uptime X s, asked at Y s`:
+/// when it wrote the line and when `dtt-sdlog stop` asked for it.
+pub fn sdlog_shutdown_times(log: &str) -> Option<(f64, f64)> {
+    let l = log
+        .lines()
+        .rev()
+        .find(|l| l.contains("dtt-sdlog: clean shutdown at uptime "))?;
+    let at = l.split("clean shutdown at uptime ").nth(1)?;
+    let asked = at.split("asked at ").nth(1)?;
+    let num = |t: &str| t.split(' ').next()?.parse::<f64>().ok();
+    Some((num(at)?, num(asked)?))
+}
+
+/// The line the daemon check appends to the services' stream; it must be on the card.
+const SDLOG_MARKER: &str = "dtt-emu: sdlog marker 7c1e";
+
+/// The SD log daemon of a debug image while it runs (os/README.md "Debug image"): it must
+/// not disturb the card it shares with the recording. Counted from its own counters and
+/// from `/proc/stat`; `tools/emu/tests/sdlog.rs` counts the `fsync` calls themselves.
+fn check_sdlog_daemon(q: &mut Qemu, r: &mut Report) {
+    // Processes made in each of 30 seconds, sampled with shell builtins only (the sampler
+    // makes none in between), with the daemon's counters before and after.
+    let (_, out) = sh(
+        q,
+        "( p() { while read -r k v _; do [ \"$k\" = processes ] && { P=$v; return; }; done < /proc/stat; }; \
+         rm -f /tmp/.emu-nap; mkfifo /tmp/.emu-nap; exec 8<>/tmp/.emu-nap; cat /.dtt-sdlog/stats; \
+         p; a=$P; i=0; out=; while [ $i -lt 30 ]; do read -r -t 1 -u 8 _; p; out=\"$out $((P - a))\"; \
+         a=$P; i=$((i + 1)); done; echo \"forks:$out\"; cat /.dtt-sdlog/stats; rm -f /tmp/.emu-nap )",
+    );
+    let stats: Vec<&str> = out.lines().filter(|l| l.contains("passes=")).collect();
+    let forks: Vec<u64> = out
+        .lines()
+        .find_map(|l| l.strip_prefix("forks:"))
+        .map(|l| {
+            l.split_whitespace()
+                .filter_map(|t| t.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let quiet = forks.iter().filter(|&&n| n <= 2).count();
+    let (before, after) = (
+        stats.first().copied().unwrap_or(""),
+        stats.last().copied().unwrap_or(""),
+    );
+    let delta = |k: &str| Some(sdlog_stat(after, k)? - sdlog_stat(before, k)?);
+    r.check(
+        forks.len() == 30 && quiet >= 15,
+        &format!(
+            "SD log daemon: at most 2 new processes in {quiet} of 30 seconds ({} in all; a pass with \
+             nothing new is one `ls`; the loop before made about 9 every second)",
+            forks.iter().sum::<u64>()
+        ),
+        &format!("{out}\nsnapshots in these 30 s: {:?} (each makes its own processes)", delta("snapshots")),
+    );
+    r.check(
+        stats.len() == 2
+            && sdlog_stat(after, "period_s") == Some(5)
+            && delta("passes").is_some_and(|n| (4..=9).contains(&n)),
+        "SD log daemon: a copy pass every 5 s",
+        &format!("{before}\n{after}"),
+    );
+    // A line a service writes: on the card within one pass. Looked for as a whole line of the
+    // services' stream: a snapshot's `ps` in the same log can show this very command, or the
+    // `grep` that looks for the line, and must not count as it.
+    let (_, mark) = sh(
+        q,
+        &format!(
+            "u() {{ read -r U _ < /proc/uptime; }}; p='svc\\] {SDLOG_MARKER}$'; \
+             echo '{SDLOG_MARKER}' >> /.dtt-sdlog/svc.out; u; t0=$U; i=0; \
+             while [ $i -lt 100 ] && ! grep -q \"$p\" /run/dtt-sdlog/dtt-log/boot-1.txt; do \
+             usleep 100000; i=$((i + 1)); done; u; \
+             echo \"lines $(grep -c \"$p\" /run/dtt-sdlog/dtt-log/boot-1.txt)\"; echo \"waited $t0 $U\""
+        ),
+    );
+    let waited = mark.lines().find_map(|l| {
+        let (from, to) = l.strip_prefix("waited ")?.split_once(' ')?;
+        Some(to.trim().parse::<f64>().ok()? - from.parse::<f64>().ok()?)
+    });
+    r.check(
+        waited.is_some_and(|s| s <= 6.0) && mark.lines().any(|l| l.trim() == "lines 1"),
+        &format!(
+            "SD log daemon: a line appended to a stream is in the card log {:.1} s later (at most 6 s)",
+            waited.unwrap_or(f64::NAN)
+        ),
+        &mark,
+    );
+    // `dtt-sdlog fast`: every second, and still no fsync for a pass with nothing new (the
+    // counter of passes that appended is the counter of fsyncs).
+    let (_, fast) = sh(
+        q,
+        "cat /.dtt-sdlog/stats; dtt-sdlog fast 30; sleep 12; cat /.dtt-sdlog/stats; dtt-sdlog fast off; \
+         ls /.dtt-sdlog/fast 2>&1",
+    );
+    let stats: Vec<&str> = fast.lines().filter(|l| l.contains("passes=")).collect();
+    let (before, after) = (
+        stats.first().copied().unwrap_or(""),
+        stats.last().copied().unwrap_or(""),
+    );
+    let delta = |k: &str| Some(sdlog_stat(after, k)? - sdlog_stat(before, k)?);
+    let (passes, copies) = (
+        delta("passes").unwrap_or(0),
+        delta("copies").unwrap_or(u64::MAX),
+    );
+    r.check(
+        stats.len() == 2
+            && sdlog_stat(after, "period_s") == Some(1)
+            && passes >= 8
+            && copies < passes
+            && fast.contains("No such file"),
+        &format!(
+            "SD log daemon: `dtt-sdlog fast` copies every second ({passes} passes in 12 s), and only the \
+             {copies} that appended ran an fsync; `fast off` ends it"
+        ),
+        &fast,
+    );
+}
+
 /// Where the vendor image keeps the built-in voice pack (camweb `BUILTIN_VOICE`).
 const BUILTIN_VOICE: &str = "/customer/.dtt/voice/en.dttvoice";
 
@@ -581,7 +856,19 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     // The card holds the image, as the owner's did, and stays in for every
     // power-on below (U-Boot checks it each time; the debug image logs to it).
     let card = o.work.join("sd.img");
-    sd::create(&card, SD_CARD_SIZE, &[("FW_DR2800.bin", &img[..])])?;
+    let update = match std::env::var_os(SLOT_UPDATE) {
+        Some(p) => {
+            let b = std::fs::read(&p).map_err(|e| format!("{SLOT_UPDATE}: {e}"))?;
+            let u = slot_update(&b).map_err(|e| format!("{SLOT_UPDATE}: {e}"))?;
+            Some((b, u))
+        }
+        None => None,
+    };
+    let mut on_card = vec![("FW_DR2800.bin", &img[..])];
+    if let Some((b, _)) = &update {
+        on_card.push((SLOT_UPDATE_FILE, b));
+    }
+    sd::create(&card, SD_CARD_SIZE, &on_card)?;
     let card_img = sd::read_dir(&card, "")?
         .unwrap_or_default()
         .into_iter()
@@ -639,13 +926,17 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         &ub.writes.join("\n"),
     );
     let env1 = ub.env.clone();
-    let diff = env_diff(&env0, &env1);
-    let only_expected = diff.iter().all(|l| {
-        ["PackTime", "filesize", "initrd_size", "fileaddr"]
-            .iter()
-            .any(|k| l.starts_with(&format!("~ {k}:")) || l.starts_with(&format!("+ {k}=")))
-    });
-    r.check(only_expected, "environment: only PackTime, filesize and initrd_size change (bootcmd, bootargs, mtdparts kept)", &diff.join("\n"));
+    let (env_ok, env_what, diff) = sd_env_check(&env0, &env1, &parsed.script, &img);
+    r.check(
+        env_ok,
+        &format!(
+            "environment: PackTime, the initrd variables and the boot-slot variables as the script sets them ({env_what}); bootargs (but for that heap), mtdparts kept"
+        ),
+        &diff,
+    );
+    // An A/B image arms the camera: the first boot already runs our boot script.
+    let ab = fwpack::bootenv::check(&parsed.script, &img)
+        .is_ok_and(|(e, _)| e.mode() == fwpack::bootenv::Mode::Ab);
     drop(ub);
     // What ENV0 holds, not U-Boot's RAM copy: the next power-on reads this.
     let saved = UBoot::power_on(&f)?
@@ -703,7 +994,11 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         );
     }
 
-    r.section("3. First boot: U-Boot (stock bootcmd)");
+    r.section(if ab {
+        "3. First boot: U-Boot (our boot script, slot A)"
+    } else {
+        "3. First boot: U-Boot (stock bootcmd)"
+    });
     let Some(mut b1) = power_on(o, &flash, 1, false, Some(&card), &mut r)? else {
         return Ok(r);
     };
@@ -715,6 +1010,15 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         ),
         &b1.booted.bootargs,
     );
+    if ab {
+        r.check(
+            b1.booted.initrd.len() == slot.len()
+                && b1.booted.bootargs.contains("dtt.slot=a")
+                && b1.booted.bootargs.contains("(ROOTFS_B)"),
+            "our boot script: exactly the slot's length, dtt.slot=a, our mtdparts",
+            &b1.booted.bootargs,
+        );
+    }
     let names = cpio_names(&slot);
     let debug_sdlog = names
         .as_ref()
@@ -778,11 +1082,27 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         .filter_map(|l| l.split('"').nth(1))
         .collect();
     let uparts: Vec<&str> = built.parts.iter().map(|p| p.name.as_str()).collect();
-    r.check(
-        names == uparts,
-        "Linux partitions are U-Boot's mtdparts (stock bootargs, no ROOTFS_B before arm)",
-        &mtd,
-    );
+    if ab {
+        // U-Boot's table with customer split into customer and ROOTFS_B (dtt_args).
+        let mut want: Vec<&str> = Vec::new();
+        for n in &uparts {
+            want.push(n);
+            if *n == "customer" {
+                want.push("ROOTFS_B");
+            }
+        }
+        r.check(
+            names == want,
+            "Linux partitions: U-Boot's mtdparts with customer split for ROOTFS_B (armed by the SD install)",
+            &mtd,
+        );
+    } else {
+        r.check(
+            names == uparts,
+            "Linux partitions are U-Boot's mtdparts (stock bootargs, no ROOTFS_B before arm)",
+            &mtd,
+        );
+    }
     let (_, mounts) = sh(q, "cat /proc/mounts");
     for (point, fstype, what) in [
         (
@@ -822,6 +1142,22 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         bind_ok("/pkg", false),
         "/pkg: ubi0:dtt (ubifs), nosuid,nodev, exec allowed",
         &mounts,
+    );
+    // Where camweb stages update packages, and whose /pkg is (rcS).
+    let (_, own) = sh(q, "ls -ld /run/dtt-update /pkg");
+    let owned = |path: &str, mode: &str, who: [&str; 2]| {
+        own.lines().any(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            f.last() == Some(&path) && f[0] == mode && f.get(2..4) == Some(&who[..])
+        })
+    };
+    r.check(
+        mount_at(&mounts, "/run/dtt-update")
+            .is_some_and(|m| m.fstype == "tmpfs" && m.has("noexec") && m.has("size=12288k"))
+            && owned("/run/dtt-update", "drwxr-s---", ["camweb", "dtt-update"])
+            && owned("/pkg", "drwxr-xr-x", ["updater", "updater"]),
+        "/run/dtt-update: a 12 MiB tmpfs, camweb:dtt-update 2750; /pkg is the updater's",
+        &format!("{own}\n{mounts}"),
     );
     let dtt_points: Vec<&str> = mounts
         .lines()
@@ -1079,34 +1415,28 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     r.section("5. dtt-updater arm (first switch to our boot script)");
     let customer = part("customer");
     let slot_b = 0x900000u64;
-    let mtd_arm = built
-        .parts
-        .iter()
-        .map(|p| {
-            if p.name == "customer" {
-                format!(
-                    "{:#x}({}),{:#x}(ROOTFS_B)",
-                    customer.size - slot_b,
-                    p.name,
-                    slot_b
-                )
-            } else if p.offset == built.parts[0].offset {
-                format!("{:#x}@{:#x}({})", p.size, p.offset, p.name)
-            } else if p.name == "UBI" {
-                format!("-({})", p.name)
-            } else {
-                format!("{:#x}({})", p.size, p.name)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(",");
+    // The table exactly as updater/README.md gives it to `arm` (the one an A/B SD script puts in
+    // dtt_args). The same table in hex makes the kernel command line longer than U-Boot's bootm
+    // takes, and arm refuses it.
     let arm = format!(
-        "dtt-updater arm --slot-a-len {:#x} --slot-a-sha256 {} --mtdparts 'nand0:{mtd_arm}' 2>&1",
+        "dtt-updater arm --slot-a-len {:#x} --slot-a-sha256 {} --mtdparts '{}' 2>&1",
         slot.len(),
-        sha(&slot)
+        sha(&slot),
+        fwpack::bootenv::MTDPARTS
     );
     let (code, out) = sh(q, &arm);
-    let armed = r.check(code == 0, "arm succeeds", &format!("{arm}\n{out}"));
+    let armed = if ab {
+        // Armed by the SD install already: arm checks it and has nothing to write. The camera
+        // is armed whatever arm answers.
+        r.check(
+            code == 0 && out.contains("\"changed\":[]"),
+            "arm after the SD install: slot A matches, every variable already set (no write)",
+            &format!("{arm}\n{out}"),
+        );
+        true
+    } else {
+        r.check(code == 0, "arm succeeds", &format!("{arm}\n{out}"))
+    };
     let (_, perr) = sh(q, "dmesg | grep 'dtt-emu' | grep -v 'erase eb=' | tail -10");
     r.note("protection changes around arm", &perr);
     let (_, mark) = sh(
@@ -1133,6 +1463,11 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         "perfd exits on its own after 120 s idle and stays stopped (no restart)",
         &pst,
     );
+
+    if debug_sdlog {
+        r.section("5a. The SD log daemon (debug image)");
+        check_sdlog_daemon(q, &mut r);
+    }
 
     r.section("6. Reboot (clean) and second boot");
     let _ = q.send_line("reboot");
@@ -1161,6 +1496,18 @@ pub fn run(o: &Opts) -> Result<Report, String> {
                 l.contains("dtt-supervisor: all services stopped")
                     && log_lines(l, "log").iter().any(|x| x.contains("dtt-sdlog: clean shutdown")),
                 "SD log: the clean reboot is in it to the end (supervisor's shutdown, then \"clean shutdown\")",
+                "",
+            );
+            // `dtt-sdlog stop` wakes the daemon: the last copy does not wait for the next pass.
+            let times = sdlog_shutdown_times(l);
+            r.check(
+                times.is_some_and(|(at, asked)| (0.0..=2.0).contains(&(at - asked))),
+                "SD log: the daemon wrote \"clean shutdown\" within 2 s of `dtt-sdlog stop`",
+                &format!("(written at, asked at) = {times:?} s of uptime"),
+            );
+            r.check(
+                log_lines(l, "svc").contains(&SDLOG_MARKER),
+                "SD log: the line appended in 5a is in the log read back from the card",
                 "",
             );
             let tail: Vec<&str> = l.lines().rev().take(8).collect();
@@ -1212,6 +1559,14 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         r.check(code == 0, "dtt-updater boot-check", &bc);
     }
 
+    if update.is_some() {
+        // An old override of slot B, for the slot install in the third boot to clear.
+        let _ = sh(
+            q,
+            "mkdir -p /pkg/b/bin && echo old > /pkg/b/bin/camweb; sync",
+        );
+    }
+
     r.section("7. Power cut while writing /data, then third boot");
     let _ = sh(
         q,
@@ -1223,6 +1578,7 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     std::thread::sleep(Duration::from_secs(3));
     q.kill();
     drop(b2);
+    let before_update = region_hashes(&f, &built.parts)?;
     let Some(mut b3) = power_on(o, &flash, 3, false, Some(&card), &mut r)? else {
         return Ok(r);
     };
@@ -1266,6 +1622,10 @@ pub fn run(o: &Opts) -> Result<Report, String> {
             "/data mounts after the cut and keeps the earlier file",
             &m3,
         );
+        if let Some((_, u)) = &update {
+            r.section("7a. A slot package (OTA) into slot B");
+            install_slot_update(q, &mut r, u);
+        }
         let _ = q.send_line("poweroff");
         let _ = q.wait_exit(Duration::from_secs(60));
     }
@@ -1295,6 +1655,97 @@ pub fn run(o: &Opts) -> Result<Report, String> {
                     .map(|(n, l)| (n, l.len(), l.contains("dtt-sdlog: clean shutdown")))
                     .collect::<Vec<_>>()
             ),
+        );
+    }
+    if let Some((_, u)) = &update {
+        r.section("8. The slot package's trial boot and confirm");
+        // The third run is off: the flash file holds everything it wrote.
+        let after = region_hashes(&f, &built.parts)?;
+        let changed: Vec<&str> = before_update
+            .iter()
+            .zip(&after)
+            .filter(|(a, b)| a.1 != b.1)
+            .map(|(a, _)| a.0.as_str())
+            .collect();
+        r.check(
+            changed
+                .iter()
+                .all(|p| ["ENV0", "MISC", "customer", "UBI"].contains(p)),
+            "the slot install leaves CIS, IPL0, IPL_CUST0/1, UBOOT0/1, KERNEL, RECOVERY, rootfs, KEY_CUST as they were",
+            &format!("changed: {changed:?}"),
+        );
+        let (b, end) = (
+            customer.offset + customer.size - slot_b,
+            customer.offset + customer.size,
+        );
+        let vendor_kept = f
+            .read_skip_bad(customer.offset, b, vendor.len())
+            .is_ok_and(|v| v == vendor);
+        r.check(vendor_kept, "the vendor image before slot B is kept", "");
+        let got = f.read_skip_bad(b, end, u.size).map_err(|e| e.to_string())?;
+        r.check(
+            sha(&got) == u.sha256,
+            &format!("ROOTFS_B holds the package's slot image ({} bytes)", u.size),
+            "",
+        );
+        let env = UBoot::power_on(&f)?.env;
+        r.check(
+            env.get("dtt_try").map(String::as_str) == Some("b3")
+                && env.get("dtt_slot").map(String::as_str) == Some("a"),
+            "ENV0: trial of slot B armed with 3 tries, slot A still the confirmed one",
+            &env_diff(&env1, &env).join("\n"),
+        );
+        let Some(mut b4) = power_on(o, &flash, 4, false, Some(&card), &mut r)? else {
+            return Ok(r);
+        };
+        r.check(
+            sha(&b4.booted.initrd) == u.sha256 && b4.booted.bootargs.contains("dtt.slot=b"),
+            "U-Boot boots the trial: slot B, exactly the package's image",
+            &b4.booted.bootargs,
+        );
+        let q = &mut b4.q;
+        let up = q.attach_console(Duration::from_secs(300));
+        if r.check(
+            up.is_ok(),
+            "slot B reaches the console",
+            up.as_ref().err().map_or("", |e| e.as_str()),
+        ) {
+            park_hardware_services(q, &mut r, debug_sdlog, false);
+            // The pending marker started the updater; without cardv it would never see the
+            // critical services up and would reboot after 300 s. Confirmed by hand instead.
+            let (_, out) = sh(
+                q,
+                "cat /etc/dtt/release.json; \
+                 dtt-supervisor --config /etc/dtt/services.toml ctl stop updater >/dev/null; sleep 2; \
+                 su -s /bin/sh updater -c 'dtt-updater boot-check; dtt-updater confirm; dtt-updater status' 2>&1; \
+                 [ -e /data/updater/pending ] && echo marker || echo no-marker",
+            );
+            r.check(
+                out.contains("Trial(B)")
+                    && out.contains("\"confirmed\":true")
+                    && out.contains("\"confirmed_slot\":\"b\"")
+                    && out.contains("\"pending\":null")
+                    && out.contains("no-marker"),
+                &format!(
+                    "trial of {} (counter {}) seen and confirmed",
+                    u.version, u.counter
+                ),
+                &out,
+            );
+            let _ = q.send_line("poweroff");
+            let _ = q.wait_exit(Duration::from_secs(60));
+        }
+        drop(b4);
+        let mut ub = UBoot::power_on(&f)?;
+        let env = ub.env.clone();
+        let next = ub.boot()?.map(|b| b.bootargs).unwrap_or_default();
+        r.check(
+            env.get("dtt_slot").map(String::as_str) == Some("b")
+                && !env.contains_key("dtt_try")
+                && env.get("dtt_counter") == Some(&u.counter.to_string())
+                && next.contains("dtt.slot=b"),
+            "after the confirm: slot B is the confirmed one, no trial, and the next power-on boots it",
+            &format!("{}\n{next}", env_diff(&env1, &env).join("\n")),
         );
     }
     let report = o.work.join("report.md");

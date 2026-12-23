@@ -20,8 +20,44 @@ use sha2::{Digest, Sha256};
 pub const KB: u64 = 1024;
 pub const ERASE: u64 = 0x20000;
 
+/// A directory of one test, removed when the test is done with it. Kept after a failed test.
+pub struct TempDir(PathBuf);
+
+impl std::ops::Deref for TempDir {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            make_writable(&self.0);
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+/// Installed packages have folders without write permission, whose files cannot be removed.
+fn make_writable(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            make_writable(&e.path());
+        }
+    }
+}
+
 /// A unique empty directory under the system temp dir.
-pub fn tempdir(tag: &str) -> PathBuf {
+pub fn tempdir(tag: &str) -> TempDir {
     static N: AtomicU32 = AtomicU32::new(0);
     let d = std::env::temp_dir().join(format!(
         "dtt-updater-test-{}-{}-{}",
@@ -31,7 +67,7 @@ pub fn tempdir(tag: &str) -> PathBuf {
     ));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    d
+    TempDir(d)
 }
 
 pub fn test_key(seed: u8) -> SigningKey {
@@ -105,11 +141,17 @@ max_bytes = 0x400000
 "#;
 
 pub const STOCK_BOOTARGS: &str = "ubi.mtd=UBI,2048 rootfstype=ramfs initrd=0x21000000,0x900000 LX_MEM=0x1ffe0000 mma_heap=mma_heap_name0,miu=0,sz=0x17E9C000 mtdparts=nand0:stock";
+/// As long as the camera's stock `bootargs` (489 bytes), token for token: the vendor
+/// memory tokens are replaced by placeholders of the same length (no 70mai values, D9), the
+/// partition table is the stock one.
+pub const CAMERA_LENGTH_BOOTARGS: &str = "ubi.mtd=UBI,2048 rootfstype=ramfs initrd=0x21000000,0x900000 LX_MEM=0x1ffe0000 vendor_00=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa vendor_01=bbbbbbbbbbbbbbbbbbbbbbbbbbbbb vendor_02=ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc vendor_03=ddddddddddd cma=2M loglevel=3 loglevel=0 mtdparts=nand0:768k@1280k(IPL0),384k(IPL_CUST0),384k(IPL_CUST1),384k(UBOOT0),384k(UBOOT1),256k(ENV0),4m(KERNEL),4m(RECOVERY),9m(rootfs),0xA0000(KEY_CUST),0x480000(MISC),0x3E00000(customer),-(UBI)";
+/// The kernel's partition table on an armed camera (updater/README.md "Arming a camera").
+pub const ARMED_MTDPARTS: &str = "nand0:768k@1280k(IPL0),384k(IPL_CUST0),384k(IPL_CUST1),384k(UBOOT0),384k(UBOOT1),256k(ENV0),4m(KERNEL),4m(RECOVERY),9m(rootfs),640k(KEY_CUST),4608k(MISC),53m(customer),9m(ROOTFS_B),-(UBI)";
 pub const STOCK_BOOTCMD: &str = "nand read.e 0x22000000 KERNEL 0x240000; nand read.e 0x21000000 rootfs 0x780000; bootm 0x22000000; nand read.e 0x22000000 RECOVERY 0x240000; bootm 0x22000000";
 
 /// A file-backed camera.
 pub struct Cam {
-    pub dir: PathBuf,
+    pub dir: TempDir,
     pub flash: FileFlash,
     pub env: UbootEnvFile,
     pub state: FileState,
@@ -407,9 +449,13 @@ impl ServiceControl for FakeServices {
 
 // ---------------------------------------------------------------------------
 // U-Boot simple command parser, enough of it to run our boot script the way
-// the stock U-Boot (no hush) would: `;` lists where a failed command does not
-// stop the list, `${var}` expansion at execution time, `run`, `setenv`,
-// `saveenv`, `nand read.e`, `bootm`, `echo`, `bootlogo` (draws only).
+// the stock U-Boot 2015.01 (no hush) would, with its limits (tools/fwpack `uboot`):
+// a command string of 512 bytes or more is refused, each `;`-token is expanded
+// into a 512-byte buffer (cut at 511), a failed command does not stop the list.
+// Commands: `run`, `setenv`, `saveenv`, `nand read.e`, `bootm`, `echo`,
+// `bootlogo` (draws only), `env export -t -s` and `env import -t` (RAM).
+
+use fwpack::uboot;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Booted {
@@ -426,8 +472,11 @@ pub struct UBoot<'a> {
     vars: EnvVars,
     loaded_kernel: String,
     loaded_initrd: (String, String),
+    ram: std::collections::BTreeMap<u64, u8>,
     pub saves: u32,
     pub log: Vec<String>,
+    /// Commands U-Boot refused or cut for length: must stay empty.
+    pub limit_hits: Vec<String>,
 }
 
 impl<'a> UBoot<'a> {
@@ -435,6 +484,16 @@ impl<'a> UBoot<'a> {
         env: &'a mut UbootEnvFile,
         bootable: &'a dyn Fn(&str) -> bool,
     ) -> Option<Booted> {
+        let (b, hits) = Self::power_on_report(env, bootable);
+        assert!(hits.is_empty(), "U-Boot length limits hit: {hits:?}");
+        b
+    }
+
+    /// As [`power_on`], also returning the length-limit hits instead of failing on them.
+    pub fn power_on_report(
+        env: &'a mut UbootEnvFile,
+        bootable: &'a dyn Fn(&str) -> bool,
+    ) -> (Option<Booted>, Vec<String>) {
         let vars = UbootEnvFile::decode(&std::fs::read(&env.path).unwrap()).unwrap();
         let mut u = UBoot {
             env,
@@ -442,33 +501,38 @@ impl<'a> UBoot<'a> {
             vars,
             loaded_kernel: String::new(),
             loaded_initrd: Default::default(),
+            ram: Default::default(),
             saves: 0,
             log: vec![],
+            limit_hits: vec![],
         };
         let cmd = u.vars.get("bootcmd").cloned().unwrap_or_default();
-        u.run_command(&cmd, 0)
+        let b = u.run_command(&cmd, 0).unwrap_or(None);
+        (b, u.limit_hits)
     }
 
-    fn expand(&self, s: &str) -> String {
-        let mut out = String::new();
-        let mut rest = s;
-        while let Some(i) = rest.find("${") {
-            out.push_str(&rest[..i]);
-            let after = &rest[i + 2..];
-            let j = after.find('}').expect("unterminated ${");
-            out.push_str(self.vars.get(&after[..j]).map(String::as_str).unwrap_or(""));
-            rest = &after[j + 1..];
-        }
-        out.push_str(rest);
-        out
+    fn hex(s: &str) -> u64 {
+        u64::from_str_radix(s.trim_start_matches("0x"), 16).expect("hex argument")
     }
 
-    /// Returns Some when a bootm succeeded (control never comes back).
-    fn run_command(&mut self, line: &str, depth: u32) -> Option<Booted> {
+    /// Returns Ok(Some) when a bootm succeeded (control never comes back), Err when U-Boot
+    /// refused the string ("Command too long"; `run` then fails).
+    fn run_command(&mut self, line: &str, depth: u32) -> std::result::Result<Option<Booted>, ()> {
         assert!(depth < 16, "run recursion");
-        for raw in line.split(';') {
-            let cmd = self.expand(raw.trim());
-            let argv: Vec<&str> = cmd.split_whitespace().collect();
+        if line.len() >= uboot::CBSIZE {
+            self.limit_hits.push(format!(
+                "## Command too long! ({} bytes): {line}",
+                line.len()
+            ));
+            return Err(());
+        }
+        for raw in uboot::tokens(line) {
+            let (cmd, cut) = uboot::process_macros(&raw, &|k| self.vars.get(k).cloned());
+            if cut {
+                self.limit_hits
+                    .push(format!("token cut at 511 bytes: {raw}"));
+            }
+            let argv: Vec<&str> = uboot::parse_line(&cmd);
             if argv.is_empty() {
                 continue;
             }
@@ -477,12 +541,15 @@ impl<'a> UBoot<'a> {
                 "run" => {
                     for var in &argv[1..] {
                         match self.vars.get(*var).cloned() {
-                            Some(body) => {
-                                if let Some(b) = self.run_command(&body, depth + 1) {
-                                    return Some(b);
-                                }
+                            Some(body) => match self.run_command(&body, depth + 1) {
+                                Ok(Some(b)) => return Ok(Some(b)),
+                                Ok(None) => {}
+                                Err(()) => break,
+                            },
+                            None => {
+                                self.log.push(format!("## Error: \"{var}\" not defined"));
+                                break;
                             }
-                            None => self.log.push(format!("## Error: \"{var}\" not defined")),
                         }
                     }
                 }
@@ -498,6 +565,26 @@ impl<'a> UBoot<'a> {
                     self.saves += 1;
                 }
                 "echo" | "bootlogo" => {}
+                "env" => match argv.as_slice() {
+                    ["env", "export", "-t", "-s", size, addr, names @ ..] => {
+                        let buf = uboot::export_text(&self.vars, names, Self::hex(size) as usize)
+                            .expect("env export");
+                        let a = Self::hex(addr);
+                        for (i, b) in buf.iter().enumerate() {
+                            self.ram.insert(a + i as u64, *b);
+                        }
+                        self.vars
+                            .insert("filesize".into(), format!("{:X}", buf.len()));
+                    }
+                    ["env", "import", "-t", addr, size] => {
+                        let a = Self::hex(addr);
+                        let data: Vec<u8> = (0..Self::hex(size))
+                            .map(|i| *self.ram.get(&(a + i)).unwrap_or(&0))
+                            .collect();
+                        uboot::import_text(&mut self.vars, &data).expect("env import");
+                    }
+                    _ => panic!("env command not supported by the simulator: {cmd}"),
+                },
                 "nand" => {
                     assert_eq!(argv[1], "read.e", "only reads in a boot script: {cmd}");
                     let (addr, src, len) = (argv[2], argv[3], argv[4]);
@@ -508,19 +595,26 @@ impl<'a> UBoot<'a> {
                     }
                 }
                 "bootm" => {
+                    let bootargs = self.vars.get("bootargs").cloned().unwrap_or_default();
+                    // The vendor bootm strcpy's bootargs into a 516-byte stack buffer.
+                    assert!(
+                        bootargs.len() <= uboot::VENDOR_BOOTARGS_MAX,
+                        "bootargs of {} bytes overrun the vendor bootm buffer",
+                        bootargs.len()
+                    );
                     if (self.bootable)(&self.loaded_initrd.0) {
-                        return Some(Booted {
+                        return Ok(Some(Booted {
                             kernel: self.loaded_kernel.clone(),
                             initrd_source: self.loaded_initrd.0.clone(),
                             initrd_len: self.loaded_initrd.1.clone(),
-                            bootargs: self.vars.get("bootargs").cloned().unwrap_or_default(),
-                        });
+                            bootargs,
+                        }));
                     }
                     self.log.push("bootm failed".into());
                 }
                 other => panic!("command not supported by the simulator: {other}"),
             }
         }
-        None
+        Ok(None)
     }
 }

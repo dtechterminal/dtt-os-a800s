@@ -4,6 +4,8 @@
 # bringup.sh loads (cardv-wrapper writes the marker after it), and the bring-up
 # turns the Wi-Fi power off before wifi-driver.sh turns it on. Loaded earlier,
 # insmod fails with "unknown symbol in module" (camera boot log, 19 Dec 2026).
+# With `reload` (services.toml `restart_on_kernel`): the driver has died (CAMERA-ISSUES A61);
+# netd stops, the driver goes, the chip loses its power, and all of it starts again.
 MARKER=/run/dtt/vendor-bringup.done
 i=0
 while [ ! -e "$MARKER" ]; do
@@ -11,7 +13,108 @@ while [ ! -e "$MARKER" ]; do
 	sleep 1
 	i=$((i + 1))
 done
-/bin/sh /customer/.vendor/wifi-driver.sh || exit 1
+
+# A receive aggregation window of one frame (CAMERA-ISSUES A58). The SSV6006C takes a phone's
+# A-MPDUs but the phone hears no BlockAck: it sends every frame again and again at its lowest
+# rate, and phone -> camera traffic crawls (owner's camera, 21 Dec: 17 KB/s, 4 s pings under
+# load, ten repeats dropped per frame kept). Its one hardware BlockAck register set cannot
+# follow a phone's two sessions (TIDs 0 and 2). With max_rx_aggr_size = 1 the phone sends plain
+# frames that get normal ACKs, and the camera still aggregates what it sends (live video):
+# 3.5 MB/s up, 6.8 MB/s down, 5 ms pings under load. hw_cap_ampdu_rx = off also fixes the
+# phone's frames but turns transmit aggregation off with it (4.2-5.0 MB/s down).
+# wifi-driver.sh loads the driver with the vendor config on read-only /customer, so a copy
+# with the one line added is bound over it. It stays bound: the driver reads it at load.
+#
+# Sending clips (22 Dec, camera -> phone): tx_page_threshold = 192 gives transmit three quarters
+# of the chip's buffer, the most the driver allows (its default is 160 of 256 pages): 9.2 -> 10.1 MB/s
+# without TCP, 8.0 -> 8.7 with it, phone -> camera unchanged. fw_tx_waitnum = 10 lets the firmware
+# wait for ten frames before it sends an aggregate (0: 6.6 MB/s, 10: 7.3; 16 and more are slower).
+# Leave directly_ack_ctrl on: without it TCP waits for every frame's radio ACK (1.2 MB/s).
+# ssv_cfg VENDOR_CFG OUT: the vendor config with these three lines.
+# BEGIN ssv_cfg
+ssv_cfg() {
+	{ grep -vE '^[[:space:]]*(max_rx_aggr_size|tx_page_threshold|fw_tx_waitnum)[[:space:]=]' "$1" || true; } > "$2" &&
+		printf '%s\n' "max_rx_aggr_size = 1" "tx_page_threshold = 192" "fw_tx_waitnum = 10" >> "$2"
+}
+# END ssv_cfg
+VENDOR_CFG=/customer/wifi/lib/ssv6x5x-wifi.cfg
+# In /run, which only root writes: group dtt-ctl could leave a link in /run/dtt.
+CFG=/run/ssv6x5x-wifi.cfg
+if [ -f "$VENDOR_CFG" ] && ! grep -qs " $VENDOR_CFG " /proc/mounts; then
+	if ssv_cfg "$VENDOR_CFG" "$CFG" && mount -o bind "$CFG" "$VENDOR_CFG"; then
+		echo "wifi-driver: one-frame receive window, 192 transmit pages"
+	else
+		echo "wifi-driver: could not add our settings; vendor config"
+	fi
+fi
+# The vendor driver stops itself for good (BUG) when one write to the chip fails, so a single
+# interrupt that came too late took the Wi-Fi away until the next power cycle, and the crashed
+# driver could not even be unloaded (CAMERA-ISSUES A61). In ssv6xxx_hci_aggr_xmit:
+#     subs.w r9, r0, #0 ; bge.n sent ; udf      becomes      mov.w r9, #0 ; b.n sent ; udf
+# The frames of that one write are lost, as on the air, and the driver goes on. Only for the
+# one driver file we know, by its checksum: any other is loaded as it is.
+# ssv_patch FILE: writes the six bytes.
+# BEGIN ssv_patch
+ssv_patch() {
+	printf '\117\360\000\011\146\340' | dd of="$1" bs=1 seek=13538 conv=notrunc 2> /dev/null
+}
+# END ssv_patch
+VENDOR_KO=/customer/wifi/lib/ssv6x5x.ko
+VENDOR_KO_MD5=a32479b92ee41d3dcb5301cbd9e8b869
+OUR_KO_MD5=4166395a57512530ef925646bf809238
+KO=/run/ssv6x5x.ko
+md5_is() { [ "$(md5sum < "$1" | cut -d' ' -f1)" = "$2" ]; }
+# Binds the changed copy over the vendor file; drop_ko takes it away again after the load, so
+# it uses memory only for a moment.
+bind_ko() {
+	md5_is "$VENDOR_KO" "$VENDOR_KO_MD5" && cp "$VENDOR_KO" "$KO" && ssv_patch "$KO" &&
+		md5_is "$KO" "$OUR_KO_MD5" && mount -o bind "$KO" "$VENDOR_KO"
+}
+drop_ko() {
+	umount "$VENDOR_KO" 2> /dev/null
+	rm -f "$KO"
+}
+
+# Unloads the dead driver and cuts the chip's power. netd first: hostapd and wpa_supplicant hold
+# its interfaces. Nothing here waits without a limit: a driver that cannot be unloaded leaves
+# the camera recording without Wi-Fi, as it was.
+unload() {
+	echo "wifi-driver: loading the driver again"
+	dtt-supervisor ctl stop netd > /dev/null
+	i=0
+	while pidof netd hostapd wpa_supplicant > /dev/null && [ $i -lt 15 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	if grep -q '^ssv6x5x ' /proc/modules; then
+		rmmod ssv6x5x &
+		i=0
+		while grep -q '^ssv6x5x ' /proc/modules; do
+			[ $i -ge 20 ] && { echo "wifi-driver: the driver cannot be unloaded"; return 1; }
+			sleep 1
+			i=$((i + 1))
+		done
+	fi
+	# wifi-driver.sh turns it on again after another second.
+	echo 0 > "$CHIP_POWER"
+	sleep 2
+}
+CHIP_POWER=/sys/class/gpio/gpio12/value
+if [ "${1:-}" = reload ]; then
+	# Whatever comes of it: netd without Wi-Fi tries again by itself, and it is a critical
+	# service, so staying down would reset the camera (critical_down_reset_s).
+	trap 'dtt-supervisor ctl start netd > /dev/null' EXIT
+	unload || exit 1
+fi
+if bind_ko; then
+	echo "wifi-driver: a failed write does not stop the driver"
+else
+	echo "wifi-driver: not the driver file we know; loaded as it is"
+fi
+/bin/sh /customer/.vendor/wifi-driver.sh
+loaded=$?
+drop_ko
+[ $loaded -eq 0 ] || exit 1
 # netd starts after this exits: wait for the USB device to come up as wlan0.
 i=0
 while [ ! -e /sys/class/net/wlan0 ]; do

@@ -28,6 +28,18 @@ class KnownSettingsTest {
         assertEquals(mapOf("RecordAudio" to "false"), KnownSettings.audioPatch(d, false))
     }
 
+    /** recorderd's schema (recorderd/src/settings.rs): the mic on Home, Live and in the car mutes it. */
+    @Test
+    fun recorderdsMicIsTheAudioBool() {
+        val d = doc(
+            spec("clip_length_s", SettingType.ENUM, "60", "120", "180"),
+            spec("audio", SettingType.BOOL),
+            spec("speaker_volume", SettingType.ENUM, "0", "40", "70", "100"),
+        )
+        assertEquals(mapOf("audio" to "false"), KnownSettings.audioPatch(d, false))
+        assertEquals(mapOf("audio" to "true"), KnownSettings.audioPatch(d, true))
+    }
+
     @Test
     fun noKnownIdOrNoMatchingOptionMeansNoPatch() {
         assertNull(KnownSettings.audioPatch(doc(spec("Mic", SettingType.BOOL)), true))

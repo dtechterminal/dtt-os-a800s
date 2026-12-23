@@ -1,5 +1,5 @@
 #!/bin/sh
-# dtt-recorderd [--card-bin PATH] [--sd DIR]: the `recorderd` service (services-recorderd.toml,
+# dtt-recorderd [--card-bin PATH] [--sd DIR] [--lab-card-stall SPEC]: the `recorderd` service (services-recorderd.toml,
 # made by os/board/a800s/recorder-services; docs/RECORDERD-VALIDATION.md G6). Does what
 # cardv-wrapper and cardv did before recording: the vendor bring-up once per boot (kernel
 # modules, /dev/mi_poll, ISP paths) and the SD mount at /mnt/mmc (cardv mounted the card
@@ -12,30 +12,60 @@
 # that holds the owner's footage, set sd=/mnt/mmc/dtt-test/<run> until the owner says otherwise.
 # --card-bin PATH: run that recorderd from the card instead of the image's, copied to RAM first
 # so the card can go away under it (dtt-lab-recorderd).
+# --lab-card-stall SPEC: passed on to recorderd, whose card writer then stalls on request
+# (recorderd/README.md "Card stall on request"). Bench only: dtt-lab-recorderd passes it, and
+# post-build.sh fails an image whose services ask for it. In a lab image the switch file can
+# ask too (`lab_card_stall=on`, below), and for restarts of a camera's chain on a schedule
+# (`lab_restart_front=`, `lab_restart_rear=`, below).
+#
+# Write-back (recorderd/README.md "Write-back paced by the card writer"): `writeback=` in the
+# switch file says who paces it, `vm_dirty=` what the kernel's dirty limits are in this boot
+# and `writer_mb=` how much may wait in recorderd's card writer queue (below). All three are
+# honoured in every image, so one image can run a comparison.
+#
+# Ring read (recorderd/README.md "Cached ring read"): `venc_read=` in the switch file says how
+# recorderd copies the encoded frames out of the encoders' buffers (below). Honoured in every
+# image too. So is `venc_layout=`, how it finds the NAL units in them (recorderd/README.md
+# "NAL units without a scan"), but for its check, `verify`, which only a lab image takes. And
+# `tune=`, the switches of the CPU work (recorderd/README.md "Switches for the CPU work").
+#
+# Boot to recording (recorderd/README.md "Boot to recording"): each step logs the uptime it
+# ended at ("recorderd: [4.31 s] ..."), so a boot log gives the per-stage budget. Nothing that
+# can wait is on the path: /misc is unmounted and the binary's checksum logged in the
+# background, and the card is looked for every 0.1 s, not every second.
 #
 # No card after 20 s: recorderd starts anyway and reports it (the screen and the app say so).
 # A card inserted later is mounted by mdev's hook (dtt-card-hotplug, only in this boot: the
 # /run/dtt/recorderd-boot marker), and recorderd picks it up (G8).
+up() { cut -d' ' -f1 /proc/uptime; }
 MARKER=/run/dtt/vendor-bringup.done
 BRINGUP=/customer/.vendor/bringup.sh
 CARD=/dev/mmcblk0p1
 SWITCH=/data/recorder
 BIN=/usr/bin/recorderd
+VM=/proc/sys/vm
+# In lab images only: post-build.sh removes it from every other build, and a release image
+# with it is refused (tools/release/check-slot.py).
+LAB_MARK=/usr/sbin/dtt-debug-lab
 SD=
 CARD_BIN=
+STALL=
 while [ $# -gt 0 ]; do
 	case $1 in
 	--sd) SD=${2:-}; shift 2 || exit 2 ;;
 	--card-bin) CARD_BIN=${2:-}; shift 2 || exit 2 ;;
-	*) echo "usage: $0 [--card-bin PATH] [--sd DIR]" >&2; exit 2 ;;
+	--lab-card-stall) STALL=${2:-}; shift 2 || exit 2 ;;
+	*) echo "usage: $0 [--card-bin PATH] [--sd DIR] [--lab-card-stall SPEC]" >&2; exit 2 ;;
 	esac
 done
 
+echo "recorderd: [$(up) s] started"
 if [ ! -e "$MARKER" ]; then
 	echo "recorderd: vendor bring-up $BRINGUP"
 	/bin/sh "$BRINGUP" || { echo "recorderd: bring-up failed"; exit 1; }
 	mkdir -p /run/dtt
 	: > "$MARKER"
+	echo "recorderd: [$(up) s] vendor bring-up done"
 fi
 # The battery chip's temperature for camweb (group cardv-ctl, read only), as cardv-wrapper's
 # --share-ro gives it in cardv boots (CAMERA-ISSUES A51): camweb reports battery_c from it.
@@ -53,20 +83,34 @@ fi
 # (config.ini). Nothing in a recorderd boot opens it (sw2, 33 min: no open file, map or cwd), so
 # it goes, and lfs (about 1.2 MB) exits with it. U-Boot reads MISC directly; updates write it
 # through the updater, not this mount.
+# In the background: nothing waits for it.
 if grep -q ' /misc fuse' /proc/mounts; then
-	umount /misc 2>/dev/null && echo "recorderd: /misc unmounted (only cardv reads it)" ||
-		echo "recorderd: /misc stays mounted"
+	(umount /misc 2>/dev/null && echo "recorderd: /misc unmounted (only cardv reads it)" ||
+		echo "recorderd: /misc stays mounted") &
 fi
 mkdir -p /run/dtt
 : > /run/dtt/recorderd-boot
 mkdir -p /mnt/mmc
+# The SD driver comes with the bring-up and the card shows up a little later: look every
+# 0.1 s (a 1 s sleep here cost up to a second of recording at every boot), for 20 s.
+# errors=continue: by default vfat turns the whole card read-only at the first damaged file it
+# reads, and a power cut leaves one often enough (a size longer than its cluster chain): the
+# drive would end with the clip that is open. The masks are what umask 022 gives; written out
+# because mdev runs dtt-card-hotplug with umask 0. Keep the options the same in both; Format
+# card mounts with what /proc/mounts shows.
 i=0
 while ! mountpoint -q /mnt/mmc; do
-	mount -t vfat -o rw,noatime,nosuid,nodev "$CARD" /mnt/mmc 2>/dev/null && break
-	[ $i -ge 20 ] && { echo "recorderd: cannot mount $CARD at /mnt/mmc; starting without a card"; break; }
-	sleep 1
+	[ -b "$CARD" ] && mount -t vfat -o rw,noatime,nosuid,nodev,errors=continue,fmask=0022,dmask=0022 \
+		"$CARD" /mnt/mmc 2>/dev/null && break
+	[ $i -ge 200 ] && { echo "recorderd: cannot mount $CARD at /mnt/mmc; starting without a card"; break; }
+	usleep 100000
 	i=$((i + 1))
 done
+mountpoint -q /mnt/mmc && echo "recorderd: [$(up) s] card mounted after $i polls"
+# The first statfs of a FAT32 card counts its free clusters by reading the whole FAT (Linux
+# ignores FSInfo without `usefree`): seconds on a 128 GB card. Start it now, in the
+# background, so it overlaps recorderd's pipeline start instead of stalling its engine.
+mountpoint -q /mnt/mmc && (df /mnt/mmc >/dev/null 2>&1 && echo "recorderd: [$(up) s] card free space counted") &
 
 if [ -n "$CARD_BIN" ]; then
 	[ -f "$CARD_BIN" ] || { echo "recorderd: no $CARD_BIN on the card"; exit 1; }
@@ -75,7 +119,8 @@ if [ -n "$CARD_BIN" ]; then
 		{ echo "recorderd: cannot copy $CARD_BIN"; exit 1; }
 	BIN=/run/dtt/recorderd
 fi
-echo "recorderd: $(md5sum "$BIN" | cut -d' ' -f1) ${CARD_BIN:-$BIN}"
+# Which binary runs, for the log; in the background, off the path to the first frame.
+(echo "recorderd: $(md5sum "$BIN" | cut -d' ' -f1) ${CARD_BIN:-$BIN}") &
 
 if [ -z "$SD" ] && [ -f "$SWITCH" ]; then
 	SD=$(sed -n 's/^[ \t]*sd[ \t]*=[ \t]*//p' "$SWITCH" | tail -n 1 | tr -d ' \t\r')
@@ -97,7 +142,276 @@ fi
 if mountpoint -q /mnt/mmc; then
 	mkdir -p "$SD" || echo "recorderd: cannot create $SD"
 fi
-echo "recorderd: recording into $SD${QUOTA:+ (quota $QUOTA MB)}"
+# display_rear=on in the switch file: the rear full screen on the panel (--display-rear,
+# recorderd/src/hal/panel.rs). Off unless set, until the camera shows it never stalls the panel
+# (docs/RECORDERD-VALIDATION.md V8r).
+REAR=
+if [ -f "$SWITCH" ] &&
+	[ "$(sed -n 's/^[ \t]*display_rear[ \t]*=[ \t]*//p' "$SWITCH" | tail -n 1 | tr -d ' \t\r')" = on ]; then
+	REAR=--display-rear
+	echo "recorderd: display_rear=on"
+fi
+# lab_card_stall=on in the switch file, lab images only: recorderd's card writer stalls when a
+# bench script asks it to over the socket (--lab-card-stall on; recorderd/README.md "Card
+# stall on request"). Without $LAB_MARK the key does nothing, so no shipped recorder can be
+# held this way, whatever /data/recorder says.
+if [ -z "$STALL" ] && [ -x "$LAB_MARK" ] && [ -f "$SWITCH" ] &&
+	[ "$(sed -n 's/^[ \t]*lab_card_stall[ \t]*=[ \t]*//p' "$SWITCH" | tail -n 1 | tr -d ' \t\r')" = on ]; then
+	STALL=on
+fi
+[ -n "$STALL" ] && echo "recorderd: lab_card_stall=$STALL: the card writer stalls on request (bench only)"
+# lab_restart_front=S[,EVERY,COUNT] and lab_restart_rear=S[,EVERY,COUNT] in the switch file,
+# lab images only: recorderd restarts that camera's chain S seconds after its start, then
+# COUNT - 1 more times EVERY seconds apart (--lab-restart-front, --lab-restart-rear;
+# recorderd/README.md "Forced restarts"). Each restart stops that camera's recording for about
+# a second. Without $LAB_MARK the keys do nothing, and only a value of that shape, in digits,
+# is passed on: no shipped recorder restarts on a schedule, whatever /data/recorder says.
+lab_schedule() {
+	v=$(sed -n "s/^[ \t]*$1[ \t]*=[ \t]*//p" "$SWITCH" | tail -n 1 | tr -d ' \t\r')
+	case $v in
+	'' | *[!0-9,]* | ,* | *, | *,,* | *,*,*,*) return ;;
+	*,*,*) ;;
+	*,*) return ;;
+	esac
+	echo "$v"
+}
+RESTART_FRONT=
+RESTART_REAR=
+if [ -x "$LAB_MARK" ] && [ -f "$SWITCH" ]; then
+	RESTART_FRONT=$(lab_schedule lab_restart_front)
+	RESTART_REAR=$(lab_schedule lab_restart_rear)
+fi
+[ -n "$RESTART_FRONT$RESTART_REAR" ] &&
+	echo "recorderd: lab_restart_front=$RESTART_FRONT lab_restart_rear=$RESTART_REAR: forced restarts (bench only)"
+echo "recorderd: [$(up) s] recording into $SD${QUOTA:+ (quota $QUOTA MB)}"
+# card_io=direct|cached in the switch file: how the main video files get to the card
+# (--card-io; recorderd/README.md "Direct card writing"). cached: through the page cache, what
+# recorderd does without the key. direct: the chip's copy engine and O_DIRECT, which needs our
+# kernel module dtt_vstage, in lab images only (os/README.md "Our kernel modules"); it is
+# loaded here, before recorderd, while memory is in one piece. Without it recorderd is told
+# nothing and writes as ever. Any other value is said. A recorderd from before the option
+# ignores it.
+STAGE_KO=/usr/lib/dtt_vstage.ko
+STAGE_DEV=/dev/dtt_vstage
+STAGE_SYS=/sys/class/misc/dtt_vstage/dev
+CARD_IO=
+if [ -f "$SWITCH" ]; then
+	CARD_IO=$(tr -d ' \t\r' <"$SWITCH" | sed -n 's/^card_io=//p' | tail -n 1)
+fi
+case $CARD_IO in
+'' | cached) ;;
+direct)
+	if [ ! -f "$STAGE_KO" ]; then
+		echo "recorderd: card_io=direct needs dtt_vstage, which this image does not have; recorderd's own choice"
+		CARD_IO=
+	elif [ ! -e "$STAGE_SYS" ] && ! insmod "$STAGE_KO"; then
+		echo "recorderd: card_io=direct: dtt_vstage did not load (dmesg says why); recorderd's own choice"
+		CARD_IO=
+	elif [ ! -c "$STAGE_DEV" ]; then
+		# mdev makes it, a moment later.
+		NUM=$(cat "$STAGE_SYS")
+		mknod -m 0600 "$STAGE_DEV" c "${NUM%:*}" "${NUM#*:}" 2>/dev/null
+	fi
+	;;
+*)
+	echo "recorderd: card_io= in $SWITCH is not direct or cached; recorderd's own choice"
+	CARD_IO=
+	;;
+esac
+[ -n "$CARD_IO" ] && echo "recorderd: card_io=$CARD_IO: how the main video files get to the card"
+# venc_read=cached|direct|verify in the switch file: how recorderd's feeds copy the encoded
+# frames out of the encoders' rings (--venc-read; recorderd/README.md "Cached ring read").
+# cached: through a cached mapping of the ring, the cache lines of every pack dropped before
+# and after its read. direct: from the mapping the encoder hands out, which is not cached and
+# is read at 30 MB/s; the read of before. verify: cached, and every such byte read again the
+# direct way and compared, for a check on the camera (it costs both copies). Without the key
+# nothing is passed and recorderd takes its own choice, direct: the cached read is asked for
+# here until it has passed on the camera (docs/RECORDERD-VALIDATION.md V26). Any other value
+# is said and recorderd's choice stays. A recorderd from before the option (--card-bin)
+# ignores it and reads the direct way.
+VENC_READ=
+if [ -f "$SWITCH" ]; then
+	VENC_READ=$(sed -n 's/^[ \t]*venc_read[ \t]*=[ \t]*//p' "$SWITCH" | tail -n 1 | tr -d ' \t\r')
+fi
+case $VENC_READ in
+'' | cached | direct | verify) ;;
+*)
+	echo "recorderd: venc_read= in $SWITCH is not cached, direct or verify; recorderd's own choice"
+	VENC_READ=
+	;;
+esac
+[ -n "$VENC_READ" ] && echo "recorderd: venc_read=$VENC_READ: how the encoded frames are copied out of the encoders"
+# venc_layout=trust|scan|verify in the switch file: where recorderd's feeds take the NAL units
+# of an access unit from (--venc-layout; recorderd/README.md "NAL units without a scan").
+# trust: from the packs the encoder hands out, checked by a scan now and then; what recorderd
+# does without the key. scan: every byte is searched, as before. verify, lab images only:
+# every byte is searched and compared with what the packs say, and status has the counts
+# (docs/RECORDERD-VALIDATION.md V27). Any other value is said and recorderd's choice stays. A
+# recorderd from before the option ignores it.
+VENC_LAYOUT=
+if [ -f "$SWITCH" ]; then
+	# Blanks go first: a sed that takes \t in brackets as a letter would eat the t of trust.
+	VENC_LAYOUT=$(tr -d ' \t\r' <"$SWITCH" | sed -n 's/^venc_layout=//p' | tail -n 1)
+fi
+case $VENC_LAYOUT in
+'' | trust | scan) ;;
+verify)
+	if [ ! -x "$LAB_MARK" ]; then
+		echo "recorderd: venc_layout=verify is for lab images; recorderd's own choice"
+		VENC_LAYOUT=
+	fi
+	;;
+*)
+	echo "recorderd: venc_layout= in $SWITCH is not trust, scan or verify; recorderd's own choice"
+	VENC_LAYOUT=
+	;;
+esac
+[ -n "$VENC_LAYOUT" ] && echo "recorderd: venc_layout=$VENC_LAYOUT: how the NAL units are found in the encoded frames"
+# tune=KEY=VALUE[,KEY=VALUE...] in the switch file: the switches of the CPU work (--tune;
+# recorderd/README.md "Switches for the CPU work"), what recorderd leaves out to save CPU:
+#   ae=off|count|pace|rest   the vendor's exposure and white balance runs
+#   display_fps=5..30          pictures a second on the camera's screen
+#   display_off_fps=5..30      the same under the opaque views
+#   engine_batch_ms=0..100     how long the engine lets inputs collect
+#   mic_idle=0|1               the microphone unread while sound recording is off
+#   feed_batch_ms=0..100       how long frames may wait in the encoder's ring
+# Honoured in every image: a default can be undone here. A list with anything else in it is
+# said and none of it is passed on: recorderd's own choice. The keys and values are those of
+# recorderd/src/tune.rs, whose test compares the two. A recorderd from before the option
+# ignores it.
+tune_ok() {
+	case $1 in '' | ,* | *, | *,,*) return 1 ;; esac
+	left=$1,
+	seen=,
+	while [ -n "$left" ]; do
+		item=${left%%,*}
+		left=${left#*,}
+		case $item in
+		ae=off | ae=count | ae=pace | ae=rest) ;;
+		display_fps=[5-9] | display_fps=[12][0-9] | display_fps=30) ;;
+		display_off_fps=[5-9] | display_off_fps=[12][0-9] | display_off_fps=30) ;;
+		engine_batch_ms=[0-9] | engine_batch_ms=[1-9][0-9] | engine_batch_ms=100) ;;
+		mic_idle=[01]) ;;
+		feed_batch_ms=[0-9] | feed_batch_ms=[1-9][0-9] | feed_batch_ms=100) ;;
+		*) return 1 ;;
+		esac
+		case $seen in *,"${item%%=*}",*) return 1 ;; esac
+		seen=$seen${item%%=*},
+	done
+}
+TUNE=
+if [ -f "$SWITCH" ]; then
+	# Blanks go first, as for venc_layout=.
+	TUNE=$(tr -d ' \t\r' <"$SWITCH" | sed -n 's/^tune=//p' | tail -n 1)
+fi
+if [ -n "$TUNE" ]; then
+	if tune_ok "$TUNE"; then
+		echo "recorderd: tune=$TUNE: the switches of the CPU work"
+	else
+		echo "recorderd: tune= in $SWITCH is not a list of known switches; recorderd's own choice"
+		TUNE=
+	fi
+fi
+# writer_mb=N in the switch file: how many MiB of video may wait in recorderd's card writer
+# queue before whole GOPs are dropped from the files (--writer-mb), a whole number from 16 to
+# 64. Without it recorderd takes the budget that goes with its write-back: 64 MiB paced,
+# 32 MiB with the kernel's. Paced, what a stalled card does not take waits in that queue and
+# no longer in the page cache, so the queue is larger by the second of video the page cache
+# held (recorderd/README.md "Write-back paced by the card writer"). The key is for comparing
+# budgets without a new image. Any other value is said and recorderd's own budget stays. A
+# recorderd from before the option ignores it.
+WRITER_MB=
+if [ -f "$SWITCH" ]; then
+	WRITER_MB=$(sed -n 's/^[ \t]*writer_mb[ \t]*=[ \t]*//p' "$SWITCH" | tail -n 1 | tr -d ' \t\r')
+fi
+case $WRITER_MB in
+'') ;;
+*[!0-9]* | 0* | ???*) WRITER_MB=bad ;;
+*) { [ "$WRITER_MB" -ge 16 ] && [ "$WRITER_MB" -le 64 ]; } || WRITER_MB=bad ;;
+esac
+if [ "$WRITER_MB" = bad ]; then
+	echo "recorderd: writer_mb= in $SWITCH is not a whole number from 16 to 64; recorderd's own budget"
+	WRITER_MB=
+fi
+[ -n "$WRITER_MB" ] && echo "recorderd: writer_mb=$WRITER_MB: the card writer's queue holds $WRITER_MB MiB"
+# writeback=paced|kernel in the switch file: who paces the write-back of the clips
+# (--writeback). paced, the default: recorderd's card writer writes a fragment in slices of
+# 1 MiB and waits for the card between them, so it never holds more than about 2 MiB that the
+# card has not taken. kernel: the path from before, a fragment in one write and the kernel's
+# dirty limits deciding when a write sleeps. Any other value is said and paced stays. A
+# recorderd from before the option (--card-bin) ignores it and writes the old way: give it
+# vm_dirty=ratio as well, or its fragments are over the small limits by themselves. The
+# option is always passed: a recorderd that gets none leaves the write-back to the kernel,
+# because whatever started it that way (a launcher from before this one) set no byte limits.
+#
+# vm_dirty= in the switch file: the kernel's dirty limits from here on (rcS sets the stock
+# ratios at every boot; cardv boots keep those, the stock recorder was tuned with them):
+#   bytes        vm.dirty_background_bytes 2 MiB and vm.dirty_bytes 6 MiB. The default with
+#                writeback=paced.
+#   ratio        vm.dirty_background_ratio 5 and vm.dirty_ratio 20, as rcS set them. The
+#                default with writeback=kernel, so that key alone gives the recorder of before.
+#   BG_KB,LIMIT_KB  those two limits in KiB (whole numbers, BG_KB below LIMIT_KB, LIMIT_KB
+#                from 1024 to 999999), to try other values without a new image.
+# Why bytes, and why these: with the ratios the limit is 20 % of what is free at the moment,
+# about 36 MB here, and any program that writes to the card (a download's cache, a copy, dd)
+# can fill that. The recorder's next bytes then wait behind it: 3 s and more at the card's
+# 8 to 12 MB/s, and the kernel puts the recorder's own write to sleep while the total is at
+# the limit (one write of 29.4 s under a dd load, CAMERA-ISSUES R22). 6 MiB is half a second
+# of the card's time. It is affordable only because recorderd paces itself: its own 2 MiB
+# stay below the 4 MiB (halfway between the two limits) under which the kernel throttles
+# nobody, so alone it should not sleep in a write. None of this is measured on the camera
+# yet (docs/RECORDERD-VALIDATION.md V25).
+WRITEBACK=paced
+VM_DIRTY=
+if [ -f "$SWITCH" ]; then
+	v=$(sed -n 's/^[ \t]*writeback[ \t]*=[ \t]*//p' "$SWITCH" | tail -n 1 | tr -d ' \t\r')
+	case $v in
+	'' | paced) ;;
+	kernel) WRITEBACK=kernel ;;
+	*) echo "recorderd: writeback=$v in $SWITCH is neither paced nor kernel; paced" ;;
+	esac
+	VM_DIRTY=$(sed -n 's/^[ \t]*vm_dirty[ \t]*=[ \t]*//p' "$SWITCH" | tail -n 1 | tr -d ' \t\r')
+fi
+VM_BG_KB=2048
+VM_LIMIT_KB=6144
+case $VM_DIRTY in
+'' | ratio | bytes) ;;
+*[!0-9,]* | ,* | *, | *,*,* | 0* | *,0*) VM_DIRTY=bad ;;
+*,*)
+	bg=${VM_DIRTY%,*}
+	limit=${VM_DIRTY#*,}
+	if [ ${#bg} -le 6 ] && [ ${#limit} -le 6 ] && [ "$limit" -ge 1024 ] && [ "$bg" -lt "$limit" ]; then
+		VM_BG_KB=$bg
+		VM_LIMIT_KB=$limit
+		VM_DIRTY=bytes
+	else
+		VM_DIRTY=bad
+	fi
+	;;
+*) VM_DIRTY=bad ;;
+esac
+if [ "$VM_DIRTY" = bad ]; then
+	echo "recorderd: vm_dirty= in $SWITCH is not ratio, bytes or BG_KB,LIMIT_KB; the default"
+	VM_DIRTY=
+fi
+if [ -z "$VM_DIRTY" ]; then
+	[ "$WRITEBACK" = kernel ] && VM_DIRTY=ratio || VM_DIRTY=bytes
+fi
+# The kernel keeps one of each pair: writing the bytes sets the ratio to 0, and back.
+if [ "$VM_DIRTY" = ratio ]; then
+	if echo 5 > "$VM/dirty_background_ratio" && echo 20 > "$VM/dirty_ratio"; then
+		echo "recorderd: write-back $WRITEBACK; vm.dirty_background_ratio 5, vm.dirty_ratio 20"
+	else
+		echo "recorderd: write-back $WRITEBACK; cannot set vm.dirty_background_ratio and vm.dirty_ratio"
+	fi
+else
+	if echo $((VM_BG_KB * 1024)) > "$VM/dirty_background_bytes" &&
+		echo $((VM_LIMIT_KB * 1024)) > "$VM/dirty_bytes"; then
+		echo "recorderd: write-back $WRITEBACK; vm.dirty_background_bytes $VM_BG_KB KiB, vm.dirty_bytes $VM_LIMIT_KB KiB"
+	else
+		echo "recorderd: write-back $WRITEBACK; cannot set vm.dirty_background_bytes and vm.dirty_bytes"
+	fi
+fi
 # --powerd: heat steps, parking/ACC and the shutdown handshake from powerd
 # (docs/RECORDERD-VALIDATION.md G4).
 # --socket-group: camweb (group dtt-ctl, not root) calls the socket. --display: no cardv drives
@@ -106,5 +420,10 @@ echo "recorderd: recording into $SD${QUOTA:+ (quota $QUOTA MB)}"
 # --audio-socket: the speaker for speedcamd (group dtt-audio; G3, speedcam/README.md
 # "recorderd audio socket").
 exec "$BIN" run --sd "$SD" --data /data --socket /tmp/recorderd.sock --socket-group dtt-ctl \
-	--powerd /tmp/powerd.sock --display --ready-file /tmp/recorderd_rec \
-	--audio-socket /tmp/recorderd-audio.sock --audio-socket-group dtt-audio ${QUOTA:+--sd-quota-mb "$QUOTA"}
+	--powerd /tmp/powerd.sock --display $REAR --ready-file /tmp/recorderd_rec \
+	--audio-socket /tmp/recorderd-audio.sock --audio-socket-group dtt-audio ${QUOTA:+--sd-quota-mb "$QUOTA"} \
+	${RESTART_FRONT:+--lab-restart-front "$RESTART_FRONT"} ${RESTART_REAR:+--lab-restart-rear "$RESTART_REAR"} \
+	--writeback "$WRITEBACK" ${WRITER_MB:+--writer-mb "$WRITER_MB"} ${VENC_READ:+--venc-read "$VENC_READ"} \
+	${CARD_IO:+--card-io "$CARD_IO"} \
+	${VENC_LAYOUT:+--venc-layout "$VENC_LAYOUT"} ${TUNE:+--tune "$TUNE"} \
+	${STALL:+--lab-card-stall "$STALL"}

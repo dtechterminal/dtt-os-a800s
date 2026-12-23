@@ -45,6 +45,42 @@ pub fn sync() {
     unsafe { libc::sync() };
 }
 
+/// Writes UTC `unix` seconds to the RTC the kernel reads at boot (`RTC_SET_TIME` on
+/// `/dev/rtc0`; group camweb, mdev.conf), so the next boot starts from the time the phone set
+/// (docs/CONTRACTS.md "Camera clock").
+pub fn write_rtc(unix: i64, rtc: &std::path::Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd as _;
+        // _IOW('p', 0x0a, struct rtc_time): nine ints.
+        const RTC_SET_TIME: u32 = 0x4024_700a;
+        let f = std::fs::OpenOptions::new().write(true).open(rtc)?;
+        let c = civil_from_unix(unix);
+        let yday = days_from_civil(c.year, c.month, c.day) - days_from_civil(c.year, 1, 1);
+        let tm: [libc::c_int; 9] = [
+            c.sec as _,
+            c.min as _,
+            c.hour as _,
+            c.day as _,
+            (c.month - 1) as _,
+            (c.year - 1900) as _,
+            c.weekday as _,
+            yday as _,
+            0,
+        ];
+        // SAFETY: RTC_SET_TIME reads a struct rtc_time (nine ints) from the pointer.
+        if unsafe { libc::ioctl(f.as_raw_fd(), RTC_SET_TIME as _, tm.as_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (unix, rtc);
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+}
+
 /// Sets the system clock (settimeofday) to `unix` seconds.
 pub fn set_clock(unix: i64) -> io::Result<()> {
     let tv = libc::timeval {

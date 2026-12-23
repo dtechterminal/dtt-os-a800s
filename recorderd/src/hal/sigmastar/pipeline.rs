@@ -93,7 +93,8 @@ fn mark_created(chn: u32, on: bool) {
     }
 }
 
-fn is_created(chn: u32) -> bool {
+/// Whether the channel exists: it does not while its camera is down (a restart that failed).
+pub(super) fn is_created(chn: u32) -> bool {
     CREATED.load(std::sync::atomic::Ordering::SeqCst) & (1 << chn) != 0
 }
 
@@ -308,6 +309,12 @@ pub fn rc_of(r: &Rate) -> VencRc {
     }
 }
 
+/// The stream buffer (ring) an H.265 channel of `w`×`h` is created with: what the feed's ring
+/// high-water mark is measured against ([`crate::hal::RingStat::capacity_bytes`]).
+pub fn h265_buf_size(w: u32, h: u32) -> u32 {
+    w * h / 2
+}
+
 fn h265_chn(w: u16, h: u16, r: &Rate) -> VencChn {
     let (w, h) = (u32::from(w), u32::from(h));
     VencChn {
@@ -317,7 +324,7 @@ fn h265_chn(w: u16, h: u16, r: &Rate) -> VencChn {
                 h26x: VencH26x {
                     max_w: w,
                     max_h: h,
-                    buf_size: w * h / 2,
+                    buf_size: h265_buf_size(w, h),
                     profile: 0,
                     by_frame: 1,
                     w,
@@ -437,6 +444,9 @@ fn stop_venc(a: &Api, chn: u32, src: ChnPort) {
 /// Changes the rate control of a running channel (bitrate, fps, GOP, CBR/VBR, QP range). A
 /// new frame rate also re-binds the channel's source with that destination rate: the VENC
 /// rate only budgets bits, MI_SYS's bind is what drops frames (not yet run on the camera).
+///
+/// After an error the old rate runs, and the channel says so: the next request for the new
+/// one finds a difference and binds again.
 pub fn set_rate(a: &Api, chn: u32, r: &Rate) -> io::Result<()> {
     // SAFETY: zeroed POD, then filled by the getter.
     let mut c: VencChn = unsafe { std::mem::zeroed() };
@@ -445,34 +455,38 @@ pub fn set_rate(a: &Api, chn: u32, r: &Rate) -> io::Result<()> {
         (a.MI_VENC_GetChnAttr)(chn, &mut c)
     })?;
     // Frame rate numerator: the third word in both the CBR and the VBR layout (`rc_of`).
-    let old_fps = c.rc.v[2];
+    let old = c;
+    let old_fps = old.rc.v[2];
     c.rc = rc_of(r);
+    // The ports first: nothing has changed yet if they cannot be told.
+    let rebind = match bind_of(chn).filter(|_| old_fps != r.fps) {
+        Some((src, src_fps)) => Some((src, src_fps, venc_port(a, chn)?)),
+        None => None,
+    };
     // SAFETY: valid structure read back from the library, rate control replaced.
     check("MI_VENC_SetChnAttr", unsafe {
         (a.MI_VENC_SetChnAttr)(chn, &c)
     })?;
-    if old_fps != r.fps
-        && let Some((src, src_fps)) = bind_of(chn)
-    {
-        let dst = venc_port(a, chn)?;
-        trace(&format!("venc {chn} rebind {src_fps} -> {} fps", r.fps));
+    let Some((src, src_fps, dst)) = rebind else {
+        return Ok(());
+    };
+    trace(&format!("venc {chn} rebind {src_fps} -> {} fps", r.fps));
+    let bind = |fps: u32| {
         // SAFETY: valid ports; the channel is this process's and stays started.
-        unsafe {
-            (a.MI_SYS_UnBindChnPort)(&src, &dst);
-            check(
-                "MI_SYS_BindChnPort2 → VENC (rate)",
-                (a.MI_SYS_BindChnPort2)(
-                    &src,
-                    &dst,
-                    src_fps,
-                    r.fps.min(src_fps),
-                    bind::FRAME_BASE,
-                    0,
-                ),
-            )?;
+        check("MI_SYS_BindChnPort2 → VENC (rate)", unsafe {
+            (a.MI_SYS_BindChnPort2)(&src, &dst, src_fps, fps.min(src_fps), bind::FRAME_BASE, 0)
+        })
+    };
+    // SAFETY: as above.
+    unsafe { (a.MI_SYS_UnBindChnPort)(&src, &dst) };
+    bind(r.fps).inspect_err(|_| {
+        // Unbound, the stream would stand still until its camera is restarted.
+        if let Err(e) = bind(old_fps) {
+            eprintln!("recorderd: channel {chn} stays unbound: {e}");
         }
-    }
-    Ok(())
+        // SAFETY: the attributes read above.
+        unsafe { (a.MI_VENC_SetChnAttr)(chn, &old) };
+    })
 }
 
 /// Requests a key frame now.
@@ -903,18 +917,31 @@ fn start_rear_inner(a: &Api, cfg: &RearConfig) -> io::Result<()> {
     Ok(())
 }
 
-/// Reads the analog decoder's source attributes after the rear VIF set-up, as cardv's
-/// `vifInit` does (`MI_SNR_GetAnadecSrcAttr(pad 1, plane 0, ..)`, its first word checked), and
-/// logs them: CAMERA-ISSUES R7 lead. The structure is not known; cardv's is at most 56 bytes, the
-/// buffer is far larger. Never fatal.
-fn log_anadec(a: &Api) {
+/// The analog decoder's source attributes (`MI_SNR_GetAnadecSrcAttr(pad 1, plane 0, ..)`):
+/// the return code and the first 16 words. Word 0 is the status cardv's `vifDetectTask` polls:
+/// 0 not ready (the decoder did not answer), 1 no signal, 2 connected; the tp9950 driver fills
+/// it from TP9950 register 0x01 (video loss bit 7, lock bits 6 and 5) and writes nothing else
+/// (crate::presence, CAMERA-ISSUES R19). One I2C read in the driver, up to three 40 ms apart
+/// while the decoder is not locked. A getter: safe beside a running pipeline, also from another
+/// process (`rear-probe`).
+pub fn anadec(a: &Api) -> (i32, [u32; 16]) {
     let mut buf = [0u8; 256];
-    // SAFETY: getter into a zeroed buffer larger than the library's structure.
+    // SAFETY: getter into a zeroed buffer larger than the library's structure (cardv passes
+    // 56 bytes).
     let r = unsafe { (a.MI_SNR_GetAnadecSrcAttr)(1, 0, buf.as_mut_ptr().cast()) };
-    let words: Vec<String> = buf[..64]
-        .chunks(4)
-        .map(|w| format!("{:08x}", u32::from_le_bytes([w[0], w[1], w[2], w[3]])))
-        .collect();
+    let mut words = [0u32; 16];
+    for (w, b) in words.iter_mut().zip(buf.chunks(4)) {
+        *w = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    }
+    (r, words)
+}
+
+/// Logs [`anadec`] right after the rear VIF set-up, as cardv's `vifInit` reads it once. Right
+/// after the bring-up the decoder has not locked yet: 1 there says nothing about the camera
+/// (every car boot with the rear connected logged 1). Never fatal.
+fn log_anadec(a: &Api) {
+    let (r, w) = anadec(a);
+    let words: Vec<String> = w.iter().map(|x| format!("{x:08x}")).collect();
     eprintln!(
         "recorderd: rear MI_SNR_GetAnadecSrcAttr = {r:#x}: {}",
         words.join(" ")
@@ -946,19 +973,6 @@ pub fn set_front_orientation(a: &Api, mirror: bool, flip: bool) -> io::Result<()
     // SAFETY: plain call.
     check("MI_SNR_SetOrien", unsafe {
         (a.MI_SNR_SetOrien)(0, u8::from(mirror), u8::from(flip))
-    })
-}
-
-/// Front 3D noise-reduction level (0 = off, cardv 1, up to 7), live through
-/// `MI_VPE_SetChannelParam`.
-pub fn set_nr3d(a: &Api, level: i32) -> io::Result<()> {
-    let param = VpeParam {
-        nr3d_level: level.clamp(0, 7),
-        ..VpeParam::default()
-    };
-    // SAFETY: valid structure, plain call.
-    check("MI_VPE_SetChannelParam", unsafe {
-        (a.MI_VPE_SetChannelParam)(0, &param)
     })
 }
 

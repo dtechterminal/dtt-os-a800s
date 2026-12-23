@@ -14,10 +14,10 @@ import android.net.NetworkCapabilities
 import androidx.core.net.toUri
 import android.os.Build
 import android.provider.Settings
-import android.util.Log
 import androidx.core.content.IntentCompat
 import dtt.a800s.BuildConfig
 import dtt.a800s.DttApp
+import dtt.a800s.diag.AppLog
 import java.io.File
 import java.security.MessageDigest
 
@@ -68,9 +68,9 @@ class AndroidAppSide(private val context: Context) : AppSide {
     }
 
     /**
-     * A PackageInstaller session for [release]'s package. On Android 12+ it asks for no user
-     * action (`USER_ACTION_NOT_REQUIRED`): Android honours that when this app installed the
-     * package before (or is updating itself) and still asks the first time.
+     * A PackageInstaller session for [release]'s package. Android asks the user every time: it
+     * honours `USER_ACTION_NOT_REQUIRED` (12+) only for an app that also declares
+     * UPDATE_PACKAGES_WITHOUT_USER_ACTION, which this app does not.
      */
     override fun install(apk: File, release: AppRelease) {
         val installer = pm.packageInstaller
@@ -93,7 +93,16 @@ class AndroidAppSide(private val context: Context) : AppSide {
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
             session.commit(PendingIntent.getBroadcast(context, id, intent, flags).intentSender)
         }
-        Log.i(TAG, "install session $id for ${release.packageName} ${release.versionName}")
+        AppLog.i(TAG, "install session $id for ${release.packageName} ${release.versionName}")
+    }
+
+    override fun installSessions(packageName: String): List<InstallSession> =
+        runCatching { pm.packageInstaller.mySessions }.getOrDefault(emptyList())
+            .filter { it.appPackageName == packageName }
+            .map { InstallSession(it.sessionId, sealed = it.isSealed, active = it.isActive) }
+
+    override fun abandonSession(id: Int) {
+        runCatching { pm.packageInstaller.abandonSession(id) }.onFailure { AppLog.w(TAG, "session $id not abandoned", it) }
     }
 
     companion object {

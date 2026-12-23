@@ -46,6 +46,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -53,7 +54,8 @@ use serde_json::{Value, json};
 
 use crate::mux::{
     CARDV_SENTENCES, CHIP_MODE, CardvFilter, CardvWrite, Decimator, HIGH_RATE_MODE,
-    HIGH_RATE_SENTENCES, LineSplitter, is_high_rate, mode_command, pcas01_baud, rate_command,
+    HIGH_RATE_SENTENCES, LineSplitter, is_high_rate, mode_command, not_ours, own_sentences,
+    pcas01_baud, rate_command,
 };
 use crate::nmea;
 
@@ -161,8 +163,11 @@ pub fn open_tty(path: &Path) -> io::Result<File> {
 
 /// A new pty: `(master, slave, slave path)`, both ends nonblocking and raw.
 pub fn open_pty() -> Result<(File, File, PathBuf), String> {
-    // SAFETY: posix_openpt returns a new descriptor or -1; ptsname is used before any other
-    // thread exists (setup runs before the mux thread starts) and copied at once.
+    // ptsname has one buffer for the process: without the lock two ptys opened at the same
+    // moment could get the same path, and then one mux had the other's line.
+    static PTSNAME: Mutex<()> = Mutex::new(());
+    // SAFETY: posix_openpt returns a new descriptor or -1; ptsname's buffer is copied under the
+    // lock, and nothing else here calls it.
     unsafe {
         let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
         if m < 0 {
@@ -175,11 +180,14 @@ pub fn open_pty() -> Result<(File, File, PathBuf), String> {
         if libc::unlockpt(m) != 0 {
             return Err(last_os("unlockpt"));
         }
-        let p = libc::ptsname(m);
-        if p.is_null() {
-            return Err(last_os("ptsname"));
-        }
-        let path = PathBuf::from(std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned());
+        let path = {
+            let _one = PTSNAME.lock().unwrap_or_else(|e| e.into_inner());
+            let p = libc::ptsname(m);
+            if p.is_null() {
+                return Err(last_os("ptsname"));
+            }
+            PathBuf::from(std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned())
+        };
         let flags = libc::fcntl(m, libc::F_GETFL);
         libc::fcntl(m, libc::F_SETFL, flags | libc::O_NONBLOCK);
         let slave = open_tty(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -373,7 +381,22 @@ pub struct Stats {
     pub bad_checksums: u64,
     /// UART speed changes (cardv's `$PCAS01` or the 3 s fallback).
     pub baud_changes: u64,
+    /// Poll rounds that had something to do (the chip, a client, cardv).
+    pub wakeups: u64,
 }
+
+/// How long the loop waits after reading the chip before it polls again, so the rest of the
+/// epoch's sentences arrive in one read. The UART wakes a reader every 2-3 characters: at
+/// 115200 baud and 10 Hz that was about 1,050 wake-ups a second and 25 % of one core on the
+/// camera (21 Dec 2026). A 10 Hz burst takes about 25 ms on the wire, so 5 ms makes it about
+/// 5 reads. It also adds at most 5 ms to a line's arrival, which perf's fusion takes as part
+/// of the GPS delay (the smallest of the last 20); its accelerometer period is 31 ms.
+pub const CHIP_BATCH: Duration = Duration::from_millis(5);
+
+/// The same wait while nobody asks for more than 2 Hz ([`Mux::batch`]): nobody times anything
+/// then, and a burst every 500 ms is read in 2 or 3 reads. At 115200 baud 25 ms are at most 288
+/// bytes, well within the 4 KiB the tty keeps. A command or a new lease waits as long at most.
+pub const CHIP_BATCH_IDLE: Duration = Duration::from_millis(25);
 
 /// The mux loop state.
 pub struct Mux {
@@ -395,6 +418,9 @@ pub struct Mux {
     started: Instant,
     /// The high-rate profile is on.
     high: bool,
+    /// Without cardv: a sentence came that the mux's own set leaves out ([`not_ours`]), so the
+    /// chip missed the command or has reset; the set and the rate are sent again.
+    untrimmed: bool,
     /// cardv's last `$PCAS03` (what to put back after the high-rate profile).
     cardv_sentences: Option<String>,
     baud: u32,
@@ -454,6 +480,7 @@ impl Mux {
             last_tod: None,
             started: Instant::now(),
             high: false,
+            untrimmed: false,
             cardv_sentences: None,
             baud: START_BAUD,
             baud_since: Instant::now(),
@@ -497,14 +524,22 @@ impl Mux {
                 self.log(&format!("high-rate profile on: GPS only, {hz} Hz"));
             }
         } else {
+            // Without cardv the sentence set is the mux's own, and it goes with the rate. Fewer
+            // sentences before a faster rate, so the line never carries all of them at 10 Hz.
+            let own = self.master.is_none();
+            if own {
+                self.write_chip(&crate::nmea::sentence(&own_sentences(hz)));
+            }
             self.write_chip(&cmd);
             if self.high {
                 // Slower first, then cardv's sentences and the constellation mode back.
-                let s = self
-                    .cardv_sentences
-                    .clone()
-                    .unwrap_or_else(|| crate::nmea::sentence(CARDV_SENTENCES));
-                self.write_chip(&s);
+                if !own {
+                    let s = self
+                        .cardv_sentences
+                        .clone()
+                        .unwrap_or_else(|| crate::nmea::sentence(CARDV_SENTENCES));
+                    self.write_chip(&s);
+                }
                 if let Some(m) = mode_command(self.mode.unwrap_or(CHIP_MODE)) {
                     self.write_chip(&m);
                 }
@@ -515,6 +550,7 @@ impl Mux {
             }
         }
         self.high = high;
+        self.untrimmed = false;
         self.rate = hz;
         self.rate_sent = Some(Instant::now());
         self.dec.set_rate(hz);
@@ -596,6 +632,7 @@ impl Mux {
             "measured_hz": (self.measured_hz() * 10.0).round() / 10.0,
             "clients": self.clients.len(),
             "lines": self.stats.lines,
+            "wakeups": self.stats.wakeups,
             "to_cardv": self.stats.to_cardv,
             "decimated": self.stats.decimated,
             "cardv_overflow_bytes": self.stats.cardv_overflow,
@@ -614,6 +651,9 @@ impl Mux {
             self.stats.bad_checksums += 1;
         } else {
             self.last_good = Some(Instant::now());
+        }
+        if self.master.is_none() && not_ours(nmea::kind(line)) {
+            self.untrimmed = true;
         }
         // An epoch: an RMC with a new time, or any RMC without one (no fix yet).
         let tod = nmea::time_of_day_ms(line);
@@ -716,8 +756,9 @@ impl Mux {
         }
     }
 
-    /// One poll round (at most `timeout_ms`).
-    pub fn step(&mut self, timeout_ms: i32) {
+    /// One poll round (at most `timeout_ms`). Returns whether the chip had data: a loop then
+    /// waits [`Mux::batch`] before the next round.
+    pub fn step(&mut self, timeout_ms: i32) -> bool {
         let mut fds = vec![
             libc::pollfd {
                 fd: self.uart.as_raw_fd(),
@@ -752,10 +793,14 @@ impl Mux {
         // SAFETY: fds is a valid array of pollfd for the duration of the call.
         let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
         if n < 0 {
-            return;
+            return false;
+        }
+        if n > 0 {
+            self.stats.wakeups += 1;
         }
         // Chip.
-        if fds[0].revents != 0 {
+        let chip = fds[0].revents != 0;
+        if chip {
             let mut buf = [0u8; 2048];
             loop {
                 match self.uart.read(&mut buf) {
@@ -888,7 +933,8 @@ impl Mux {
         }
         // Rate: the highest lease. Re-send when the chip seems to have reset or missed it
         // (measured rate far below the asked one, the default included: a command sent at the
-        // wrong line speed is lost), at most every 5 s.
+        // wrong line speed is lost; or sentences come that our own set leaves out), at most
+        // every 5 s.
         let want = self
             .clients
             .iter()
@@ -899,15 +945,34 @@ impl Mux {
         let stale = self
             .rate_sent
             .is_none_or(|t| t.elapsed().as_secs_f64() > 5.0);
-        if want != self.rate || (stale && self.measured_hz() < want as f64 * 0.7) {
+        let missed = self.untrimmed || self.measured_hz() < want as f64 * 0.7;
+        if want != self.rate || (stale && missed) {
             self.set_rate(want);
+        }
+        chip
+    }
+
+    /// How long to wait after the chip had data: [`CHIP_BATCH`] while a client has a lease
+    /// above 2 Hz, else [`CHIP_BATCH_IDLE`].
+    pub fn batch(&self) -> Duration {
+        if self.rate > DEFAULT_HZ {
+            CHIP_BATCH
+        } else {
+            CHIP_BATCH_IDLE
         }
     }
 
     /// Runs until `stop` is set.
     pub fn run(&mut self, stop: &AtomicBool) {
+        self.run_with(stop, std::thread::sleep);
+    }
+
+    /// [`Mux::run`] with the wait after a read of the chip given by the caller (tests).
+    fn run_with(&mut self, stop: &AtomicBool, mut rest: impl FnMut(Duration)) {
         while !stop.load(Ordering::Relaxed) {
-            self.step(500);
+            if self.step(500) {
+                rest(self.batch());
+            }
         }
     }
 }
@@ -922,6 +987,7 @@ impl Drop for Mux {
 mod tests {
     use super::*;
     use std::io::BufRead;
+    use std::sync::Arc;
     use std::time::Duration;
 
     fn read_some(f: &mut File, ms: u64) -> String {
@@ -1052,6 +1118,156 @@ mod tests {
             mux.step(10);
         }
         assert!(read_some(&mut chip, 50).contains("$PCAS02,500*1A"));
+    }
+
+    /// Every pty has its own path, also when several are opened at the same moment.
+    #[test]
+    fn ptys_opened_at_the_same_moment_are_not_mixed_up() {
+        const THREADS: usize = 8;
+        // macOS takes 10 ms to open one.
+        const ROUNDS: usize = if cfg!(target_os = "linux") { 200 } else { 20 };
+        let together = std::sync::Barrier::new(THREADS);
+        let open_all = || -> Vec<Result<PathBuf, String>> {
+            (0..ROUNDS)
+                .map(|_| {
+                    together.wait();
+                    let pty = open_pty();
+                    // Every pty of the round is open until the last one is.
+                    together.wait();
+                    pty.map(|p| p.2)
+                })
+                .collect()
+        };
+        let paths: Vec<_> = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..THREADS).map(|_| s.spawn(open_all)).collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        for round in 0..ROUNDS {
+            let of_round: Vec<_> = paths.iter().map(|t| t[round].as_ref().unwrap()).collect();
+            let distinct: std::collections::BTreeSet<_> = of_round.iter().collect();
+            assert_eq!(distinct.len(), THREADS, "{of_round:?}");
+        }
+    }
+
+    /// A chip burst that trickles in a few characters at a time (as the camera's UART wakes a
+    /// reader every 2-3 characters) is read in a handful of rounds, not one per wake-up;
+    /// with nobody asking for more than 2 Hz, in two or so.
+    ///
+    /// The line's time is the loop's own: while [`Mux::run`] waits after a read, the characters
+    /// that 115200 baud brings in that time arrive, however long the test host takes. (With a
+    /// thread that slept 260 us between characters the burst took 25 ms on one host and 240 ms
+    /// on another, whose timers are coarser, and the number of rounds with it.)
+    #[test]
+    fn a_trickled_burst_is_read_in_a_few_wakeups() {
+        let (mut chip, uart, _p) = open_pty().unwrap();
+        let line = uart.try_clone().unwrap();
+        let sock = std::env::temp_dir().join(format!("gps-mux-batch-{}.sock", std::process::id()));
+        let mut mux = Mux::new(uart, None, &sock).unwrap();
+        mux.step(10);
+        let mut c = UnixStream::connect(&sock).unwrap();
+        // The burst is about 22 ms on the wire: a read every 5 or 25 ms, and the first characters.
+        for (lease, wait, most) in [
+            ("rate 10\n", CHIP_BATCH, 6),
+            ("rate 0\n", CHIP_BATCH_IDLE, 3),
+        ] {
+            c.write_all(lease.as_bytes()).unwrap();
+            for _ in 0..5 {
+                mux.step(10);
+            }
+            assert_eq!(mux.batch(), wait);
+            read_a_burst(&mut mux, &mut chip, &line, most);
+        }
+    }
+
+    /// Sends three sentences and lets [`Mux::run`] read them, in `most` rounds.
+    fn read_a_burst(mux: &mut Mux, chip: &mut File, line: &File, most: u64) {
+        let burst: String = (0..3)
+            .map(|i| {
+                nmea::sentence(&format!(
+                    "GNRMC,10000{i}.000,A,5230.0000,N,01324.0000,E,10.0,90.0,191226,,,A,V"
+                ))
+            })
+            .collect();
+        let bytes = burst.into_bytes();
+        // How many characters the mux has not read yet.
+        let unread = || {
+            let mut n: libc::c_int = 0;
+            // SAFETY: FIONREAD writes one int.
+            let r = unsafe { libc::ioctl(line.as_raw_fd(), libc::FIONREAD, &mut n) };
+            assert_eq!(r, 0);
+            n as usize
+        };
+        // Three characters at a time, all of them readable when it returns.
+        let mut trickle = |b: &[u8]| {
+            for c in b.chunks(3) {
+                chip.write_all(c).unwrap();
+            }
+            let end = Instant::now() + Duration::from_secs(10);
+            while unread() < b.len() {
+                assert!(Instant::now() < end, "the pty holds characters back");
+                std::thread::sleep(Duration::from_micros(100));
+            }
+        };
+        let (before, lines) = (mux.stats.wakeups, mux.stats.lines);
+        // The first characters wake the loop. After that only its own waits bring more.
+        let (first, rest) = bytes.split_at(3);
+        trickle(first);
+        let mut rest = rest;
+        let mut waits = 0;
+        let stop = Arc::new(AtomicBool::new(false));
+        // A loop that does not wait gets nothing more: the test ends here.
+        let (over, guard) = std::sync::mpsc::channel::<()>();
+        let gave_up = stop.clone();
+        let guard = std::thread::spawn(move || {
+            let _ = guard.recv_timeout(Duration::from_secs(20));
+            gave_up.store(true, Ordering::Relaxed);
+        });
+        mux.run_with(&stop, |d| {
+            waits += 1;
+            if rest.is_empty() {
+                stop.store(true, Ordering::Relaxed);
+                return;
+            }
+            // 115200 baud: 11.52 characters a millisecond.
+            let n = (d.as_micros() as usize * 1152 / 100_000).min(rest.len());
+            let (now, later) = rest.split_at(n);
+            trickle(now);
+            rest = later;
+        });
+        drop(over);
+        guard.join().unwrap();
+        assert_eq!(mux.stats.lines, lines + 3);
+        let wakeups = mux.stats.wakeups - before;
+        assert!(wakeups <= most, "{wakeups} wake-ups for one burst");
+        assert_eq!(waits, wakeups, "one wait after each read");
+    }
+
+    /// The wait after a read is long only while nobody asks for more than 2 Hz: a lease makes it
+    /// short at once, and the end of the lease (or of its connection) long again.
+    #[test]
+    fn the_wait_after_a_read_follows_the_rate() {
+        let (_chip, uart, _p) = open_pty().unwrap();
+        let sock = std::env::temp_dir().join(format!("gps-mux-wait-{}.sock", std::process::id()));
+        let mut mux = Mux::new(uart, None, &sock).unwrap();
+        mux.step(10);
+        assert_eq!(mux.batch(), CHIP_BATCH_IDLE);
+        // Several epochs a second must still fit: 2 Hz is one every 500 ms.
+        assert!(CHIP_BATCH_IDLE < Duration::from_millis(100));
+        let mut wait_with = |c: &mut UnixStream, cmd: &str| {
+            c.write_all(cmd.as_bytes()).unwrap();
+            for _ in 0..5 {
+                mux.step(10);
+            }
+            mux.batch()
+        };
+        let mut always = UnixStream::connect(&sock).unwrap();
+        assert_eq!(wait_with(&mut always, "subscribe\n"), CHIP_BATCH_IDLE);
+        assert_eq!(wait_with(&mut always, "rate 2\n"), CHIP_BATCH_IDLE);
+        let mut perfd = UnixStream::connect(&sock).unwrap();
+        assert_eq!(wait_with(&mut perfd, "rate 10\n"), CHIP_BATCH);
+        assert_eq!(wait_with(&mut perfd, "rate 5\n"), CHIP_BATCH);
+        drop(perfd);
+        assert_eq!(wait_with(&mut always, "status\n"), CHIP_BATCH_IDLE);
     }
 
     /// Several clients at once, as perfd (on demand) and an always-on reader (a speed-camera
@@ -1228,17 +1444,102 @@ mod tests {
         assert_eq!(mux.status()["profile"], "normal");
     }
 
+    /// Without cardv the chip sends only what this software reads, in step with the rate, and
+    /// is told again when other sentences come (it missed the command, or has reset). With
+    /// cardv the sentence set stays cardv's.
+    #[test]
+    fn without_cardv_the_chip_sends_only_what_is_read() {
+        let (mut chip, uart, _p) = open_pty().unwrap();
+        let sock = std::env::temp_dir().join(format!("gps-own-{}.sock", std::process::id()));
+        let mut mux = Mux::new(uart, None, &sock).unwrap();
+        mux.step(10);
+        let two = nmea::sentence("PCAS03,1,0,2,10,1,0,0,0");
+        let got = read_some(&mut chip, 50);
+        assert!(
+            got.contains(&two) && got.contains("$PCAS02,500*1A"),
+            "{got}"
+        );
+        let mut c = UnixStream::connect(&sock).unwrap();
+        assert_eq!(ask(&mut c, &mut mux, "rate 10")["ok"], true);
+        mux.step(10);
+        let got = read_some(&mut chip, 50);
+        let (a, b) = (
+            got.find(&nmea::sentence("PCAS03,1,0,10,10,1,0,0,0"))
+                .unwrap(),
+            got.find("$PCAS02,100").unwrap(),
+        );
+        assert!(a < b, "fewer sentences before the faster rate: {got}");
+        assert_eq!(ask(&mut c, &mut mux, "rate 0")["ok"], true);
+        mux.step(10);
+        read_some(&mut chip, 50);
+        // The chip as told: its rate, and only the set's sentences. Nothing more to say.
+        let feed = |mux: &mut Mux, kinds: &[&str]| {
+            mux.epochs.clear();
+            for i in 0..4 {
+                let ago = Duration::from_millis(1500 - 500 * i);
+                mux.epochs.push_back(Instant::now() - ago);
+            }
+            for k in kinds {
+                mux.on_chip_line(nmea::sentence(k).trim());
+            }
+        };
+        mux.rate_sent = Instant::now().checked_sub(Duration::from_secs(6));
+        let set = [
+            "GNGGA,,,,,,0,00,25.5,,,,,,",
+            "GNGSA,A,1,,,,,,,,,,,,,25.5,25.5,25.5,1",
+        ];
+        feed(&mut mux, &set);
+        mux.step(10);
+        assert_eq!(read_some(&mut chip, 50), "");
+        // A sentence the set leaves out: sent again, but not more often than every 5 s.
+        feed(&mut mux, &["GNVTG,,,,,,,,,N"]);
+        mux.step(10);
+        assert!(read_some(&mut chip, 50).contains(&two));
+        feed(&mut mux, &["GNVTG,,,,,,,,,N"]);
+        mux.step(10);
+        assert_eq!(read_some(&mut chip, 50), "");
+        // The high-rate profile ends in this set, not in cardv's.
+        mux.set_baud(115200);
+        assert_eq!(ask(&mut c, &mut mux, "rate 20 gps")["ok"], true);
+        mux.step(10);
+        read_some(&mut chip, 50);
+        assert_eq!(ask(&mut c, &mut mux, "rate 0")["ok"], true);
+        mux.step(10);
+        let off = read_some(&mut chip, 50);
+        assert!(off.contains(&two), "{off}");
+        assert!(!off.contains(&nmea::sentence(CARDV_SENTENCES)), "{off}");
+    }
+
     #[test]
     fn standalone_moves_the_chip_to_115200_and_puts_back() {
         let dir = std::env::temp_dir().join(format!("gps-alone-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (mut chip, _keep, uart_path) = open_pty().unwrap();
+        let (mut chip, held, uart_path) = open_pty().unwrap();
         let cfg = Config {
             uart: uart_path,
             moved: dir.join("dtt-gps-uart"),
             socket: dir.join("gps.sock"),
         };
+        // A link at the UART's path (cardv-wrapper's mux not undone) is refused.
+        let link = Config {
+            uart: dir.join("ttyS3"),
+            socket: dir.join("other.sock"),
+            ..cfg.clone()
+        };
+        std::os::unix::fs::symlink(&cfg.uart, &link.uart).unwrap();
+        // While a process has the UART open (this one, as cardv would) nothing is sent, and the
+        // error names it. Seen in /proc, so on Linux only.
+        #[cfg(target_os = "linux")]
+        for c in [&cfg, &link] {
+            let e = standalone(c).err().unwrap();
+            assert_eq!(e.kind(), io::ErrorKind::ResourceBusy, "{e}");
+            assert!(e.to_string().contains(&std::process::id().to_string()));
+        }
+        assert_eq!(read_some(&mut chip, 50), "");
+        drop(held);
+        let e = standalone(&link).err().unwrap();
+        assert!(e.to_string().contains("is still a link"), "{e}");
         let mut mux = standalone(&cfg).unwrap();
         assert_eq!(mux.baud(), 115_200);
         mux.step(10);
@@ -1251,14 +1552,6 @@ mod tests {
         // A second one finds the first answering.
         let e = standalone(&cfg).err().unwrap();
         assert_eq!(e.kind(), io::ErrorKind::AddrInUse);
-        // A link at the UART's path (cardv-wrapper's mux not undone) is refused.
-        let link = Config {
-            uart: dir.join("ttyS3"),
-            socket: dir.join("other.sock"),
-            ..cfg.clone()
-        };
-        std::os::unix::fs::symlink(&cfg.uart, &link.uart).unwrap();
-        assert!(standalone(&link).is_err());
         // Put back: 2 Hz, cardv's sentences, the chip's mode.
         let mut c = UnixStream::connect(&cfg.socket).unwrap();
         assert_eq!(ask(&mut c, &mut mux, "rate 20 gps")["ok"], true);

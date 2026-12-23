@@ -11,6 +11,10 @@ for opt in TELNETD TELNET FTPD TFTPD HTTPD INETD TCPSVD UDPSVD NC_SERVER DEVMEM 
 	FLASH_ERASEALL FLASHCP NANDWRITE UBIUPDATEVOL; do
 	if grep -q "^CONFIG_$opt=y" "$BB_CONFIG"; then fail "busybox CONFIG_$opt is enabled"; fi
 done
+# Applets recorderd needs: mkdosfs formats the card for the app's Format card (format_sd,
+# recorderd/src/storage.rs).
+grep -q '^CONFIG_MKDOSFS=y' "$BB_CONFIG" || fail "busybox CONFIG_MKDOSFS is not set (format_sd needs mkdosfs)"
+[ -e "$TARGET_DIR/sbin/mkdosfs" ] || fail "/sbin/mkdosfs missing (format_sd needs it)"
 
 # 1b. Lab access (debug images with DTT_DEBUG_LAB=1 only; 4b): dropbear and its
 #     keys. Buildroot never removes files from the target dir, so any other
@@ -123,6 +127,20 @@ if [ "${DTT_DEBUG_SDLOG:-0}" = 1 ]; then
 		install -m 0600 "$LAB_IN/wifi.conf" "$TARGET_DIR/etc/dtt/debug-lab/wifi.conf"
 		# The overlay puts services.toml back on every build: appending is not cumulative.
 		cat "$DBG_DIR/services-lab.toml" >> "$TARGET_DIR/etc/dtt/services.toml"
+		# Our kernel module dtt_i2c_sleep and the script that loads it on request
+		# (modules/dtt_i2c_sleep/README.md); nothing loads it at boot. The .ko is prebuilt: it
+		# must be made from the source next to it.
+		MOD_DIR=$(dirname "$0")/modules/dtt_i2c_sleep
+		grep -aq "dtt_src=$(sh "$MOD_DIR/source-id")" "$MOD_DIR/dtt_i2c_sleep.ko" ||
+			fail "lab: dtt_i2c_sleep.ko is older than its source (run its build.sh)"
+		install -m 0644 "$MOD_DIR/dtt_i2c_sleep.ko" "$TARGET_DIR/usr/lib/dtt_i2c_sleep.ko"
+		install -m 0755 "$DBG_DIR/dtt-lab-i2c-sleep" "$TARGET_DIR/usr/sbin/dtt-lab-i2c-sleep"
+		# dtt_vstage, which dtt-recorderd loads for `card_io=direct` in /data/recorder
+		# (modules/dtt_vstage/README.md).
+		MOD_DIR=$(dirname "$0")/modules/dtt_vstage
+		grep -aq "dtt_src=$(sh "$MOD_DIR/source-id")" "$MOD_DIR/dtt_vstage.ko" ||
+			fail "lab: dtt_vstage.ko is older than its source (run its build.sh)"
+		install -m 0644 "$MOD_DIR/dtt_vstage.ko" "$TARGET_DIR/usr/lib/dtt_vstage.ko"
 		# recorderd in place of cardv (recorder-services --lab; CAMERA-ISSUES R8: burn-in only in
 		# a boot where cardv never ran). recorderd itself comes from the card, not the image.
 		if [ "${DTT_LAB_RECORDER:-0}" = 1 ]; then
@@ -164,13 +182,46 @@ else
 fi
 
 if [ $LAB = 0 ]; then
-	rm -f "$TARGET_DIR/usr/sbin/dtt-lab-recorderd" "$TARGET_DIR/usr/sbin/dtt-lab-mitrace"
+	rm -f "$TARGET_DIR/usr/sbin/dtt-lab-recorderd" "$TARGET_DIR/usr/sbin/dtt-lab-mitrace" \
+		"$TARGET_DIR/usr/sbin/dtt-lab-i2c-sleep" "$TARGET_DIR/usr/lib/dtt_i2c_sleep.ko" \
+		"$TARGET_DIR/usr/lib/dtt_vstage.ko"
+	# Of our kernel modules only dtt_flash_cpu is for every image (GPL: os/README.md "Our kernel
+	# modules").
+	if find "$TARGET_DIR" -name '*.ko' ! -path "$TARGET_DIR/usr/lib/dtt_flash_cpu.ko" | grep -q .; then
+		fail "a lab image's kernel module in an image that is not a lab image"
+	fi
 	if grep -q 'dtt-lab-mitrace' "$TARGET_DIR/etc/dtt/services.toml"; then
 		fail "the MI tracer is in an image that is not a lab image"
 	fi
 	if grep -q '^name = "recorderd"$' "$TARGET_DIR/etc/dtt/services.toml"; then
 		fail "recorderd replaces cardv in an image that is not a lab image"
 	fi
+fi
+# dtt_flash_cpu, which rcS loads (modules/dtt_flash_cpu/README.md), and the random seed's tool.
+MOD_DIR=$(dirname "$0")/modules/dtt_flash_cpu
+grep -aq "dtt_src=$(sh "$MOD_DIR/source-id")" "$MOD_DIR/dtt_flash_cpu.ko" ||
+	fail "dtt_flash_cpu.ko is older than its source (run its build.sh)"
+install -m 0644 "$MOD_DIR/dtt_flash_cpu.ko" "$TARGET_DIR/usr/lib/dtt_flash_cpu.ko"
+[ -e "$TARGET_DIR/usr/sbin/seedrng" ] || fail "busybox has no seedrng (rcS needs it)"
+
+# Nothing loads dtt_i2c_sleep at boot, in lab images neither.
+if grep -rq 'i2c.sleep' "$TARGET_DIR"/etc/dtt/services*.toml "$TARGET_DIR"/etc/init.d "$TARGET_DIR"/etc/inittab; then
+	fail "something loads dtt_i2c_sleep at boot"
+fi
+# The card stall on request (recorderd --lab-card-stall) is for bench runs. Two things ask
+# for it, both in lab images only: the lab launcher (dtt-lab-recorderd, removed above from
+# every other image) and `lab_card_stall=on` in /data/recorder, which dtt-recorderd obeys
+# only next to /usr/sbin/dtt-debug-lab (removed in 1b from every other image). No service
+# may ask: a client of the shipped recorder's socket could then hold its card writer.
+if grep -q -- '--lab-card-stall' "$TARGET_DIR"/etc/dtt/services*.toml; then
+	fail "a service asks recorderd for --lab-card-stall (bench runs only)"
+fi
+# The same for restarts of a camera's chain on a schedule (recorderd --lab-restart-front,
+# --lab-restart-rear): each one stops that camera's recording for about a second. Only
+# `lab_restart_front=` and `lab_restart_rear=` in /data/recorder ask, and dtt-recorderd obeys
+# them only next to /usr/sbin/dtt-debug-lab.
+if grep -q -- '--lab-restart' "$TARGET_DIR"/etc/dtt/services*.toml; then
+	fail "a service asks recorderd for --lab-restart-front or --lab-restart-rear (bench runs only)"
 fi
 
 # 4c. The recorder switch (os/README.md "Recorder switch"; supervisor/README.md): the services

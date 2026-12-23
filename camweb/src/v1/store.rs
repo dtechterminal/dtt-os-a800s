@@ -114,7 +114,8 @@ impl Store {
 
     /// Factory reset: removes every file camweb keeps here.
     pub fn erase(&self) -> io::Result<()> {
-        for name in [DEVICE_FILE, CLIENTS_FILE, PREFS_FILE, HISTORY_FILE] {
+        // The keys first: a power cut after that leaves a camera to pair again, not old keys.
+        for name in [CLIENTS_FILE, DEVICE_FILE, PREFS_FILE, HISTORY_FILE] {
             match std::fs::remove_file(self.path(name)) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
                 _ => {}
@@ -230,7 +231,8 @@ pub fn clients_bytes(clients: &[ClientRec]) -> Vec<u8> {
 /// camweb's own settings and state that survive a restart.
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 pub struct Prefs {
-    /// Time-zone offset of the camera clock (Phase 1: the system clock holds local time).
+    /// Time-zone offset (seconds east of UTC); the zone file `utc_offset_s` beside this file is
+    /// the copy everything else reads (CONTRACTS "Camera clock"). The system clock holds UTC.
     #[serde(default)]
     pub utc_offset_s: i64,
     /// `phone`/`gps`/`ntp` once the time was set.
@@ -239,10 +241,18 @@ pub struct Prefs {
     /// Kernel boot id when the time was set: the clock stays valid until the next boot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_boot_id: Option<String>,
+    /// The country the phone last gave with the time (ISO 3166-1 alpha-2): the anti-flicker
+    /// follows its mains ([`super::mains`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    /// Someone chose the anti-flicker (a settings change from a client): the country no longer
+    /// sets it.
+    #[serde(default)]
+    pub flicker_by_user: bool,
     /// Browser sessions also on home Wi-Fi (API.md §4.6, Q2).
     #[serde(default)]
     pub web_on_home_wifi: bool,
-    /// Hotspot passphrase (mock mode; `netd` owns it on the camera).
+    /// Hotspot passphrase (mock mode only; `netd` owns it on the camera).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hotspot_passphrase: Option<String>,
     /// Home Wi-Fi network, stored for `netd`.

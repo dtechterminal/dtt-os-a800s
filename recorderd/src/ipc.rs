@@ -35,6 +35,7 @@ use serde_json::{Value, json};
 use crate::engine::{Bus, Command, Input, Push, Shared, err, ok};
 use crate::hal::{Clock, JpegEncoder, JpegSize};
 use crate::live::{LiveHub, LiveMsg, LiveMuxer};
+use crate::runner::send_now;
 use crate::timefmt::rfc3339_us;
 
 /// Protocol version (`hello`).
@@ -47,8 +48,16 @@ pub const K_RESPONSE: u8 = 0x11;
 pub const K_BLOB: u8 = 0x12;
 /// Push frame.
 pub const K_PUSH: u8 = 0x13;
-/// Largest frame accepted.
+/// Largest frame a client accepts (a still at full size).
 pub const MAX_FRAME: usize = 16 << 20;
+/// Largest request the server accepts. The longest are lists of 500 clips; camweb takes no
+/// body over 64 KiB.
+pub const MAX_REQUEST: usize = 128 << 10;
+/// The first request of a connection, and the rest of a request once it has begun, must come
+/// within this. Between requests a connection may idle.
+pub const REQUEST_WAIT: Duration = Duration::from_secs(10);
+/// A client that takes nothing for this long is given up.
+pub const WRITE_WAIT: Duration = Duration::from_secs(5);
 /// Connections at once.
 pub const MAX_CONNECTIONS: usize = 16;
 
@@ -61,17 +70,31 @@ pub fn write_frame(w: &mut impl Write, kind: u8, payload: &[u8]) -> io::Result<(
     w.write_all(payload)
 }
 
-/// Reads one frame; `None` at a clean end of stream.
+/// Reads one frame; `None` at a clean end of stream. For clients: the server takes
+/// [`MAX_REQUEST`] at most.
 pub fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, Vec<u8>)>> {
-    let mut head = [0u8; 5];
-    match r.read_exact(&mut head[..1]) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(e) => return Err(e),
+    match first_byte(r)? {
+        Some(kind) => rest_of_frame(r, kind, MAX_FRAME).map(Some),
+        None => Ok(None),
     }
-    r.read_exact(&mut head[1..])?;
-    let len = u32::from_be_bytes(head[1..].try_into().expect("4 bytes")) as usize;
-    if len > MAX_FRAME {
+}
+
+/// The first byte of a message; `None` at a clean end of stream.
+fn first_byte(r: &mut impl Read) -> io::Result<Option<u8>> {
+    let mut first = [0u8; 1];
+    match r.read_exact(&mut first) {
+        Ok(()) => Ok(Some(first[0])),
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The rest of a frame that began with `kind`, of at most `max` bytes.
+fn rest_of_frame(r: &mut impl Read, kind: u8, max: usize) -> io::Result<(u8, Vec<u8>)> {
+    let mut len = [0u8; 4];
+    r.read_exact(&mut len)?;
+    let len = u32::from_be_bytes(len) as usize;
+    if len > max {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "frame too large",
@@ -79,7 +102,13 @@ pub fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, Vec<u8>)>> {
     }
     let mut p = vec![0u8; len];
     r.read_exact(&mut p)?;
-    Ok(Some((head[0], p)))
+    Ok((kind, p))
+}
+
+/// How long a read may wait from here on (`None`: for ever). An error means that the client
+/// is gone, which the next read says too.
+fn read_wait(conn: &UnixStream, wait: Option<Duration>) {
+    let _ = conn.set_read_timeout(wait);
 }
 
 #[derive(Default)]
@@ -126,6 +155,12 @@ impl StillCache {
         let fresh = s
             .captured_mono
             .is_some_and(|t| now.saturating_sub(t) < 1_000_000);
+        if camera == Camera::Rear && self.shared.rear_absent.load(Ordering::Relaxed) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "rear camera not connected",
+            ));
+        }
         if !fresh {
             let bytes = self.jpeg.lock().expect("jpeg").encode(camera, size)?;
             s.counter += 1;
@@ -158,6 +193,12 @@ pub struct Ctx {
     pub live: Arc<LiveHub>,
     /// Stills.
     pub stills: Arc<StillCache>,
+    /// Bench runs only (`run --lab-card-stall`): the card stalls `lab_card_stall` asks for.
+    /// `None` everywhere else, and the op then answers `unavailable`.
+    pub lab_stall: Option<Arc<crate::storage::LabStall>>,
+    /// Bench runs only, as `lab_stall`: the switches `lab_tune` shows and sets
+    /// ([`crate::tune::TUNE`]). `None` everywhere else: `unavailable`.
+    pub lab_tune: Option<&'static crate::tune::Tune>,
 }
 
 /// Opens the socket to a group (`run --socket-group dtt-ctl`): mode 0660 and that group, so
@@ -186,6 +227,15 @@ pub struct Server {
     pub path: PathBuf,
 }
 
+/// One of the [`MAX_CONNECTIONS`]: given back when its thread ends, or was never started.
+struct Slot(Arc<AtomicUsize>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 impl Server {
     /// Binds and serves in background threads.
     pub fn start(path: &Path, ctx: Ctx) -> io::Result<Self> {
@@ -197,7 +247,11 @@ impl Server {
             .name("ipc-accept".into())
             .spawn(move || {
                 for conn in listener.incoming() {
-                    let Ok(mut conn) = conn else { continue };
+                    let Ok(mut conn) = conn else {
+                        // No descriptor left, say: not in a loop at full speed.
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    };
                     if active.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
                         let _ = write_frame(
                             &mut conn,
@@ -207,15 +261,18 @@ impl Server {
                         continue;
                     }
                     active.fetch_add(1, Ordering::Relaxed);
+                    let slot = Slot(active.clone());
                     let ctx = ctx.clone();
-                    let active = active.clone();
-                    let _ = std::thread::Builder::new()
+                    let spawned = std::thread::Builder::new()
                         .name("ipc-conn".into())
                         .stack_size(256 * 1024)
                         .spawn(move || {
+                            let _slot = slot;
                             let _ = serve(conn, &ctx);
-                            active.fetch_sub(1, Ordering::Relaxed);
                         });
+                    if let Err(e) = spawned {
+                        eprintln!("recorderd: socket: connection thread: {e}");
+                    }
                 }
             })?;
         Ok(Self {
@@ -254,7 +311,7 @@ fn owned_sections(status: &Value) -> Value {
 /// Sends a command to the engine and waits for its reply.
 fn engine_call(ctx: &Ctx, cmd: Command) -> Value {
     let (rtx, rrx) = mpsc::channel();
-    if ctx.tx.send(Input::Command(cmd, rtx)).is_err() {
+    if !send_now(&ctx.tx, Input::Command(cmd, rtx)) {
         return err("unavailable", "Recorder is stopping.");
     }
     rrx.recv_timeout(Duration::from_secs(30))
@@ -262,20 +319,17 @@ fn engine_call(ctx: &Ctx, cmd: Command) -> Value {
 }
 
 fn serve(mut conn: UnixStream, ctx: &Ctx) -> io::Result<()> {
-    let mut first = [0u8; 1];
-    match conn.read_exact(&mut first) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-        Err(e) => return Err(e),
-    }
-    if first[0] == K_REQUEST {
-        let mut rest = io::Cursor::new(first).chain(&conn);
-        let Some(frame) = read_frame(&mut rest)? else {
-            return Ok(());
-        };
-        serve_framed(conn, ctx, Some(frame))
+    // There are few connections: one that sends nothing, or takes nothing, does not keep its
+    // place from the others.
+    let _ = conn.set_write_timeout(Some(WRITE_WAIT));
+    read_wait(&conn, Some(REQUEST_WAIT));
+    let Some(first) = first_byte(&mut conn)? else {
+        return Ok(());
+    };
+    if first == K_REQUEST {
+        serve_framed(conn, ctx, first)
     } else {
-        serve_lines(conn, ctx, first[0])
+        serve_lines(conn, ctx, first)
     }
 }
 
@@ -301,7 +355,13 @@ fn write_line(conn: &mut UnixStream, v: &Value) -> io::Result<()> {
 fn serve_lines(mut conn: UnixStream, ctx: &Ctx, first: u8) -> io::Result<()> {
     use io::BufRead as _;
     let mut reader = io::BufReader::new(io::Cursor::new([first]).chain(conn.try_clone()?));
+    let mut begun = true;
     loop {
+        if !std::mem::take(&mut begun) && reader.buffer().is_empty() {
+            read_wait(&conn, None);
+            reader.fill_buf()?;
+            read_wait(&conn, Some(REQUEST_WAIT));
+        }
         let mut line = Vec::new();
         (&mut reader)
             .take(MAX_LINE as u64 + 1)
@@ -321,11 +381,11 @@ fn serve_lines(mut conn: UnixStream, ctx: &Ctx, first: u8) -> io::Result<()> {
         let by = Some("shell".to_owned());
         let reply = match (cmd, arg.trim()) {
             ("status", "") => {
-                let r = engine_call(ctx, Command::Status);
+                let r = engine_call(ctx, Command::Status { detail: false });
                 if r.get("error").is_some() {
                     line_reply(&r)
                 } else {
-                    json!({"ok": true, "data": owned_sections(&r["status"])})
+                    json!({"ok": true, "data": owned_sections(&r["status"]), "display": r["display"]})
                 }
             }
             ("subscribe", "") => return subscribe_lines(conn, ctx),
@@ -353,7 +413,7 @@ fn serve_lines(mut conn: UnixStream, ctx: &Ctx, first: u8) -> io::Result<()> {
             ("video", layout) => match serde_json::from_value(json!(layout)) {
                 Ok(layout) => line_reply(&engine_call(ctx, Command::Video { layout })),
                 Err(_) => json!({"ok": false, "error": "invalid_value",
-                                 "message": "video front+rear, front+rear-high, front, rear or off"}),
+                                 "message": "video front+rear, front+rear-high, front, rear, off or sleep"}),
             },
             _ => json!({"ok": false, "error": "unknown_command"}),
         };
@@ -364,7 +424,7 @@ fn serve_lines(mut conn: UnixStream, ctx: &Ctx, first: u8) -> io::Result<()> {
 fn subscribe_lines(mut conn: UnixStream, ctx: &Ctx) -> io::Result<()> {
     // Subscribe before the snapshot so nothing between them is lost.
     let rx = ctx.bus.subscribe();
-    let st = engine_call(ctx, Command::Status);
+    let st = engine_call(ctx, Command::Status { detail: false });
     write_line(
         &mut conn,
         &json!({"type": "snapshot", "data": owned_sections(&st["status"])}),
@@ -388,18 +448,26 @@ fn subscribe_lines(mut conn: UnixStream, ctx: &Ctx) -> io::Result<()> {
 
 // ---- framed mode --------------------------------------------------------------------------
 
-fn serve_framed(
-    mut conn: UnixStream,
-    ctx: &Ctx,
-    mut first: Option<(u8, Vec<u8>)>,
-) -> io::Result<()> {
+fn serve_framed(mut conn: UnixStream, ctx: &Ctx, first: u8) -> io::Result<()> {
+    let mut first = Some(first);
     loop {
-        let next = match first.take() {
-            Some(f) => Some(f),
-            None => read_frame(&mut conn)?,
+        let kind = match first.take() {
+            Some(kind) => kind,
+            None => {
+                read_wait(&conn, None);
+                let Some(kind) = first_byte(&mut conn)? else {
+                    return Ok(());
+                };
+                read_wait(&conn, Some(REQUEST_WAIT));
+                kind
+            }
         };
-        let Some((kind, payload)) = next else {
-            return Ok(());
+        let (kind, payload) = match rest_of_frame(&mut conn, kind, MAX_REQUEST) {
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                // What follows it cannot be told from its body.
+                return respond(&mut conn, &err("too_large", "Request too large."));
+            }
+            frame => frame?,
         };
         if kind != K_REQUEST {
             respond(&mut conn, &err("bad_request", "Expected a request frame."))?;
@@ -470,6 +538,8 @@ fn serve_framed(
                     )?,
                 }
             }
+            "lab_card_stall" => respond(&mut conn, &lab_card_stall(ctx, &req))?,
+            "lab_tune" => respond(&mut conn, &lab_tune(ctx, &req))?,
             _ => {
                 let reply = match serde_json::from_value::<Command>(req) {
                     Ok(cmd) => engine_call(ctx, cmd),
@@ -481,10 +551,64 @@ fn serve_framed(
     }
 }
 
+/// `lab_card_stall` (README "Card stall on request"): with `ms`, the card writer holds its
+/// next fragment write that long; without, only the counts. Answered here, not by the engine:
+/// the stall is the card writer's, and the engine must not know one is coming.
+fn lab_card_stall(ctx: &Ctx, req: &Value) -> Value {
+    let Some(stall) = &ctx.lab_stall else {
+        return err(
+            "unavailable",
+            "Card stalls are for bench runs: recorderd was not started with --lab-card-stall.",
+        );
+    };
+    match req.get("ms") {
+        None => {}
+        Some(ms) => {
+            let asked = ms
+                .as_u64()
+                .ok_or_else(|| "ms must be a whole number".to_owned())
+                .and_then(|ms| stall.arm(ms).map(|()| ms));
+            match asked {
+                Ok(ms) => eprintln!(
+                    "recorderd: lab card stall: the card writer holds its next write for {ms} ms"
+                ),
+                Err(e) => return err("invalid_value", &e),
+            }
+        }
+    }
+    ok(stall.status())
+}
+
+/// `lab_tune` (README "Switches for the CPU work"): with `set`, sets the switches of that
+/// `KEY=VALUE[,…]` list, all or none; the reply has every switch and the counters. Answered
+/// here: a switch is an atomic, and the engine is not to be woken for it.
+fn lab_tune(ctx: &Ctx, req: &Value) -> Value {
+    let Some(tune) = ctx.lab_tune else {
+        return err(
+            "unavailable",
+            "Switches are set at run time only in bench runs: recorderd was not started with --lab-card-stall.",
+        );
+    };
+    match req.get("set") {
+        None => {}
+        Some(list) => {
+            let set = list
+                .as_str()
+                .ok_or_else(|| "set must be a string: KEY=VALUE[,KEY=VALUE...]".to_owned())
+                .and_then(|list| tune.set(list));
+            match set {
+                Ok(()) => eprintln!("recorderd: lab tune: {}", tune.text()),
+                Err(e) => return err("invalid_value", &e),
+            }
+        }
+    }
+    ok(tune.status())
+}
+
 fn subscribe(mut conn: UnixStream, ctx: &Ctx) -> io::Result<()> {
     let rx = ctx.bus.subscribe();
     respond(&mut conn, &ok(json!({})))?;
-    let st = engine_call(ctx, Command::Status);
+    let st = engine_call(ctx, Command::Status { detail: false });
     write_frame(
         &mut conn,
         K_PUSH,
@@ -522,17 +646,16 @@ fn subscribe(mut conn: UnixStream, ctx: &Ctx) -> io::Result<()> {
 }
 
 fn live(mut conn: UnixStream, ctx: &Ctx, cam: Camera) -> io::Result<()> {
-    let Some(sub) = ctx.live.subscribe(cam) else {
+    let Some(mut sub) = ctx.live.subscribe(cam) else {
         return respond(
             &mut conn,
             &err("too_many_viewers", "Live viewer limit reached."),
         );
     };
     respond(&mut conn, &ok(json!({})))?;
-    conn.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut mux = LiveMuxer::default();
     loop {
-        let msg = match sub.rx.recv_timeout(Duration::from_secs(5)) {
+        let msg = match sub.recv_timeout(Duration::from_secs(5)) {
             Ok(m) => m,
             // No frames for 5 s: the camera stopped delivering.
             Err(RecvTimeoutError::Timeout) => LiveMsg::End("unavailable"),

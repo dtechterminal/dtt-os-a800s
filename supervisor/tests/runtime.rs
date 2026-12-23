@@ -178,8 +178,9 @@ stop_timeout_s = 1
 }
 
 /// `oom_score_adj` is written in the child at spawn, and a service without one gets 0, not the
-/// supervisor's own value (Linux only: /proc; raising the value needs no privilege, so this runs
-/// unprivileged in CI; the supervisor's -1000 needs root and is not tried here).
+/// supervisor's own value (Linux only: /proc). The supervisor's own is 300 here: raising the
+/// value needs no privilege and neither does going back down to 0, unless root set a floor above
+/// that, so this runs unprivileged in CI; the camera's -1000 needs root and is not tried here.
 #[cfg(target_os = "linux")]
 #[test]
 fn oom_score_adj_is_written_at_spawn() {
@@ -190,6 +191,7 @@ fn oom_score_adj_is_written_at_spawn() {
 [supervisor]
 socket = "{sock}"
 cmdline = "/nonexistent"
+oom_score_adj = 300
 
 [[service]]
 name = "high"
@@ -205,7 +207,22 @@ exec = ["/bin/sh", "-c", "cat /proc/self/oom_score_adj > {d}/plain; exec sleep 6
     );
     let cfg = d.join("services.toml");
     std::fs::write(&cfg, conf).unwrap();
-    let _sup = Reap(
+    // The floor: what a process of this user may set itself back to. 0 on a normal system, also
+    // where the test itself was started with a value above 0 (500 on GitHub's runners).
+    let floor = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "echo 300 > /proc/self/oom_score_adj; echo 0 > /proc/self/oom_score_adj; exec cat /proc/self/oom_score_adj",
+        ])
+        .stderr(Stdio::null())
+        .output()
+        .unwrap();
+    let floor: i32 = String::from_utf8(floor.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let sup = Reap(
         Command::new(env!("CARGO_BIN_EXE_dtt-supervisor"))
             .arg("--config")
             .arg(&cfg)
@@ -222,13 +239,10 @@ exec = ["/bin/sh", "-c", "cat /proc/self/oom_score_adj > {d}/plain; exec sleep 6
         read("high").is_some() && read("plain").is_some()
     });
     assert_eq!(read("high").unwrap().trim(), "700");
-    // 0 unless this test already runs above 0 (lowering that needs CAP_SYS_RESOURCE).
-    let own: i32 = std::fs::read_to_string("/proc/self/oom_score_adj")
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    assert_eq!(read("plain").unwrap().trim(), own.max(0).to_string());
+    assert_eq!(read("plain").unwrap().trim(), floor.to_string());
+    // The supervisor kept its own.
+    let own = std::fs::read_to_string(format!("/proc/{}/oom_score_adj", sup.0.id())).unwrap();
+    assert_eq!(own.trim(), floor.max(300).to_string());
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -468,5 +482,273 @@ boot_if_file = "{d}/pending"
     );
     assert_eq!(call(&sock, r#"{"op":"shutdown"}"#)["stopped"], true);
     assert!(sup.0.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// `kill_group_on_exit` (netd): when the service dies on its own its children go too, before it is
+/// started again. Without the flag (a recorder, whose group holds the vendor bring-up's helpers)
+/// they stay.
+#[test]
+fn only_a_flagged_service_takes_its_children_with_it() {
+    let d = tmp("orphan");
+    let sock = d.join("s.sock");
+    let service = |name: &str, flag: &str| {
+        format!(
+            "[[service]]\nname = \"{name}\"\n\
+             exec = [\"/bin/sh\", \"-c\", \"sleep 60 & echo $! >> {}/{name}; wait\"]\n{flag}\n",
+            d.display()
+        )
+    };
+    let conf = format!(
+        "[supervisor]\nsocket = \"{}\"\ncmdline = \"/nonexistent\"\n\n{}{}",
+        sock.display(),
+        service("netd", "kill_group_on_exit = true"),
+        service("recorder", ""),
+    );
+    let cfg = d.join("services.toml");
+    std::fs::write(&cfg, conf).unwrap();
+    let mut sup = Reap(
+        Command::new(env!("CARGO_BIN_EXE_dtt-supervisor"))
+            .arg("--config")
+            .arg(&cfg)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_socket(&sock);
+    let children = |n: &str| -> Vec<i64> {
+        std::fs::read_to_string(d.join(n))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.parse().ok())
+            .collect()
+    };
+    for (name, survives) in [("netd", false), ("recorder", true)] {
+        wait_for("first child", || children(name).len() == 1);
+        let pid = svc(&call(&sock, r#"{"op":"status"}"#), name)["pid"]
+            .as_i64()
+            .unwrap();
+        // SAFETY: kills the service process alone, not its group.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        wait_for("started again", || children(name).len() == 2);
+        let c = children(name);
+        // A killed child is gone once reaped: by the supervisor on Linux, by init on macOS.
+        if !survives {
+            wait_for("old child gone", || !alive(c[0]));
+        }
+        assert_eq!(alive(c[0]), survives, "{name}");
+        assert!(alive(c[1]), "{name}: the new child runs");
+    }
+    assert_eq!(call(&sock, r#"{"op":"shutdown"}"#)["stopped"], true);
+    assert!(sup.0.wait().unwrap().success());
+    // SAFETY: the child the recorder left behind.
+    unsafe { libc::kill(children("recorder")[0] as i32, libc::SIGKILL) };
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Slow clients of the control socket cannot stop the main loop: one that sends a byte now and
+/// then, and several that connect and send nothing, while the watchdog is petted and a real
+/// request is answered.
+#[test]
+fn slow_clients_do_not_hold_the_loop() {
+    let d = tmp("slow");
+    let sock = d.join("s.sock");
+    let dog = d.join("watchdog");
+    std::fs::write(&dog, "").unwrap();
+    let cfg = d.join("services.toml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "[supervisor]\nsocket = \"{}\"\ncmdline = \"/nonexistent\"\nwatchdog = \"{}\"\nwatchdog_interval_s = 1\n",
+            sock.display(),
+            dog.display()
+        ),
+    )
+    .unwrap();
+    let mut sup = Reap(
+        Command::new(env!("CARGO_BIN_EXE_dtt-supervisor"))
+            .arg("--config")
+            .arg(&cfg)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_socket(&sock);
+    let pets = || std::fs::metadata(&dog).unwrap().len();
+    let trickle = {
+        let mut s = UnixStream::connect(&sock).unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..5 {
+                if s.write_all(b" ").is_err() {
+                    break; // dropped by the supervisor
+                }
+                std::thread::sleep(Duration::from_millis(900));
+            }
+        })
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    let before = pets();
+    std::thread::sleep(Duration::from_millis(3500));
+    assert!(pets() >= before + 2, "{before} pets, then {}", pets());
+    trickle.join().unwrap();
+
+    let silent: Vec<_> = (0..4)
+        .map(|_| UnixStream::connect(&sock).unwrap())
+        .collect();
+    std::thread::sleep(Duration::from_millis(300));
+    let before = pets();
+    std::thread::sleep(Duration::from_millis(3000));
+    assert!(pets() >= before + 2, "{before} pets, then {}", pets());
+    drop(silent);
+    // A request in two parts within the time still counts.
+    let mut s = UnixStream::connect(&sock).unwrap();
+    s.write_all(b"{\"op\":").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    s.write_all(b"\"status\"}\n").unwrap();
+    let mut line = String::new();
+    BufReader::new(&s).read_line(&mut line).unwrap();
+    assert!(line.contains("\"ok\":true"), "{line}");
+    assert_eq!(call(&sock, r#"{"op":"shutdown"}"#)["stopped"], true);
+    assert!(sup.0.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The log store (supervisor/README.md "Logs"): every service's output and the supervisor's
+/// own, redacted, in RAM and in the store; a failure is written soon; shutdown writes the rest;
+/// each boot has its own files and only `keep_boots` stay; a supervisor started again in the
+/// same boot carries on with that boot's files.
+#[test]
+fn log_store_keeps_service_output() {
+    let d = tmp("log");
+    let sock = d.join("s.sock");
+    let ram = d.join("ram");
+    let store = d.join("store");
+    let secrets = d.join("hostapd.conf");
+    std::fs::write(
+        &secrets,
+        "interface=wlan0\nwpa_passphrase=k7m2p-9x4qr-ab3cd\n",
+    )
+    .unwrap();
+    // netd could leave a FIFO in its directory: the log writer must not wait for it.
+    let fifo = d.join("state.json");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let conf = format!(
+        r#"
+[supervisor]
+socket = "{sock}"
+cmdline = "/nonexistent"
+
+[supervisor.log]
+ram_dir = "{ram}"
+keep_boots = 2
+fallback_after_s = 0
+secret_files = ["{fifo}", "{secrets}"]
+
+[[supervisor.log.store]]
+dir = "{store}"
+boot_kb = 64
+total_kb = 256
+hour_kb = 64
+flush_s = 3600
+urgent_s = 0
+
+[[service]]
+name = "talker"
+exec = ["/bin/sh", "-c", "echo 'hello from talker'; echo 'joined with k7m2p-9x4qr-ab3cd'; echo '$GPRMC,081836.00,A,5231.2004,N,01324.2972,E,23.45,084.4,181226,,,A*6C' >&2; exec sleep 60"]
+
+[[service]]
+name = "crasher"
+exec = ["/bin/sh", "-c", "echo 'about to fail'; exit 3"]
+restart = "never"
+"#,
+        sock = sock.display(),
+        ram = ram.display(),
+        store = store.display(),
+        fifo = fifo.display(),
+        secrets = secrets.display(),
+    );
+    let cfg = d.join("services.toml");
+    std::fs::write(&cfg, conf).unwrap();
+    // The store files of one boot, in order.
+    let boot = |n: usize| {
+        let mut v: Vec<_> = std::fs::read_dir(&store)
+            .map(|r| {
+                r.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.to_string_lossy().contains(&format!("boot-{n:05}-")))
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v.iter()
+            .map(|p| std::fs::read_to_string(p).unwrap_or_default())
+            .collect::<String>()
+    };
+    let count = |text: &str, what: &str| text.matches(what).count();
+    // Runs the supervisor for the `nth` time in boot `n`, and returns that boot's store.
+    let run = |n: usize, nth: usize| {
+        let mut sup = Reap(
+            Command::new(env!("CARGO_BIN_EXE_dtt-supervisor"))
+                .arg("--config")
+                .arg(&cfg)
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        wait_socket(&sock);
+        // The crash is urgent: in the store well before flush_s.
+        wait_for("crash in the store", || {
+            let s = boot(n);
+            count(&s, "crasher: about to fail") == nth && count(&s, "crasher exited") == nth
+        });
+        wait_for("talker in RAM", || {
+            let s = std::fs::read_to_string(ram.join("current.log")).unwrap_or_default();
+            count(&s, "talker: hello from talker") == nth
+        });
+        assert_eq!(call(&sock, r#"{"op":"shutdown"}"#)["stopped"], true);
+        assert!(sup.0.wait().unwrap().success());
+        let s = boot(n);
+        for line in [
+            "talker: hello from talker",
+            "talker: joined with [secret]",
+            "talker: $GPRMC,081836.00,A,,,,,23.45,084.4,181226,,,A*--",
+            "supervisor: dtt-supervisor: all services stopped",
+        ] {
+            assert_eq!(count(&s, line), nth, "{line}: {s}");
+        }
+        assert!(!s.contains("k7m2p"), "{s}");
+        assert_eq!(count(&s, "# dtt-log boot"), 1, "{s}");
+        s
+    };
+    for n in 1..=3 {
+        // A new boot has an empty tmpfs. (Linux's boot_id stays the same all through the test:
+        // with the RAM files left there, this is a restart in the same boot, below.)
+        let _ = std::fs::remove_dir_all(&ram);
+        run(n, 1);
+    }
+    // Three boots, two kept.
+    let kept = || {
+        let names = std::fs::read_dir(&store).unwrap().flatten();
+        let boots: std::collections::BTreeSet<String> = names
+            .map(|e| e.file_name().to_string_lossy()[..10].to_owned())
+            .collect();
+        boots.into_iter().collect::<Vec<_>>()
+    };
+    assert_eq!(kept(), ["boot-00002", "boot-00003"]);
+    // init started the supervisor again: the same boot goes on, with nothing lost of either
+    // run. (macOS has no boot_id: every start is a new boot there.)
+    if cfg!(target_os = "linux") {
+        let before = boot(3);
+        let s = run(3, 2);
+        assert!(s.starts_with(&before), "{before}\n---\n{s}");
+        assert_eq!(count(&s, "supervisor restarted in the same boot"), 1, "{s}");
+        assert_eq!(kept(), ["boot-00002", "boot-00003"]);
+    }
     let _ = std::fs::remove_dir_all(&d);
 }

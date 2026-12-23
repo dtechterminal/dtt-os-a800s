@@ -8,7 +8,6 @@ import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -21,6 +20,7 @@ import dtt.a800s.camera.logic.VoiceChoice
 import dtt.a800s.ui.common.CardGroup
 import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.InfoRow
+import dtt.a800s.ui.common.PressTextButton
 import dtt.a800s.ui.common.SectionTitle
 import dtt.a800s.ui.common.SubScreen
 import dtt.a800s.ui.common.rememberUserGate
@@ -47,7 +47,7 @@ fun CameraVoiceScreen(vm: CameraVoiceViewModel, back: () -> Unit) {
         ui.message?.let { m ->
             Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(m, Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = vm::messageShown) { Text("OK") }
+                PressTextButton(onClick = vm::messageShown) { Text("OK") }
             }
         }
         when {

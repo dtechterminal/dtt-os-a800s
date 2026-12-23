@@ -13,16 +13,17 @@ use dtt_core::media::Camera;
 
 use super::{
     AccessUnit, AudioCodec, AudioConfig, AudioFrame, AudioSource, Clock, EncoderControl, GpsPort,
-    JpegEncoder, JpegSize, MotionSample, MotionSensor, Pmu, PmuEvent, Space, Storage, StreamId,
-    StreamInfo, VideoLayout, VideoOut, VideoSource,
+    JpegEncoder, JpegSize, MotionSample, MotionSensor, OverlayFrame, Pmu, PmuEvent, Space, Storage,
+    StreamId, StreamInfo, VideoLayout, VideoOut, VideoSource,
 };
 use crate::h265;
+use crate::nalus::NalUnits;
 
 /// ffmpeg used to make test media (`FFMPEG` overrides).
 pub fn ffmpeg() -> PathBuf {
     std::env::var_os("FFMPEG")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/opt/homebrew/bin/ffmpeg"))
+        .unwrap_or_else(|| PathBuf::from("ffmpeg"))
 }
 
 /// ffprobe next to ffmpeg (`FFPROBE` overrides).
@@ -39,9 +40,8 @@ pub struct SimClock {
     now: AtomicU64,
     utc_minus_mono: AtomicI64,
     valid: AtomicBool,
-    /// The last offset the engine handed over (not applied: simulated time is UTC).
-    local_offset_s: AtomicI64,
-    boot_id: String,
+    /// Clock steps made with [`Clock::set_utc_us`] (GPS).
+    steps: AtomicU64,
 }
 
 impl SimClock {
@@ -51,20 +51,13 @@ impl SimClock {
             now: AtomicU64::new(0),
             utc_minus_mono: AtomicI64::new(start_utc_s * 1_000_000),
             valid: AtomicBool::new(valid),
-            local_offset_s: AtomicI64::new(0),
-            boot_id: "sim-boot".into(),
+            steps: AtomicU64::new(0),
         }
     }
 
-    /// The same clock in another boot.
-    pub fn with_boot_id(mut self, boot_id: &str) -> Self {
-        boot_id.clone_into(&mut self.boot_id);
-        self
-    }
-
-    /// The offset last set with [`Clock::set_local_offset_s`].
-    pub fn local_offset_s(&self) -> i64 {
-        self.local_offset_s.load(Ordering::Relaxed)
+    /// How often the clock was stepped.
+    pub fn steps(&self) -> u64 {
+        self.steps.load(Ordering::Relaxed)
     }
 
     /// Advances monotonic time (never backwards).
@@ -90,35 +83,34 @@ impl Clock for SimClock {
         self.utc_minus_mono
             .store(utc_us - mono_us as i64, Ordering::Relaxed);
         self.valid.store(true, Ordering::Relaxed);
+        self.steps.fetch_add(1, Ordering::Relaxed);
         true
-    }
-
-    fn set_local_offset_s(&self, offset_s: i64) {
-        self.local_offset_s.store(offset_s, Ordering::Relaxed);
-    }
-
-    fn boot_id(&self) -> Option<String> {
-        Some(self.boot_id.clone())
     }
 }
 
-/// The system clocks (`CLOCK_MONOTONIC` and the system clock, which holds local wall time once
-/// camweb has set it: UTC is it minus the offset); for the real camera.
+/// The system clocks (`CLOCK_MONOTONIC` and the system clock, which holds UTC: docs/CONTRACTS.md
+/// "Camera clock"); for the real camera.
 pub struct SystemClock {
     start: std::time::Instant,
-    local_offset_s: AtomicI64,
-    boot_id: Option<String>,
+    /// The RTC [`Clock::set_utc_us`] writes too (`None`: only the system clock).
+    rtc: Option<PathBuf>,
 }
 
 impl Default for SystemClock {
     fn default() -> Self {
         Self {
             start: std::time::Instant::now(),
-            local_offset_s: AtomicI64::new(0),
-            boot_id: std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
-                .ok()
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty()),
+            rtc: None,
+        }
+    }
+}
+
+impl SystemClock {
+    /// A clock whose steps also write `rtc` (`/dev/rtc0` on the camera).
+    pub fn with_rtc(rtc: PathBuf) -> Self {
+        Self {
+            rtc: Some(rtc),
+            ..Self::default()
         }
     }
 }
@@ -129,30 +121,33 @@ impl Clock for SystemClock {
     }
 
     fn utc_us_at(&self, mono_us: u64) -> i64 {
-        let now_local = std::time::SystemTime::now()
+        let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_micros() as i64);
-        now_local
-            - self.local_offset_s.load(Ordering::Relaxed) * 1_000_000
-            - (self.mono_us() as i64 - mono_us as i64)
+        now - (self.mono_us() as i64 - mono_us as i64)
     }
 
     fn valid(&self) -> bool {
-        // The camera has no RTC backup: before 2024 the clock was never set (API.md §2.2).
-        self.utc_us_at(self.mono_us()) > 1_704_067_200_000_000
+        self.utc_us_at(self.mono_us()) > dtt_core::clock::VALID_AFTER_S * 1_000_000
     }
 
-    fn set_utc_us(&self, _mono_us: u64, _utc_us: i64) -> bool {
-        // settimeofday needs CAP_SYS_TIME; wired up with the init system (not in this crate).
-        false
-    }
-
-    fn set_local_offset_s(&self, offset_s: i64) {
-        self.local_offset_s.store(offset_s, Ordering::Relaxed);
-    }
-
-    fn boot_id(&self) -> Option<String> {
-        self.boot_id.clone()
+    fn set_utc_us(&self, mono_us: u64, utc_us: i64) -> bool {
+        // The instant `mono_us` is `utc_us`: now is that plus what has passed since.
+        let now = utc_us + (self.mono_us() as i64 - mono_us as i64);
+        let Some(rtc) = &self.rtc else {
+            return false;
+        };
+        match crate::sys::set_system_utc(now, rtc) {
+            Ok(None) => true,
+            Ok(Some(e)) => {
+                eprintln!("recorderd: clock set; RTC {}: {e}", rtc.display());
+                true
+            }
+            Err(e) => {
+                eprintln!("recorderd: cannot set the clock: {e}");
+                false
+            }
+        }
     }
 }
 
@@ -188,7 +183,9 @@ fn run_ffmpeg(args: &[&str]) -> io::Result<()> {
 }
 
 /// Encodes an Annex-B H.265 elementary stream like the VENC output: 1 s GOP, no B-frames,
-/// parameter sets repeated before every key frame.
+/// parameter sets repeated before every key frame, every key frame an IDR (closed GOPs: with
+/// open GOPs the key frames are CRAs whose POC runs on, and a dropped GOP across the looped
+/// file's start reads as a duplicate POC to a decoder).
 pub fn make_h265(spec: &VideoSpec, out: &Path) -> io::Result<()> {
     if out.exists() {
         return Ok(());
@@ -198,7 +195,7 @@ pub fn make_h265(spec: &VideoSpec, out: &Path) -> io::Result<()> {
         spec.pattern, spec.width, spec.height, spec.fps
     );
     let params = format!(
-        "keyint={0}:min-keyint={0}:bframes=0:repeat-headers=1:scenecut=0:log-level=error",
+        "keyint={0}:min-keyint={0}:bframes=0:repeat-headers=1:scenecut=0:open-gop=0:log-level=error",
         spec.fps
     );
     let tmp = out.with_extension(format!("{}.tmp.h265", dtt_core::encoding::random_id()));
@@ -351,7 +348,7 @@ pub fn access_units(stream: &[u8]) -> Vec<(bool, Vec<u8>)> {
 /// Replays an H.265 file in a loop with timestamps at the nominal frame rate.
 pub struct FileVideoSource {
     info: StreamInfo,
-    aus: Arc<Vec<(bool, Vec<u8>)>>,
+    aus: Vec<(bool, NalUnits)>,
     i: usize,
     frame: u64,
     end_us: u64,
@@ -370,7 +367,10 @@ impl FileVideoSource {
         duration_us: u64,
     ) -> io::Result<Self> {
         let bytes = std::fs::read(path)?;
-        let aus = access_units(&bytes);
+        let aus: Vec<(bool, NalUnits)> = access_units(&bytes)
+            .into_iter()
+            .map(|(key, data)| (key, data.into()))
+            .collect();
         let (width, height) = aus
             .iter()
             .find(|a| a.0)
@@ -389,7 +389,7 @@ impl FileVideoSource {
                 width,
                 height,
             },
-            aus: Arc::new(aus),
+            aus,
             i: 0,
             frame: 0,
             end_us: start_us + duration_us,
@@ -730,6 +730,69 @@ pub struct SimStorage {
     pub present: Arc<AtomicBool>,
     /// A test quota, as `--sd-quota-mb` gives the real card.
     pub quota: Arc<crate::storage::Quota>,
+    /// Whether `format_sd` formats the whole card (the camera's `/mnt/mmc`); off: a folder
+    /// on a card, as in a lab run.
+    pub whole_card: Arc<AtomicBool>,
+    /// What the next format does: `None` succeeds, `Some(msg)` fails with `msg`, the card
+    /// left as it was.
+    pub format_error: Arc<Mutex<Option<String>>>,
+    /// The volume labels of the formats so far.
+    pub formats: Arc<Mutex<Vec<String>>>,
+    /// Told every step of the card writer ([`Storage::card_step`]), on the thread that does
+    /// the card I/O: a test models a power cut with it.
+    pub on_step: Arc<Mutex<Option<StepHook>>>,
+    /// The names of the threads that asked for the card's space, in order (`statvfs` on
+    /// the camera, which waits for the FAT: only the card writer may ask).
+    pub space_readers: Arc<Mutex<Vec<String>>>,
+}
+
+/// What [`SimStorage::on_step`] calls.
+pub type StepHook = Box<dyn FnMut(&super::CardStep<'_>) + Send>;
+
+/// The regular files this process has open under `root`: what makes the camera's unmount
+/// before a format fail with `EBUSY` (it is not lazy).
+pub fn open_files_under(root: &Path) -> Vec<PathBuf> {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+    let mut open = Vec::new();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let dir = if cfg!(target_os = "linux") {
+            "/proc/self/fd"
+        } else {
+            "/dev/fd"
+        };
+        let fds: Vec<i32> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().to_string_lossy().parse().ok())
+            .collect();
+        for fd in fds {
+            // SAFETY: fstat only writes the zeroed struct it is given; a descriptor that has
+            // been closed since the listing gives an error.
+            let regular = unsafe {
+                let mut st: libc::stat = std::mem::zeroed();
+                libc::fstat(fd, &mut st) == 0 && (st.st_mode & libc::S_IFMT) == libc::S_IFREG
+            };
+            if !regular {
+                continue;
+            }
+            #[cfg(target_os = "linux")]
+            let path = std::fs::read_link(format!("/proc/self/fd/{fd}")).ok();
+            #[cfg(target_os = "macos")]
+            let path = {
+                let mut buf = [0u8; libc::PATH_MAX as usize];
+                // SAFETY: F_GETPATH writes at most PATH_MAX bytes, NUL-terminated, into buf.
+                let ok = unsafe { libc::fcntl(fd, libc::F_GETPATH, buf.as_mut_ptr()) } == 0;
+                let len = buf.iter().position(|b| *b == 0).unwrap_or(0);
+                ok.then(|| PathBuf::from(String::from_utf8_lossy(&buf[..len]).into_owned()))
+            };
+            if let Some(p) = path.filter(|p| p.starts_with(&root)) {
+                open.push(p);
+            }
+        }
+    }
+    open
 }
 
 impl SimStorage {
@@ -741,6 +804,11 @@ impl SimStorage {
             latency_ms: Arc::new(AtomicU64::new(0)),
             present: Arc::new(AtomicBool::new(true)),
             quota: Arc::default(),
+            whole_card: Arc::default(),
+            format_error: Arc::default(),
+            formats: Arc::default(),
+            on_step: Arc::default(),
+            space_readers: Arc::default(),
         }
     }
 
@@ -757,6 +825,8 @@ impl Storage for SimStorage {
     }
 
     fn space(&self) -> io::Result<Space> {
+        let name = std::thread::current().name().unwrap_or("?").to_owned();
+        self.space_readers.lock().expect("space readers").push(name);
         let used = crate::storage::dir_bytes(&self.root);
         let space = Space {
             total_bytes: self.capacity,
@@ -777,10 +847,52 @@ impl Storage for SimStorage {
         self.present.load(Ordering::Relaxed)
     }
 
+    fn whole_card(&self) -> bool {
+        self.whole_card.load(Ordering::Relaxed)
+    }
+
+    /// As on the camera: the card goes away for a moment, comes back empty. And as there, a
+    /// file still open on it makes the unmount, and with it the format, fail.
+    fn format(&self, label: &str) -> io::Result<()> {
+        let open = open_files_under(&self.root);
+        if !open.is_empty() {
+            return Err(io::Error::other(format!(
+                "umount: Device or resource busy ({} open: {})",
+                open.len(),
+                open[0].display()
+            )));
+        }
+        self.present.store(false, Ordering::Relaxed);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let failed = self.format_error.lock().unwrap().take();
+        if failed.is_none() {
+            for e in std::fs::read_dir(&self.root)?.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    std::fs::remove_dir_all(&p)?;
+                } else {
+                    std::fs::remove_file(&p)?;
+                }
+            }
+            self.formats.lock().unwrap().push(label.to_owned());
+        }
+        self.present.store(true, Ordering::Relaxed);
+        match failed {
+            Some(msg) => Err(io::Error::other(msg)),
+            None => Ok(()),
+        }
+    }
+
     fn after_write(&self, _bytes: usize) {
         let ms = self.latency_ms.load(Ordering::Relaxed);
         if ms > 0 {
             std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
+
+    fn card_step(&self, step: &super::CardStep<'_>) {
+        if let Some(hook) = self.on_step.lock().unwrap().as_mut() {
+            hook(step);
         }
     }
 }
@@ -794,6 +906,14 @@ pub struct SimEncoderControl {
     pub rates: Arc<Mutex<Vec<(StreamId, u32, u32)>>>,
     /// `restart` calls.
     pub restarts: Arc<Mutex<Vec<StreamId>>>,
+    /// `tune` calls.
+    pub tunes: Arc<Mutex<Vec<super::CameraTuning>>>,
+    /// What the next `tune` fails with (setting id, reason).
+    pub tune_fails: Arc<Mutex<Option<(String, String)>>>,
+    /// `overlay` frames.
+    pub overlays: Arc<Mutex<Vec<OverlayFrame>>>,
+    /// `overlay_speed` calls.
+    pub speeds: Arc<Mutex<Vec<Option<f64>>>>,
 }
 
 impl EncoderControl for SimEncoderControl {
@@ -809,6 +929,24 @@ impl EncoderControl for SimEncoderControl {
         self.restarts.lock().expect("restarts").push(stream);
         Ok(())
     }
+
+    fn tune(&mut self, t: &super::CameraTuning) -> Vec<(String, String)> {
+        self.tunes.lock().expect("tunes").push(*t);
+        self.tune_fails
+            .lock()
+            .expect("tune fails")
+            .take()
+            .into_iter()
+            .collect()
+    }
+
+    fn overlay(&mut self, f: &OverlayFrame) {
+        self.overlays.lock().expect("overlays").push(*f);
+    }
+
+    fn overlay_speed(&mut self, speed_mps: Option<f64>) {
+        self.speeds.lock().expect("speeds").push(speed_mps);
+    }
 }
 
 // ---- display ----------------------------------------------------------------------------
@@ -818,11 +956,17 @@ impl EncoderControl for SimEncoderControl {
 pub struct SimVideoOut {
     /// Layouts shown, in order.
     pub shown: Arc<Mutex<Vec<VideoLayout>>>,
+    /// What [`VideoOut::health`] reports (tests set a stall).
+    pub health: Arc<Mutex<Option<super::panel::DisplayHealth>>>,
 }
 
 impl VideoOut for SimVideoOut {
     fn show(&mut self, layout: VideoLayout) -> io::Result<()> {
         self.shown.lock().expect("shown").push(layout);
         Ok(())
+    }
+
+    fn health(&self) -> Option<super::panel::DisplayHealth> {
+        self.health.lock().expect("health").clone()
     }
 }

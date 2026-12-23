@@ -38,7 +38,7 @@ impl VideoSource for Burst {
             stream: StreamId::FRONT_MAIN,
             pts_us: u64::from(100 - self.left) * 33_333,
             key: false,
-            data: vec![0; AU],
+            data: vec![0; AU].into(),
         }))
     }
 }
@@ -54,6 +54,7 @@ fn media_waits_in_the_queue_until_the_engine_runs() {
         })],
         None,
         &tx,
+        None,
     );
     let t0 = Instant::now();
     while !done.load(Ordering::SeqCst) {

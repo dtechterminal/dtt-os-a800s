@@ -77,6 +77,13 @@ pub enum DttError {
         /// Details.
         detail: String,
     },
+    /// The file on the phone cannot be written; the link is fine.
+    File {
+        /// The phone's storage is full.
+        full: bool,
+        /// Details.
+        detail: String,
+    },
 }
 
 impl fmt::Display for DttError {
@@ -111,6 +118,7 @@ impl From<ClientError> for DttError {
             ClientError::NotPaired => Self::NotPaired,
             ClientError::Closed { code, reason } => Self::Closed { code, reason },
             ClientError::InvalidInput(detail) => Self::InvalidInput { detail },
+            ClientError::File { full, detail } => Self::File { full, detail },
         }
     }
 }
@@ -339,6 +347,11 @@ impl DttClient {
         Ok(r?)
     }
 
+    /// `GET /api/v1/diagnostics?boots=` (§19): the camera's redacted diagnostics bundle (ZIP).
+    pub fn diagnostics(&self, boots: Option<u32>) -> Result<Vec<u8>, DttError> {
+        Ok(self.inner.diagnostics(boots)?)
+    }
+
     /// `GET /api/v1/status`.
     pub fn status(&self) -> Result<Status, DttError> {
         Ok(self.inner.status()?)
@@ -407,6 +420,48 @@ impl DttClient {
         }
     }
 
+    /// Downloads the bytes `start..=end` of `path` (to the end without `end`) into the file
+    /// `dest`, each at its own offset: `dest` is created if missing, never shortened, not synced.
+    /// `if_range` is the ETag of the clip index; a file that is no longer that one throws
+    /// `Api(412, file_changed)` and writes nothing.
+    ///
+    /// `listener.on_progress` is called about every 100 ms, also while nothing arrives, with
+    /// the offset reached in `bytes_done` (total and ETag once the camera has answered).
+    /// Returning `false` ends the download at once; the result then has fewer bytes than asked
+    /// for.
+    pub fn download_range_to_file(
+        &self,
+        path: String,
+        dest: String,
+        start: u64,
+        end: Option<u64>,
+        if_range: Option<String>,
+        listener: Arc<dyn TransferListener>,
+    ) -> Result<client::DownloadInfo, DttError> {
+        let mut failure = None;
+        let mut progress = listener_fn(&*listener, &mut failure);
+        let out = self.inner.download_range_to_file(
+            &path,
+            Path::new(&dest),
+            start,
+            end,
+            if_range.as_deref(),
+            &mut progress,
+        );
+        drop(progress);
+        match failure {
+            Some(e) => Err(e),
+            None => Ok(out?),
+        }
+    }
+
+    /// `GET /api/v1/index/{path}` (feature `clip_index`): where the fragments of a recording
+    /// are. Throws `Api(422, not_fragmented)` for a clip without fragments, `Api(503, sd_busy)`
+    /// while the recorder needs the card.
+    pub fn clip_index(&self, path: String) -> Result<media::ClipIndex, DttError> {
+        Ok(self.inner.clip_index(&path)?)
+    }
+
     /// `POST /api/v1/moments`.
     pub fn mark(
         &self,
@@ -444,14 +499,17 @@ impl DttClient {
         Ok(serde_json::Value::Object(applied).to_string())
     }
 
-    /// `PUT /api/v1/time`.
+    /// `PUT /api/v1/time`, with the phone's country when known (the camera's anti-flicker).
     pub fn set_time(
         &self,
         utc: String,
         utc_offset_s: i64,
         source: String,
+        country: Option<String>,
     ) -> Result<client::TimeSet, DttError> {
-        Ok(self.inner.set_time(&utc, utc_offset_s, &source)?)
+        Ok(self
+            .inner
+            .set_time_in(&utc, utc_offset_s, &source, country.as_deref())?)
     }
 
     /// Opens the events socket with the live `performance` frames (API.md §17.2).
@@ -675,7 +733,11 @@ impl DttClient {
 
     /// `POST /api/v1/actions/{name}`. `confirm` is required for `FORMAT_SD` and
     /// `FACTORY_RESET` (409 `confirm_required` otherwise).
-    pub fn action(&self, action: client::CameraAction, confirm: bool) -> Result<(), DttError> {
+    pub fn action(
+        &self,
+        action: client::CameraAction,
+        confirm: bool,
+    ) -> Result<client::ActionResult, DttError> {
         Ok(self.inner.action(action, confirm)?)
     }
 
@@ -939,6 +1001,19 @@ pub fn cursor_on_message(cursor: ResumeCursor, message: EventMessage) -> CursorU
 }
 
 /// Reconnect delay in milliseconds after `attempt` failures (1, 2, 4, 8, then 15 s).
+/// Redacts free text (log lines) with the shared rules and these known secrets
+/// (`dtt_core::redact`, docs/DIAGNOSTICS.md): what the app's "Report a problem" shares.
+#[uniffi::export]
+pub fn redact_text(text: String, secrets: Vec<String>) -> String {
+    crate::redact::Redactor::with_secrets(secrets).text(&text)
+}
+
+/// Redacts a JSON or JSON-lines document by key and value; anything else as text.
+#[uniffi::export]
+pub fn redact_json_text(text: String, secrets: Vec<String>) -> String {
+    crate::redact::Redactor::with_secrets(secrets).json_text(&text)
+}
+
 #[uniffi::export]
 pub fn reconnect_delay_ms(attempt: u32) -> u64 {
     events::reconnect_delay(attempt).as_millis() as u64

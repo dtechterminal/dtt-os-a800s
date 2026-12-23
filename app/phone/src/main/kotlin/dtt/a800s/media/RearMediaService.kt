@@ -2,7 +2,6 @@ package dtt.a800s.media
 
 import android.os.Bundle
 import android.os.Looper
-import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
@@ -34,6 +33,7 @@ import dtt.a800s.car.LastImpact
 import dtt.a800s.car.RearViewPolicy
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Want
+import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +49,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import dtt.a800s.car.LiveBridgeProvider
+import dtt.a800s.live.holdingWifiForLive
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.async
@@ -194,7 +195,7 @@ class RearMediaService : MediaLibraryService() {
      */
     private suspend fun playCamera(side: CameraSide) {
         val conn = container.connection
-        val live = LiveArt(container.repository)
+        val live = LiveArt(container.repository.holdingWifiForLive(container.liveWifi, "media card"))
         var attempt = 0
         while (true) {
             if (conn.connection.value !is ConnectionState.Connected) {
@@ -225,10 +226,10 @@ class RearMediaService : MediaLibraryService() {
                 failure = null
                 lastArt = side to art
                 player.update(art, RearMedia.cameraSubtitle(conn.connection.value, conn.state.value))
-                if (BuildConfig.DEBUG && tuning.counter) Log.d(TAG, "artwork #$pushes ${art.size} bytes")
+                if (BuildConfig.DEBUG && tuning.counter) AppLog.d(TAG, "artwork #$pushes ${art.size} bytes")
             }
             if (shown > 0) attempt = 0
-            Log.i(TAG, "live artwork stopped: $code after $shown frames")
+            AppLog.i(TAG, "live artwork stopped: $code after $shown frames")
             if (code == YIELDED) continue
             when (val next = RearViewPolicy.next(code, attempt++)) {
                 is RearViewPolicy.Next.Retry -> {
@@ -330,7 +331,7 @@ class RearMediaService : MediaLibraryService() {
                 }
                 else -> return@launch
             }
-            Log.i(TAG, "${cmd.customAction} from $from: $said")
+            AppLog.i(TAG, "${cmd.customAction} from $from: $said")
             player.say(said)
             session?.setMediaButtonPreferences(buttons())
         }
@@ -413,7 +414,7 @@ class RearMediaService : MediaLibraryService() {
     private inner class Callback : MediaLibrarySession.Callback {
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
             val ok = controller.isTrusted || controller.packageName in TRUSTED || controller.packageName == packageName
-            Log.i(TAG, "controller ${controller.packageName} trusted=${controller.isTrusted} → ${if (ok) "accepted" else "rejected"}")
+            AppLog.i(TAG, "controller ${controller.packageName} trusted=${controller.isTrusted} → ${if (ok) "accepted" else "rejected"}")
             if (!ok) return MediaSession.ConnectionResult.reject()
             val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
             for (c in CUSTOM) commands.add(c)

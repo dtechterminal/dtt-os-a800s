@@ -186,3 +186,37 @@ object CarModel {
     fun time(t: Instant, zone: ZoneId): String =
         LocalDateTime.ofInstant(t, zone).toLocalTime().format(DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()))
 }
+
+/**
+ * The car live view's own overlay: speed (only with a GPS fix), the phone's clock and the
+ * recording state, drawn by "A800S live" over the video of **either** camera, as the phone's
+ * Live screen draws its readout.
+ *
+ * The camera's live streams can't carry it consistently: recorderd burns its stamp into the main
+ * streams only (recorderd `hal/sigmastar/rgn.rs`), the front's live view is the clean low-res
+ * stream while the rear's is the rear main stream (API.md Q7), and the rear's regions are taken
+ * down and put back whenever its channel restarts. So the burned-in stamp showed on one camera
+ * and not the other, and came and went with reconnects. This overlay's state lives in the full
+ * app's camera session and reaches the car over the session pipe ([LiveWire.Rec.Overlay]), so a
+ * stream reconnect or a camera switch never touches it.
+ */
+object CarOverlay {
+    /** What the full app sends: [speedKmh] null without a GPS fix or a link; [rec] may be empty. */
+    fun of(connection: ConnectionState, state: CameraState?): LiveWire.Rec.Overlay {
+        val s = (if (connection is ConnectionState.Connected) state else null) ?: return LiveWire.Rec.Overlay(null, "")
+        val g = s.gps?.takeIf { it.fix == GpsFix.FIX_2D || it.fix == GpsFix.FIX_3D }
+        val rec = when (s.recording?.state) {
+            RecordingState.RECORDING -> if (s.recording?.eventActive == true) "Saving clip" else "REC"
+            RecordingState.STOPPED -> "Not recording"
+            RecordingState.ERROR -> "Recording error"
+            RecordingState.STARTING, RecordingState.UNKNOWN, null -> ""
+        }
+        return LiveWire.Rec.Overlay(g?.speedMps?.let { (it * 3.6).roundToInt() }, rec)
+    }
+
+    private val CLOCK = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+
+    /** The line drawn over the video. [o] null: nothing from the full app (yet): the clock alone. */
+    fun text(o: LiveWire.Rec.Overlay?, now: LocalDateTime): String =
+        listOfNotNull(o?.speedKmh?.let { "$it km/h" }, now.format(CLOCK), o?.rec?.takeIf { it.isNotEmpty() }).joinToString("  ·  ")
+}

@@ -205,6 +205,12 @@ impl Drop for FbDisplay {
     }
 }
 
+/// What to convert into the back page: it missed the previous frame's damage too. Mostly the same
+/// widgets change every frame, so the two lists are joined, not converted one after the other.
+fn back_page_damage(damage: &[Rect], prev: &[Rect]) -> Vec<Rect> {
+    crate::widget::merge([damage, prev].concat())
+}
+
 impl Display for FbDisplay {
     fn present(&mut self, scene: &Canvas, damage: &[Rect]) -> io::Result<()> {
         let (fmt, stride) = (self.format, self.stride);
@@ -215,10 +221,8 @@ impl Display for FbDisplay {
             }
             return Ok(());
         }
-        // The back page missed the previous frame's damage too.
         let back = 1 - self.front;
-        let mut all: Vec<Rect> = damage.to_vec();
-        all.extend(self.prev_damage.iter().copied());
+        let all = back_page_damage(damage, &self.prev_damage);
         let p = self.page(back);
         for r in &all {
             fmt.convert(scene, *r, p, stride);
@@ -292,14 +296,22 @@ pub fn find_input(name: &str) -> Option<PathBuf> {
 /// and value. Kernel 4.9 has no 64-bit-time variant for 32-bit user space.
 pub const EVENT_SIZE: usize = 2 * std::mem::size_of::<libc::c_long>() + 8;
 
-/// Splits raw evdev bytes into `(type, code, value)`.
-pub fn parse_events(buf: &[u8]) -> Vec<(u16, u16, i32)> {
-    let t = 2 * std::mem::size_of::<libc::c_long>();
+/// Splits raw evdev bytes into `(time in ms, type, code, value)`. The time is on the clock the
+/// device was told to use ([`monotonic_events`]), wall time by default.
+pub fn parse_events(buf: &[u8]) -> Vec<(u64, u16, u16, i32)> {
+    const LONG: usize = std::mem::size_of::<libc::c_long>();
+    let t = 2 * LONG;
     buf.as_chunks::<EVENT_SIZE>()
         .0
         .iter()
         .map(|e| {
+            let [s, us] = [0, LONG].map(|i| {
+                let mut b = [0; LONG];
+                b.copy_from_slice(&e[i..i + LONG]);
+                libc::c_long::from_ne_bytes(b) as u64
+            });
             (
+                s.wrapping_mul(1000).wrapping_add(us / 1000),
                 u16::from_ne_bytes([e[t], e[t + 1]]),
                 u16::from_ne_bytes([e[t + 2], e[t + 3]]),
                 i32::from_ne_bytes([e[t + 4], e[t + 5], e[t + 6], e[t + 7]]),
@@ -309,6 +321,26 @@ pub fn parse_events(buf: &[u8]) -> Vec<(u16, u16, i32)> {
 }
 
 const EV_KEY: u16 = 1;
+/// `_IOW('E', 0xa0, int)`: the clock an evdev descriptor stamps its events with.
+const EVIOCSCLOCKID: u64 = 0x4004_45a0;
+
+/// Has the kernel stamp this descriptor's events with CLOCK_MONOTONIC ([`mono_ms`]); wall time,
+/// the default, jumps when a phone or the GPS sets the clock. Whether it did.
+fn monotonic_events(keys: &File) -> bool {
+    let mut clock: libc::c_int = libc::CLOCK_MONOTONIC as _;
+    ioctl(keys.as_raw_fd(), EVIOCSCLOCKID, &mut clock).is_ok()
+}
+
+/// CLOCK_MONOTONIC, milliseconds; [`Instant`] does not give its value.
+fn mono_ms() -> u64 {
+    // SAFETY: a zeroed timespec for clock_gettime to fill.
+    let t = unsafe {
+        let mut t: libc::timespec = std::mem::zeroed();
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t);
+        t
+    };
+    t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000
+}
 
 /// `shell probe-keys`: prints every key event so the owner can map the buttons (Phase 0).
 pub fn probe_keys(name: &str) -> io::Result<()> {
@@ -322,7 +354,7 @@ pub fn probe_keys(name: &str) -> io::Result<()> {
     let mut buf = vec![0u8; EVENT_SIZE * 16];
     loop {
         let n = f.read(&mut buf)?;
-        for (ty, code, value) in parse_events(&buf[..n]) {
+        for (_, ty, code, value) in parse_events(&buf[..n]) {
             if ty == EV_KEY {
                 let what = match value {
                     0 => "up",
@@ -510,26 +542,49 @@ pub struct UnixCtl {
 
 /// Sends one line and reads one JSON line back (2 s timeout).
 pub fn request(path: &Path, cmd: &str) -> io::Result<Value> {
+    request_within(path, cmd, Duration::from_secs(2))
+}
+
+fn request_within(path: &Path, cmd: &str, timeout: Duration) -> io::Result<Value> {
     let mut s = UnixStream::connect(path)?;
-    s.set_read_timeout(Some(Duration::from_secs(2)))?;
-    s.set_write_timeout(Some(Duration::from_secs(2)))?;
+    s.set_read_timeout(Some(timeout))?;
+    s.set_write_timeout(Some(timeout))?;
     s.write_all(format!("{cmd}\n").as_bytes())?;
     let mut line = String::new();
     BufReader::new(s).take(64 * 1024).read_line(&mut line)?;
     serde_json::from_str(&line).map_err(io::Error::other)
 }
 
-impl Ctl for UnixCtl {
-    fn send(&mut self, to: Service, cmd: &str) -> io::Result<Value> {
-        let p = match to {
+impl UnixCtl {
+    fn path(&self, to: Service) -> &Path {
+        match to {
             Service::Camweb => &self.camweb,
             Service::Recorderd => &self.recorderd,
             Service::Powerd => &self.powerd,
             Service::Netd => &self.netd,
             Service::Perfd => &self.perfd,
             Service::Supervisor => &self.supervisor,
-        };
-        request(p, cmd)
+        }
+    }
+}
+
+/// *Forget all* also has netd change the Wi-Fi password: camweb answers within 9 s even when netd
+/// does not, and an answer missed would tell the owner the wrong thing.
+const FORGET_TIMEOUT: Duration = Duration::from_secs(12);
+
+/// How long [`Ctl::ask`] waits.
+const ASK_TIMEOUT: Duration = Duration::from_millis(300);
+
+impl Ctl for UnixCtl {
+    fn send(&mut self, to: Service, cmd: &str) -> io::Result<Value> {
+        if cmd == "forget-all" {
+            return request_within(self.path(to), cmd, FORGET_TIMEOUT);
+        }
+        request(self.path(to), cmd)
+    }
+
+    fn ask(&mut self, to: Service, cmd: &str) -> io::Result<Value> {
+        request_within(self.path(to), cmd, ASK_TIMEOUT)
     }
 }
 
@@ -716,6 +771,8 @@ pub struct Config {
     pub speedcam: PathBuf,
     /// Settings file.
     pub settings: PathBuf,
+    /// The zone file camweb keeps (CONTRACTS "Camera clock"; read every 2 s).
+    pub zone_file: PathBuf,
     /// The shell's own socket (the app's display settings through camweb).
     pub socket: PathBuf,
     /// Frame buffer format.
@@ -736,6 +793,7 @@ impl Default for Config {
             supervisor: "/run/dtt/supervisor.sock".into(),
             speedcam: "/tmp/speedcam.sock".into(),
             settings: "/data/shell.json".into(),
+            zone_file: "/data/camweb/utc_offset_s".into(),
             socket: "/tmp/shell.sock".into(),
             format: PixelFormat::Argb4444,
         }
@@ -750,6 +808,38 @@ fn now(start: Instant) -> Now {
         mono_ms: start.elapsed().as_millis() as u64,
         unix_s,
     }
+}
+
+/// How often the zone file is read (a phone's change shows within this).
+const ZONE_POLL: Duration = Duration::from_secs(2);
+
+/// The zone file's offset (seconds east of UTC, within ±14 h), if there is a valid one.
+///
+/// The directory is camweb's and the shell runs as root: a FIFO, a device or a link planted
+/// there must not stop the screen or feed it without end, so only a regular file is read, and
+/// at most 32 bytes of it.
+pub fn read_zone(path: &std::path::Path) -> Option<i64> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    f.take(32).read_to_string(&mut text).ok()?;
+    parse_zone(&text)
+}
+
+/// The zone file's text as an offset (dtt-core's `clock::parse_offset`, which the shell does not
+/// link).
+pub fn parse_zone(text: &str) -> Option<i64> {
+    text.trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|o| o.abs() <= 14 * 3600)
 }
 
 /// How often the supervisor's `status` is read.
@@ -770,6 +860,7 @@ fn file_stamp(p: &Path) -> Option<(SystemTime, u64, u64)> {
 /// The camera main loop: one thread, `poll(2)` on keys and feeds, timers from the controller.
 pub fn run(cfg: Config) -> io::Result<()> {
     let start = Instant::now();
+    let start_mono = mono_ms();
     let settings = Settings::load(&cfg.settings);
     let keymap = settings.keymap.clone();
     let backlight = settings.backlight.clone().map(PathBuf::from);
@@ -788,7 +879,9 @@ pub fn run(cfg: Config) -> io::Result<()> {
         settings,
         Some(cfg.settings.clone()),
     );
-    let mut keys: Option<File> = None;
+    shell.set_clock(move || now(start).mono_ms);
+    // The key device, and whether its events carry the time `start_mono` is on.
+    let mut keys: Option<(File, bool)> = None;
     let mut keys_retry = Instant::now();
     let mut feeds: Vec<Feed> = [&cfg.powerd, &cfg.recorderd, &cfg.netd, &cfg.speedcam]
         .into_iter()
@@ -802,6 +895,8 @@ pub fn run(cfg: Config) -> io::Result<()> {
     let mut df_stamp = None;
     let mut df_check = Instant::now();
     let mut sup_check = Instant::now();
+    shell.set_utc_offset(read_zone(&cfg.zone_file));
+    let mut zone_check = Instant::now() + ZONE_POLL;
     shell.show_boot(now(start));
     shell.on_timer(now(start));
     let mut evbuf = vec![0u8; EVENT_SIZE * 32];
@@ -823,13 +918,17 @@ pub fn run(cfg: Config) -> io::Result<()> {
                     .custom_flags_nonblock()
                     .open(p)
                     .ok()
+                    .map(|f| {
+                        let timed = monotonic_events(&f);
+                        (f, timed)
+                    })
             });
         }
         for f in feeds.iter_mut() {
             f.poll_connect();
         }
         let mut fds: Vec<libc::pollfd> = Vec::new();
-        if let Some(k) = &keys {
+        if let Some((k, _)) = &keys {
             fds.push(libc::pollfd {
                 fd: k.as_raw_fd(),
                 events: libc::POLLIN,
@@ -863,16 +962,22 @@ pub fn run(cfg: Config) -> io::Result<()> {
             }
         }
         let t = now(start);
-        if let Some(k) = keys.as_mut() {
+        if let Some((k, timed)) = keys.as_mut() {
             match k.read(&mut evbuf) {
                 Ok(0) => keys = None,
                 Ok(n) => {
-                    for (ty, code, value) in parse_events(&evbuf[..n]) {
+                    for (ms, ty, code, value) in parse_events(&evbuf[..n]) {
                         if ty != EV_KEY || value == 2 {
                             continue;
                         }
                         if let Some((_, key)) = keymap.iter().find(|(c, _)| *c == code) {
-                            shell.on_key(*key, value == 1, t);
+                            // When it happened: this loop may have been waiting for a reply.
+                            let at = if *timed {
+                                ms.saturating_sub(start_mono)
+                            } else {
+                                t.mono_ms
+                            };
+                            shell.on_key_at(*key, value == 1, at, t);
                         }
                     }
                 }
@@ -898,6 +1003,10 @@ pub fn run(cfg: Config) -> io::Result<()> {
                     .unwrap_or_default();
                 shell.on_display_file(df, t);
             }
+        }
+        if Instant::now() >= zone_check {
+            zone_check = Instant::now() + ZONE_POLL;
+            shell.set_utc_offset(read_zone(&cfg.zone_file));
         }
         if Instant::now() >= sup_check {
             sup_check = Instant::now() + SUPERVISOR_POLL;
@@ -939,16 +1048,114 @@ mod tests {
         assert_eq!(std::mem::size_of::<FixInfo>(), fix);
     }
 
+    /// Counts what [`FbDisplay::present`] would convert.
+    struct Counting {
+        prev: Vec<Rect>,
+        /// Converted, and what two passes over both frames' damage would convert.
+        px: std::rc::Rc<std::cell::Cell<(i64, i64)>>,
+    }
+
+    impl Display for Counting {
+        fn present(&mut self, _: &Canvas, damage: &[Rect]) -> io::Result<()> {
+            let area = |r: &[Rect]| {
+                r.iter()
+                    .map(|r| i64::from(r.w) * i64::from(r.h))
+                    .sum::<i64>()
+            };
+            let all = back_page_damage(damage, &self.prev);
+            for r in damage.iter().chain(&self.prev) {
+                for (x, y) in [(r.x, r.y), (r.right() - 1, r.bottom() - 1)] {
+                    let p = Rect::new(x, y, 1, 1);
+                    assert!(
+                        all.iter().any(|a| a.intersect(&p) == p),
+                        "{r:?} not covered"
+                    );
+                }
+            }
+            let (a, b) = self.px.get();
+            self.px
+                .set((a + area(&all), b + area(damage) + area(&self.prev)));
+            self.prev = damage.to_vec();
+            Ok(())
+        }
+        fn set_power(&mut self, _: bool) -> io::Result<()> {
+            Ok(())
+        }
+        fn set_dim(&mut self, _: bool) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The Speed view with the speed changing every second: the same digits change each time,
+    /// and are converted once per frame, not once per page they were missed on.
+    #[test]
+    fn a_frame_converts_repeated_damage_once() {
+        use crate::sim::{FakeCtl, Fakes};
+        let px = std::rc::Rc::new(std::cell::Cell::new((0, 0)));
+        let fakes = std::rc::Rc::new(std::cell::RefCell::new(Fakes::default()));
+        let mut shell = Shell::new(
+            Box::new(Counting {
+                prev: Vec::new(),
+                px: px.clone(),
+            }),
+            Box::new(FakeCtl(fakes)),
+            Settings {
+                driving_view: crate::model::DrivingView::Speed,
+                ..Settings::default()
+            },
+            None,
+        );
+        for s in 0..20u64 {
+            let t = Now {
+                mono_ms: s * 1000,
+                unix_s: 1_797_643_900 + s as i64,
+            };
+            let gps = serde_json::json!({"gps": {"fix": "3d", "speed_mps": 10.0 + s as f64}});
+            shell.on_status(&gps, t);
+            shell.on_timer(t);
+        }
+        let (once, twice) = px.get();
+        assert!(once * 10 <= twice * 6, "{once} px of {twice}");
+    }
+
+    #[test]
+    fn the_zone_file_is_a_small_regular_file_or_nothing() {
+        let dir = std::env::temp_dir().join(format!("shell-zone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("utc_offset_s");
+        assert_eq!(read_zone(&p), None);
+        std::fs::write(&p, "19800\n").unwrap();
+        assert_eq!(read_zone(&p), Some(19_800));
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&p, &link).unwrap();
+        assert_eq!(read_zone(&link), None, "a link");
+        std::fs::write(&p, format!("19800{}1", " ".repeat(64 * 1024))).unwrap();
+        assert_eq!(read_zone(&p), Some(19_800), "the rest is not read");
+        // A FIFO nobody writes to: the open must not wait for a writer.
+        let fifo = dir.join("fifo");
+        let c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(read_zone(&fifo)));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn parses_input_events() {
         let mut raw = vec![0u8; EVENT_SIZE * 2];
-        let t = 2 * std::mem::size_of::<libc::c_long>();
+        let l = std::mem::size_of::<libc::c_long>();
+        let t = 2 * l;
+        raw[..l].copy_from_slice(&(61 as libc::c_long).to_ne_bytes());
+        raw[l..t].copy_from_slice(&(250_900 as libc::c_long).to_ne_bytes());
         raw[t..t + 2].copy_from_slice(&1u16.to_ne_bytes());
         raw[t + 2..t + 4].copy_from_slice(&60u16.to_ne_bytes());
         raw[t + 4..t + 8].copy_from_slice(&1i32.to_ne_bytes());
         let ev = parse_events(&raw);
-        assert_eq!(ev[0], (1, 60, 1));
-        assert_eq!(ev[1], (0, 0, 0));
+        assert_eq!(ev[0], (61_250, 1, 60, 1));
+        assert_eq!(ev[1], (0, 0, 0, 0));
         assert_eq!(map_key(&Settings::default().keymap, 103), Some(Key::K2));
         // The camera's buttons, left to right, then power (docs/CAMERA-ISSUES.md U3).
         let km = Settings::default().keymap;
@@ -985,6 +1192,32 @@ mod tests {
         let v = request(&p, "clients").unwrap();
         assert_eq!(v["ok"], true);
         th.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A busy recorder costs a question that can wait 300 ms, not the 2 s of a command.
+    #[test]
+    fn ask_gives_up_early() {
+        let dir = std::env::temp_dir().join(format!("shell-ask-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("r.sock");
+        let _ = std::fs::remove_file(&p);
+        let _silent = std::os::unix::net::UnixListener::bind(&p).unwrap();
+        let mut ctl = UnixCtl {
+            camweb: p.clone(),
+            recorderd: p.clone(),
+            powerd: p.clone(),
+            netd: p.clone(),
+            perfd: p.clone(),
+            supervisor: p.clone(),
+        };
+        let t = Instant::now();
+        assert!(ctl.ask(Service::Recorderd, "video front").is_err());
+        let took = t.elapsed();
+        assert!(
+            took >= ASK_TIMEOUT && took < Duration::from_millis(1500),
+            "{took:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1034,6 +1267,36 @@ mod tests {
             shell.settings.driving_keys,
             crate::model::DrivingKeys::Shown
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// camweb waits for netd before it answers `forget-all`: longer than for other commands.
+    #[test]
+    fn forget_all_waits_for_a_late_answer() {
+        let dir = std::env::temp_dir().join(format!("shell-forget-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("c.sock");
+        let _ = std::fs::remove_file(&p);
+        let l = std::os::unix::net::UnixListener::bind(&p).unwrap();
+        let th = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&s).read_line(&mut line).unwrap();
+            assert_eq!(line, "forget-all\n");
+            std::thread::sleep(Duration::from_millis(3_500));
+            let _ = (&s).write_all(b"{\"ok\":true,\"revoked\":1,\"rotated\":true}\n");
+        });
+        let mut ctl = UnixCtl {
+            camweb: p,
+            recorderd: PathBuf::new(),
+            powerd: PathBuf::new(),
+            netd: PathBuf::new(),
+            perfd: PathBuf::new(),
+            supervisor: PathBuf::new(),
+        };
+        let v = ctl.send(Service::Camweb, "forget-all").unwrap();
+        assert_eq!(v["rotated"], true);
+        th.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

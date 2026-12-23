@@ -269,6 +269,8 @@ pub enum StopReason {
     SlowClient,
     SessionLimit,
     Revoked,
+    /// The rear camera left the cable: its stream goes on, with a dark frame at full rate.
+    CameraLost,
 }
 
 impl StopReason {
@@ -278,6 +280,7 @@ impl StopReason {
             StopReason::SlowClient => "slow_client",
             StopReason::SessionLimit => "session_limit",
             StopReason::Revoked => "revoked",
+            StopReason::CameraLost => "camera_unavailable",
         }
     }
 
@@ -289,6 +292,7 @@ impl StopReason {
                 "live view stopped after 10 minutes; reconnect if still visible"
             }
             StopReason::Revoked => "the key was revoked",
+            StopReason::CameraLost => "the rear camera is not connected",
         }
     }
 }
@@ -303,8 +307,8 @@ pub fn error_payload(code: &str, message: &str) -> Vec<u8> {
 pub struct LiveCtl {
     /// Becomes true when the client's key is revoked.
     pub cancel: watch::Receiver<bool>,
-    /// True while the heat step is 2 or higher.
-    pub heat: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Asked every 2 s: what in the camera's status ends the stream now (heat, a lost camera).
+    pub check: Arc<dyn Fn() -> Option<StopReason> + Send + Sync>,
     /// Session limit (10 minutes).
     pub limit: Duration,
     /// A client that does not read for this long is dropped.
@@ -319,14 +323,14 @@ pub const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Resolves when a stop rule fires, recording which.
 async fn stop_rule(mut ctl: LiveCtl, reason: Arc<Mutex<Option<StopReason>>>) {
     let deadline = tokio::time::Instant::now() + ctl.limit;
-    let mut heat_check = tokio::time::interval(Duration::from_secs(2));
+    let mut check = tokio::time::interval(Duration::from_secs(2));
     let r = loop {
         tokio::select! {
             ch = ctl.cancel.changed() => {
                 if ch.is_err() || *ctl.cancel.borrow() { break StopReason::Revoked; }
             }
             _ = tokio::time::sleep_until(deadline) => break StopReason::SessionLimit,
-            _ = heat_check.tick() => if (ctl.heat)() { break StopReason::Heat; },
+            _ = check.tick() => if let Some(r) = (ctl.check)() { break r; },
         }
     };
     *reason.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);

@@ -53,6 +53,13 @@ impl JpegEncoder for VencJpeg {
         }
         let a = self.0.api;
         let c = channel(camera, size);
+        if !super::pipeline::is_created(c) {
+            // Its camera is being restarted, or did not come back.
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "no JPEG channel: the camera is down",
+            ));
+        }
         // The stream facts only label the access unit; nothing reads them here.
         let mut src = VencSource::new(a, c, info(StreamId::FRONT_LOW, 0, 0, 1));
         // SAFETY: plain call.

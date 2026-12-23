@@ -51,7 +51,7 @@ sealed interface ConnectionState {
         /** The camera no longer knows this phone's key: only pairing again helps. */
         val needsPairing: Boolean get() = isPairingProblem(problem)
 
-        /** The camera's hotspot refused the stored passphrase twice in a row: pair again (A53). */
+        /** The camera's hotspot kept refusing the stored passphrase: pair again (A53). */
         val wrongPassword: Boolean get() = joinFailure == JoinFailure.AUTHENTICATION && !retrying
 
         /** Only pairing again helps: removed from the camera, or a refused passphrase. */
@@ -121,8 +121,9 @@ data class TempSample(val at: Instant, val socC: Double?, val batteryC: Double?)
 
 /**
  * Holds the app-only link and the events stream while someone wants them, reconnecting with the
- * backoff of API §5.1 (1, 2, 4, 8 s, capped at 15 s). On connect it reads `hello` for the feature
- * flags and sets the camera's clock when API §10.3 says so.
+ * backoff of API §5.1 (1, 2, 4, 8 s, capped at 15 s). The steps count tries in a row that did not
+ * give a good connection: one that lasted ([GOOD_AFTER_S]) starts them again at 1 s. On connect it
+ * reads `hello` for the feature flags and sets the camera's clock when API §10.3 says so.
  */
 class ConnectionManager(
     private val repo: CameraRepository,
@@ -134,6 +135,8 @@ class ConnectionManager(
     private val zone: () -> ZoneId = { ZoneId.systemDefault() },
     /** Grace before dropping the link once nobody wants it (screen rotation, quick app switches). */
     private val releaseGraceMs: Long = 10_000,
+    /** Where the phone is (ISO 3166-1 alpha-2), sent with the time for the camera's anti-flicker. */
+    private val country: () -> String? = { null },
 ) : CameraSession {
 
     private val _paired = MutableStateFlow(store.load())
@@ -180,6 +183,22 @@ class ConnectionManager(
         if (_paired.value == null) ConnectionState.NotPaired
         else ConnectionState.Disconnected(prefs.lastSeenMs.value?.let(Instant::ofEpochMilli))
 
+    /**
+     * The paired camera, for a trigger that acts only when there is one. A process the car just
+     * started may have found the pairing unreadable for a moment ([dtt.a800s.data.KeystorePairingStore]), so this
+     * reads it again while there is none.
+     */
+    @Synchronized
+    fun pairedNow(): PairedCamera? {
+        if (_paired.value == null) {
+            store.load()?.let {
+                _paired.value = it
+                _connection.value = ConnectionState.Disconnected(lastSeen())
+            }
+        }
+        return _paired.value
+    }
+
     override fun reloadPairing() {
         // A new pairing brings the current passphrase: try again.
         stoppedFor = null
@@ -207,7 +226,7 @@ class ConnectionManager(
         if (wants.isNotEmpty()) return
         releaseJob?.cancel()
         releaseJob = scope.launch {
-            if (reason == Want.UI) delay(releaseGraceMs)
+            if (reason in GRACED) delay(releaseGraceMs)
             synchronized(this@ConnectionManager) { if (wants.isEmpty()) stop() }
         }
     }
@@ -244,7 +263,7 @@ class ConnectionManager(
 
     private fun start() {
         if (job?.isActive == true) return
-        if (_paired.value == null) {
+        if (pairedNow() == null) {
             _connection.value = ConnectionState.NotPaired
             return
         }
@@ -255,6 +274,8 @@ class ConnectionManager(
     private suspend fun runLoop() {
         var attempt = 0
         var lastFailure: JoinFailure? = null
+        // Since when every attempt ended in a refused passphrase ([JoinRetry.next]).
+        var refusedSince: Instant? = null
         try {
             while (true) {
                 val p = _paired.value ?: return
@@ -265,13 +286,15 @@ class ConnectionManager(
                     }
                     attempt = 0
                     lastFailure = null
+                    refusedSince = null
                     continue
                 }
                 attempt++
                 _connection.value = ConnectionState.Connecting(attempt, lastFailure)
                 var failure: JoinFailure? = null
+                var good = false
                 val problem = try {
-                    session(p)
+                    session(p) { good = true }
                     attempt = 0
                     null
                 } catch (e: CancellationException) {
@@ -280,9 +303,12 @@ class ConnectionManager(
                     failure = (e as? LinkException)?.failure
                     e.message ?: e.javaClass.simpleName
                 }
-                // Android 14+ says why a join failed (A53): a refused passphrase (twice) or a
+                // The drop after a good connection waits 1 s, not where an earlier drop left off.
+                if (good) attempt = 1
+                // Android 14+ says why a join failed (A53): a passphrase refused for a minute or a
                 // cancelled system dialog stop the retries; the rest back off as before.
-                val next = JoinRetry.next(failure, lastFailure)
+                refusedSince = if (failure == JoinFailure.AUTHENTICATION) refusedSince ?: clock() else null
+                val next = JoinRetry.next(failure, refusedSince?.let { clock().epochSecond - it.epochSecond } ?: 0)
                 lastFailure = failure
                 if (next != JoinRetry.Next.RETRY) {
                     stoppedFor = failure
@@ -306,19 +332,27 @@ class ConnectionManager(
 
     private fun lastSeen(): Instant? = prefs.lastSeenMs.value?.let(Instant::ofEpochMilli)
 
-    /** One link-up period: join, bind, hello, events until the link or the socket drops. */
-    private suspend fun session(p: PairedCamera) {
+    /**
+     * One link-up period: join, bind, hello, events until the link or the socket drops. Calls
+     * [wasGood] at its end when it had events and had been connected for [GOOD_AFTER_S]. Reaching
+     * Connected alone does not count: a camera that answers `hello` and then fails the events
+     * socket would be left and joined again about once a second.
+     */
+    private suspend fun session(p: PairedCamera, wasGood: () -> Unit) {
         val joined = link.join(JoinSpec(p.ssid, p.bssid, p.passphrase, p.security))
+        var connectedAt: Instant? = null
+        var first = true
         try {
             repo.bind(LinkBinding(joined.networkHandle, p.address, p.port, p.credentials, p.deviceKey))
             _features.value = repo.hello().features
-            _connection.value = ConnectionState.Connected(joined.networkHandle, clock())
+            val since = clock()
+            connectedAt = since
+            _connection.value = ConnectionState.Connected(joined.networkHandle, since)
             coroutineScope {
                 val watcher = launch {
                     joined.lost.first { it }
                     throw LinkException(LinkException.Reason.UNAVAILABLE, "The camera's Wi-Fi was lost.")
                 }
-                var first = true
                 streamEvents { u ->
                     onUpdate(u)
                     if (first) {
@@ -329,6 +363,7 @@ class ConnectionManager(
                 watcher.cancel()
             }
         } finally {
+            if (!first && connectedAt != null && clock().epochSecond - connectedAt.epochSecond >= GOOD_AFTER_S) wasGood()
             repo.bind(null)
             link.release(joined)
             remember()
@@ -369,9 +404,10 @@ class ConnectionManager(
     private suspend fun maybeSetTime(s: CameraState) {
         val now = clock()
         val offset = zone().rules.getOffset(now).totalSeconds
-        if (Feature.TIME in _features.value && TimeSyncPolicy.shouldSet(s.device, s.gps, now, offset)) {
-            runCatching { repo.setTime(now, offset) }
-                .onFailure { android.util.Log.w("DttConnection", "Setting the camera's time failed: ${it.message}") }
+        val cc = runCatching { country() }.getOrNull()
+        if (Feature.TIME in _features.value && TimeSyncPolicy.shouldSet(s.device, s.gps, now, offset, cc)) {
+            runCatching { repo.setTime(now, offset, cc) }
+                .onFailure { dtt.a800s.diag.AppLog.w("DttConnection", "Setting the camera's time failed: ${it.message}") }
         }
     }
 
@@ -386,6 +422,18 @@ class ConnectionManager(
     }
 
     companion object {
+        /**
+         * Releases that keep the link for [releaseGraceMs]: the app's screens (rotation, quick
+         * switches) and Android Auto's live app, whose pipes close for a moment whenever it
+         * restarts or the full app's process is replaced. Without the grace each of those
+         * dropped the camera's Wi-Fi and the next pipe had to join again (seconds of
+         * "Connecting to the camera…" in the car).
+         */
+        val GRACED = setOf(Want.UI, Want.CAR)
+
+        /** Connected this long, with events, is a good connection: the backoff starts again after it. */
+        const val GOOD_AFTER_S = 30L
+
         /** API §5.1: 1, 2, 4, 8 s, capped at 15 s. */
         fun backoffMs(attempt: Int): Long = when {
             attempt <= 1 -> 1_000

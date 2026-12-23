@@ -9,11 +9,21 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import android.util.Log
 import androidx.car.app.connection.CarConnection
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Observer
 import dtt.a800s.DttApp
+import dtt.a800s.diag.AppLog
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapLatest
 
 /**
  * Car Bluetooth trigger (UI-6, on by default). Not yet run in a car.
@@ -38,7 +48,7 @@ class CarBluetoothReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED) return
         val container = (context.applicationContext as DttApp).container
-        if (!container.prefs.connectWithCar.value || container.connection.paired.value == null) return
+        if (!container.prefs.connectWithCar.value || container.connectionManager.pairedNow() == null) return
         if (Build.VERSION.SDK_INT >= 31 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -80,8 +90,9 @@ class CarBluetoothReceiver : BroadcastReceiver() {
  */
 class AndroidAutoTrigger(private val context: Context) {
     private val observer = Observer<Int> { type ->
+        CarNearby.here.projection(type == CarConnection.CONNECTION_TYPE_PROJECTION)
         val container = (context.applicationContext as DttApp).container
-        if (type == CarConnection.CONNECTION_TYPE_PROJECTION && container.prefs.connectWithCar.value && container.connection.paired.value != null) {
+        if (type == CarConnection.CONNECTION_TYPE_PROJECTION && container.prefs.connectWithCar.value && container.connectionManager.pairedNow() != null) {
             startFromCarTrigger(context, "android_auto")
         }
     }
@@ -90,6 +101,82 @@ class AndroidAutoTrigger(private val context: Context) {
         CarConnection(context).type.observeForever(observer)
     }
 }
+
+/**
+ * Whether the car that started the link is gone, so the service it started can end after the drive
+ * ([awaitDriveOver]). Two things tell: Android Auto's projection ending ([AndroidAutoTrigger]) and
+ * the chosen car's Bluetooth going away ([CarPresenceService]). The car is gone when one of them
+ * ends while the other is not there, and is back only when one of them says so.
+ *
+ * The Bluetooth broadcast of a car that was not chosen says nothing here, because no signal would
+ * ever take it back: a head unit that reconnects once after the drive would keep the service for
+ * good. Its start only begins the wait of [awaitDriveOver] again. With neither sign since the
+ * process began (no Android Auto, no car chosen) nothing says a drive is over: [left] stays false
+ * and the service runs until Disconnect.
+ */
+class CarNearby {
+    private val _left = MutableStateFlow(false)
+    val left: StateFlow<Boolean> = _left.asStateFlow()
+
+    private var projecting = false
+    private var present = false
+
+    /** Android Auto shows this phone, or does not (also reported once at the start of the process). */
+    @Synchronized
+    fun projection(on: Boolean) {
+        val ended = projecting && !on
+        projecting = on
+        update(ended)
+    }
+
+    /** The chosen car is connected, or was reported gone. */
+    @Synchronized
+    fun presence(on: Boolean) {
+        present = on
+        update(ended = !on)
+    }
+
+    /** The chosen car is no longer watched: it can't be waited for, and this is not its end. */
+    @Synchronized
+    fun unwatched() {
+        present = false
+    }
+
+    private fun update(ended: Boolean) {
+        if (projecting || present) _left.value = false else if (ended) _left.value = true
+    }
+
+    companion object {
+        /** The one car of this process. */
+        val here = CarNearby()
+    }
+}
+
+/**
+ * Returns when the service has nothing left to do after a drive: only car triggers started it
+ * ([byUser] false), the car is gone ([carLeft]) and the camera has not been connected for
+ * [graceMs] in one piece. A short stop, a phone still in reach of the parked camera, the car
+ * coming back, or another start of the service ([lastStart], its id) begin the wait again.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal suspend fun awaitDriveOver(
+    byUser: Flow<Boolean>,
+    carLeft: Flow<Boolean>,
+    connection: Flow<ConnectionState>,
+    lastStart: Flow<Int>,
+    graceMs: Long = DRIVE_OVER_MS,
+) {
+    combine(byUser, carLeft, connection, lastStart) { user, left, c, start -> (!user && left && c !is ConnectionState.Connected) to start }
+        .distinctUntilChanged()
+        .mapLatest { (over, _) ->
+            if (over) delay(graceMs)
+            over
+        }
+        .first { it }
+}
+
+/** How long the camera must be out of reach, with the car gone, before the service ends. */
+internal const val DRIVE_OVER_MS = 5 * 60_000L
 
 /** What a car trigger does once it has asked for [CameraConnectionService] (UI-6). */
 object TriggerFallback {
@@ -131,7 +218,7 @@ internal fun startFromCarTrigger(context: Context, trigger: String) {
             Notifications.ID_TAP_TO_CONNECT,
             Notifications.tapToConnect(context, session.paired.value?.name ?: "A800S"),
         )
-        TriggerFallback.Action.LOG_ONLY -> Log.w(TAG, "$trigger: background start refused and notifications are off")
+        TriggerFallback.Action.LOG_ONLY -> AppLog.w(TAG, "$trigger: background start refused and notifications are off")
         TriggerFallback.Action.NOTHING -> Unit
     }
 }

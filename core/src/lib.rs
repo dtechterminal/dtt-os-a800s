@@ -10,6 +10,8 @@
 //!   code, the sealed bundle and the camera's pairing-window state machine with the button
 //!   approval.
 //! - [`pairing_qr`]: the pairing QR code payload (UI-12).
+//! - [`clock`]: the camera clock convention (UTC system clock, the zone file, GPS steps).
+//! - [`mains`]: the mains frequency by country (the camera's anti-flicker).
 //! - [`media`]: categories, camera folders, clip names, media paths and GPS-log lines.
 //! - [`events`]: event-socket messages, state sections, event kinds, the server's replay ring
 //!   and the client's resume cursor.
@@ -19,6 +21,9 @@
 //!   its writer and parser, and SubRip subtitles from it.
 //! - [`speedcams`]: the speed-camera list a phone pushes, its checks and the stored file.
 //! - [`incident`]: incident manifests, device-key signing and verification.
+//! - [`redact`]: the redaction rules of diagnostics reports (docs/DIAGNOSTICS.md), shared by
+//!   the camera and the app.
+//! - `bundle` (feature `bundle`): diagnostics bundles as ZIP archives.
 //! - `client` (feature `client`): a blocking API client that can bind every socket to one
 //!   Android `Network`.
 //! - feature `uniffi`: Kotlin bindings.
@@ -30,17 +35,23 @@
 #![deny(unsafe_code)]
 
 pub mod auth;
+pub mod clock;
 pub mod encoding;
 pub mod events;
 pub mod incident;
+pub mod mains;
 pub mod media;
 pub mod pairing;
 pub mod pairing_qr;
 pub mod performance;
+pub mod redact;
 pub mod speedcams;
 pub mod telemetry;
 pub mod time;
 pub mod voicepack;
+
+#[cfg(feature = "bundle")]
+pub mod bundle;
 
 #[cfg(feature = "client")]
 pub mod client;

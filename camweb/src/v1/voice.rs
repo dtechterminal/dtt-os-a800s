@@ -368,17 +368,7 @@ pub fn install(s: Arc<AppState>, req: Request<Incoming>, _: Params) -> BoxFut {
         let mut buf = Vec::with_capacity(hint.min(MAX_PACK_BYTES));
         let mut total = 0usize;
         let mut body = req.into_body();
-        loop {
-            use hyper::body::Body as _;
-            let frame =
-                std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)).await;
-            let Some(frame) = frame else { break };
-            let Ok(frame) = frame else {
-                return Err(super::http::bad_request("upload interrupted"));
-            };
-            let Ok(data) = frame.into_data() else {
-                continue;
-            };
+        while let Some(data) = super::auth::next_data(&mut body, s.v1.body_wait()).await? {
             total += data.len();
             if total > MAX_PACK_BYTES {
                 buf = Vec::new();

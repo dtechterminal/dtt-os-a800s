@@ -38,6 +38,7 @@ object UpdateWords {
         "wrong_product" -> "The package is for a different camera"
         "no_space" -> "The camera has no room for it"
         "busy" -> "The camera is still confirming an earlier update"
+        "updater_unavailable" -> "The camera's updater didn't answer"
         "unhealthy" -> "The new version didn't come up; the camera kept the old one"
         "not_installed" -> "The camera came back on its old version"
         else -> "The camera couldn't install it"
@@ -80,6 +81,9 @@ class UpdateNotifications(private val context: Context) : UpdateNotifier {
             context, ID_CAMERA, Intent(context, UpdateActionReceiver::class.java).setAction(UpdateActionReceiver.ACTION_INSTALL_CAMERA),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        // It restarts the camera: from the lock screen Android asks for the unlock first (12+).
+        val installNow = NotificationCompat.Action.Builder(R.drawable.ic_stat_camera, context.getString(R.string.install_now), install)
+            .setAuthenticationRequired(true).build()
         post(
             ID_CAMERA,
             builder().setContentTitle(UpdateWords.cameraReadyTitle(version))
@@ -87,7 +91,7 @@ class UpdateNotifications(private val context: Context) : UpdateNotifier {
                 .setStyle(NotificationCompat.BigTextStyle().bigText(UpdateWords.installNote(scope)))
                 .setContentIntent(openUpdate(ID_CAMERA))
                 .setAutoCancel(false)
-                .addAction(R.drawable.ic_stat_camera, context.getString(R.string.install_now), install)
+                .addAction(installNow)
                 .build(),
         )
     }

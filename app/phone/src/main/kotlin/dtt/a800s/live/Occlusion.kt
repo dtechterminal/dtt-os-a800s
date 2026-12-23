@@ -2,9 +2,9 @@ package dtt.a800s.live
 
 import android.app.Activity
 import android.os.Build
-import android.util.Log
 import android.view.WindowManager
 import android.window.TrustedPresentationThresholds
+import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -59,13 +59,13 @@ fun windowPresented(activity: Activity): Flow<Boolean> {
             TrustedPresentationThresholds(t.minAlpha, t.minFractionRendered, t.stabilityMs)
         }
         val listener = Consumer<Boolean> { presented ->
-            Log.d("DttLive", "window ${if (presented) "presented" else "covered"}")
+            AppLog.d("DttLive", "window ${if (presented) "presented" else "covered"}")
             trySend(presented)
         }
         try {
             wm.registerTrustedPresentationListener(token, thresholds, Runnable::run, listener)
         } catch (e: RuntimeException) {
-            Log.w("DttLive", "trusted presentation listener refused", e)
+            AppLog.w("DttLive", "trusted presentation listener refused", e)
             awaitClose()
             return@callbackFlow
         }

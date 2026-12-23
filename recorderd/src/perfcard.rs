@@ -435,8 +435,34 @@ impl FeedConfig {
     }
 }
 
+/// How often the wait between attempts looks at [`FeedFlags::stop`]. Nobody waits for the
+/// thread to end: the drawing side only sets the flag.
+const STOP_CHECK: Duration = Duration::from_millis(500);
+
 /// Switches shared with the drawing side: whether the card is wanted (`burnin_performance`
 /// and recording), the burn-in unit, and the end of the thread.
+/// A performance test is armed or timing (or a lap session waits or times), as perfd's feed
+/// says while the card follows it. The engine raises the impact threshold meanwhile
+/// ([`PERF_RUN_IMPACT_G`]): hard launches and braking set the G-sensor off at the driving
+/// thresholds, and each protect costs card work (drive 2: 21 protects, mostly during runs).
+pub static PERF_RUN: AtomicBool = AtomicBool::new(false);
+
+/// Impact threshold (g, driving) while [`PERF_RUN`] is set: the `low` sensitivity's, above any
+/// launch or stop a car can do on its tyres and still below a collision's pulse.
+pub const PERF_RUN_IMPACT_G: f32 = 2.0;
+
+impl Tracker {
+    /// A test is armed or timing, or a lap session waits or times ([`PERF_RUN`]).
+    pub fn run_active(&self) -> bool {
+        let lap = self
+            .section
+            .as_ref()
+            .and_then(|s| s.lap.as_ref())
+            .and_then(|l| l.state.as_deref());
+        matches!(self.state(), "armed" | "running") || matches!(lap, Some("waiting" | "timing"))
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct FeedFlags {
     /// The card is wanted: subscribe to perfd.
@@ -479,7 +505,7 @@ pub fn spawn_feed(
                     Err(_) => {
                         // perfd is not running (on demand): no card, try again later.
                         post(None, &mut shown);
-                        sleep_while(&flags, cfg.retry);
+                        sleep_until_stop(cfg.retry, || flags.stop.load(Ordering::Relaxed));
                         continue;
                     }
                 };
@@ -498,6 +524,7 @@ pub fn spawn_feed(
                             Ok(_) => {
                                 if let Ok(v) = serde_json::from_str::<Value>(line.trim_end()) {
                                     tr.on_line(&v, now());
+                                    PERF_RUN.store(tr.run_active(), Ordering::Relaxed);
                                 }
                                 line.clear();
                             }
@@ -521,18 +548,23 @@ pub fn spawn_feed(
                     reported = true;
                 }
                 tr.disconnected();
+                PERF_RUN.store(false, Ordering::Relaxed);
                 post(None, &mut shown);
-                sleep_while(&flags, cfg.retry);
+                sleep_until_stop(cfg.retry, || flags.stop.load(Ordering::Relaxed));
             }
             post(None, &mut shown);
         })
 }
 
 #[cfg(unix)]
-fn sleep_while(flags: &FeedFlags, d: Duration) {
+fn sleep_until_stop(d: Duration, stop: impl Fn() -> bool) {
     let end = Instant::now() + d;
-    while Instant::now() < end && !flags.stop.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(50).min(d));
+    while !stop() {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        std::thread::sleep(left.min(STOP_CHECK));
     }
 }
 
@@ -814,5 +846,26 @@ mod tests {
         flags.stop.store(true, Ordering::Relaxed);
         h.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The wait for perfd takes its whole time in a few steps, and ends early when the thread
+    /// must.
+    #[cfg(unix)]
+    #[test]
+    fn the_wait_for_perfd_looks_up_twice_a_second() {
+        let looks = std::cell::Cell::new(0u32);
+        let looked = || {
+            looks.set(looks.get() + 1);
+            false
+        };
+        let t0 = Instant::now();
+        sleep_until_stop(Duration::from_millis(1200), looked);
+        assert!(t0.elapsed() >= Duration::from_millis(1200));
+        assert!(looks.get() <= 5, "{} looks", looks.get());
+        let t0 = Instant::now();
+        sleep_until_stop(Duration::from_secs(60), || {
+            t0.elapsed() > Duration::from_millis(100)
+        });
+        assert!(t0.elapsed() < Duration::from_secs(10));
     }
 }

@@ -287,7 +287,10 @@ const HWCAP_BITS: &[(u32, &str)] = &[
 #[allow(unsafe_code)]
 fn hwcap() -> Option<u64> {
     // SAFETY: getauxval only reads the process's auxiliary vector.
-    Some(u64::from(unsafe { libc::getauxval(libc::AT_HWCAP) }))
+    // `c_ulong` is 32 bits on the camera and 64 on a Linux host.
+    #[allow(clippy::useless_conversion)]
+    let caps = u64::from(unsafe { libc::getauxval(libc::AT_HWCAP) });
+    Some(caps)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]

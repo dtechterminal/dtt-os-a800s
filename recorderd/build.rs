@@ -100,7 +100,11 @@ fn render(blob: &mut Vec<u8>, rs: &mut String) {
         let scaled = font.as_scaled(PxScale::from(*px));
         let mut table = String::new();
         let mut digit_adv: f32 = 0.0;
-        for ch in chars.chars() {
+        // In character order: the drawing code finds a glyph by binary search.
+        let mut sorted: Vec<char> = chars.chars().collect();
+        sorted.sort_unstable();
+        sorted.dedup();
+        for ch in sorted {
             let id = font.glyph_id(ch);
             let adv = scaled.h_advance(id);
             if ch.is_ascii_digit() {

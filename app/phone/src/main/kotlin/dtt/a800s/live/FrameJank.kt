@@ -1,10 +1,10 @@
 package dtt.a800s.live
 
 import android.os.Build
-import android.util.Log
 import android.view.SurfaceControl
 import android.view.SurfaceView
 import androidx.annotation.RequiresApi
+import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -146,6 +146,6 @@ object LiveDiagnostics {
         val lat = s.latency?.let {
             "latency p50 %.1f ms p95 %.1f ms over %d frames, %d dropped by the player".format(Locale.ROOT, it.p50Ms, it.p95Ms, it.frames, it.dropped)
         } ?: "no frames"
-        Log.i("DttLive", "live session (${s.where}): $lat; compositor: ${s.jank?.line() ?: s.jankNote}")
+        AppLog.i("DttLive", "live session (${s.where}): $lat; compositor: ${s.jank?.line() ?: s.jankNote}")
     }
 }

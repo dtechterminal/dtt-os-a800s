@@ -5,7 +5,8 @@
 #   DTT_SKIP_CARGO=1 os/build.sh
 #   DTT_DEBUG_SDLOG=1 os/build.sh   # debug image: boot log on the SD card (README)
 #   DTT_RELEASE_BUILD=1 DTT_RELEASE_VERSION=1.2.0 DTT_RELEASE_COUNTER=10200 os/build.sh
-#                                   # release image: refuses every lab/debug switch (README)
+#                                   # release image: refuses every lab/debug switch (README),
+#                                   # writes os/out/sources.tar (DTT_LEGAL_SOURCES=1 elsewhere)
 #
 # Output: os/out/ (images, sizes.txt, licence manifest). Buildroot's own output
 # and download cache live in the Docker volume dtt-os-br (case-sensitive, fast;
@@ -46,14 +47,22 @@ if [ "${DTT_RELEASE_BUILD:-0}" = 1 ]; then
 	esac
 fi
 
+# Corresponding source (os/out/sources.tar, os/README.md "Licences"): always for a release
+# image, on request (DTT_LEGAL_SOURCES=1) otherwise; about 250 MB.
+DTT_LEGAL_SOURCES=${DTT_LEGAL_SOURCES:-${DTT_RELEASE_BUILD:-0}}
+
 BINS="$OS_DIR/out/bins"
 mkdir -p "$BINS" "$OS_DIR/out"
+# Licence texts for dtt-bins (DTT_BINS_LICENSE_FILES; Buildroot legal-info reads them here).
+cp "$REPO/LICENSE-MIT" "$REPO/LICENSE-APACHE" "$BINS/"
 if [ "${DTT_SKIP_CARGO:-0}" != 1 ]; then
 	# One static musl binary, linked with rust-lld (no cross C toolchain needed): dtt/ holds
 	# every daemon as an applet (camweb, netd, shell with powerd and stockbridge, the supervisor,
 	# cardv-wrapper, the updater, perfd), so the slot carries one std and serde instead of seven
 	# (dtt/README.md, sizes in os/README.md). The image links the old paths to it.
-	(cd "$REPO" && CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld \
+	# DTT_GIT_REV: camweb reports it in the diagnostics bundle (docs/DIAGNOSTICS.md).
+	(cd "$REPO" && DTT_GIT_REV="$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)" \
+		CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld \
 		cargo build --release --locked --target "$TARGET" -p dtt-multicall --bin dtt \
 		--features camera)
 	rm -f "$BINS"/dtt-supervisor "$BINS"/cardv-wrapper "$BINS"/dtt-updater "$BINS"/camweb "$BINS"/netd "$BINS"/shell
@@ -61,7 +70,12 @@ if [ "${DTT_SKIP_CARGO:-0}" != 1 ]; then
 	# recorderd for the recorder switch (os/README.md "Recorder switch"): not an applet, it is a
 	# dynamic glibc 2.30 binary that dlopens the camera's SigmaStar libraries (recorderd/build.sh).
 	rm -f "$BINS/recorderd"
-	(cd "$REPO" && sh recorderd/build.sh >/dev/null)
+	# Its bench subcommands (feature `lab`: sim, live-probe, hw-test, ...) only where someone can
+	# log in to run them: about 104 KB compressed that no other image can use.
+	RECORDERD_FEATURES=--no-default-features
+	[ -n "${DTT_DEBUG_LAB_DIR:-}" ] && RECORDERD_FEATURES=
+	# shellcheck disable=SC2086 # one word or none
+	(cd "$REPO" && sh recorderd/build.sh $RECORDERD_FEATURES >/dev/null)
 	cp "${CARGO_TARGET_DIR:-$REPO/target}/armv7-unknown-linux-gnueabihf/release/recorderd" "$BINS/recorderd"
 fi
 
@@ -120,6 +134,8 @@ docker run --rm \
 	-e DTT_PREBUILT_DIR=/bins \
 	-e DTT_RELEASE_VERSION="${DTT_RELEASE_VERSION:-0.0.0-dev}" \
 	-e DTT_RELEASE_COUNTER="${DTT_RELEASE_COUNTER:-0}" \
+	-e DTT_LEGAL_SOURCES="$DTT_LEGAL_SOURCES" \
+	-e DTT_SOURCES_EPOCH="${SOURCE_DATE_EPOCH:-0}" \
 	-e DTT_REQUIRE_ALL="${DTT_REQUIRE_ALL:-y}" \
 	-e DTT_DEBUG_SDLOG="${DTT_DEBUG_SDLOG:-0}" \
 	-e DTT_DEBUG_LAB="$DTT_DEBUG_LAB" \

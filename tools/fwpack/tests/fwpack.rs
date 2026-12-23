@@ -1,6 +1,7 @@
 //! Synthetic inputs only: no vendor file is ever in the repository (D9).
 
 use dtt_core::voicepack;
+use fwpack::bootenv::{self, BootEnv};
 use fwpack::image::{self, Inputs};
 use fwpack::tree::{Kind, Tree};
 use fwpack::vendor;
@@ -22,6 +23,20 @@ fn vend(n: usize) -> Vec<u8> {
     v
 }
 
+/// A `bootargs` value of stock 2.2.31ww's shape: 12 words ending in `$(mtdparts)`, as long
+/// as the camera's once made into `dtt_args` (460 bytes). The first five words are the ones
+/// docs/PHASE0.md records; the `dtt_pad` words are synthetic.
+const STOCK_ARGS: &str = "ubi.mtd=UBI,2048 rootfstype=ramfs initrd=0x21000000,0x900000 LX_MEM=0x1ffe0000 \
+    mma_heap=mma_heap_name0,miu=0,sz=0x17E9C000 dtt_pad0=xxxxxxxxxxxxxxxxxx dtt_pad1=xxxxxxxxxxxxxxxxxx \
+    dtt_pad2=xxxxxxxxxxxxxxxxxx dtt_pad3=xxxxxxxxxxxxxxxxxx dtt_pad4=xxxxxxxxxxxxxxxxxx \
+    dtt_pad5=xxxxxxxxxx $(mtdparts)";
+
+fn ab() -> BootEnv {
+    BootEnv::Ab {
+        dtt_args: bootenv::dtt_args(STOCK_ARGS).unwrap(),
+    }
+}
+
 fn packed() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
     let (k, s, v) = (kernel(0x215217), slot(0x6A7000 + 5), vend(0x2700123));
     let img = image::pack(&Inputs {
@@ -30,6 +45,7 @@ fn packed() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
         vendor: &v,
         misc: None,
         packtime: "20261218203000",
+        boot: &ab(),
     })
     .unwrap();
     (img, k, s, v)
@@ -42,7 +58,10 @@ fn pack_round_trip() {
     assert_eq!(p.packtime, "20261218203000");
     assert_eq!(p.flash, "spinand");
     let names: Vec<&str> = p.sections.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["kernel.es", "rootfs.es", "customer.es"]);
+    assert_eq!(
+        names,
+        ["kernel.es", "rootfs.es", "customer.es", "dtt_env.es"]
+    );
     for s in &p.sections {
         assert_eq!(s.offset % image::ALIGN, 0, "{s:?}");
     }
@@ -67,16 +86,18 @@ fn pack_round_trip() {
 fn script_saves_its_packtime_last() {
     let (img, ..) = packed();
     let p = image::parse(&img).unwrap();
-    let tail: Vec<&str> = p.script.lines().rev().take(4).collect();
+    let tail: Vec<&str> = p.script.lines().rev().take(5).collect();
     assert_eq!(
-        tail,
+        tail[..3],
         [
             image::END_OF_SCRIPT.trim_end(),
             "saveenv",
             "setenv PackTime 20261218203000",
-            "# File Partition: set_config",
         ]
     );
+    // Right after the boot-slot variables, in the same environment write.
+    assert_eq!(tail[3], "# File Partition: set_config");
+    assert!(tail[4].starts_with("env import -t "), "{}", tail[4]);
     assert_eq!(p.script.matches("PackTime").count(), 2, "{}", p.script);
 }
 
@@ -107,20 +128,75 @@ fn check_packtime_refuses_missing_wrong_or_misplaced() {
     assert!(!line("setenv PackTime 20261218203000 x"));
 }
 
+/// Nothing in the script writes the boot chain, KEY_CUST, MISC (without --misc),
+/// UBI or the partition table, or sets bootargs or mtdparts. The boot-slot lines
+/// name partitions only inside values U-Boot runs at boot (`nand read.e`) or
+/// passes to the kernel (`dtt_args`'s mtdparts), and they are checked byte for byte.
 #[test]
 fn script_never_touches_boot_chain_or_ubi() {
     let (img, ..) = packed();
     let p = image::parse(&img).unwrap();
+    let cmds: Vec<&str> = p
+        .script
+        .lines()
+        .filter(|l| !l.starts_with('#') && !bootenv::is_env_line(l))
+        .collect();
     for bad in [
         "IPL", "UBOOT", "CIS", "writecis", "KEY_CUST", "MISC", "UBI", "ubi ", "mtdparts",
-        "bootargs", "bootcmd",
+        "bootargs", "bootcmd", "dtt_",
     ] {
         assert!(
-            !p.script.contains(bad),
+            !cmds.iter().any(|l| l.contains(bad)),
             "script contains {bad}:\n{}",
             p.script
         );
     }
+    let mut env: Vec<String> = p
+        .script
+        .lines()
+        .filter(|l| bootenv::is_env_line(l))
+        .map(|l| {
+            l.splitn(3, ' ')
+                .nth(2)
+                .unwrap_or("")
+                .trim_start_matches('\'')
+                .to_string()
+        })
+        .collect();
+    assert!(!env.is_empty());
+    // And the values the block imports.
+    let block = image::payload(&img, &p, bootenv::ENV_SECTION).unwrap();
+    let block = std::str::from_utf8(block).unwrap().trim_end_matches('\0');
+    env.extend(
+        block
+            .lines()
+            .map(|l| l.split_once('=').unwrap().1.to_string()),
+    );
+    for value in &env {
+        let l = value;
+        // What the values run at boot: the commands the updater's env guard allows
+        // (updater/README.md "Boot-chain refusal"), and only `nand read.e` of flash.
+        for cmd in value.split(';').map(str::trim) {
+            let w: Vec<&str> = cmd.split_whitespace().collect();
+            let ok = match w.as_slice() {
+                [] => true,
+                ["setenv", "bootargs", ..] | ["setenv", "dtt_try", ..] => true,
+                ["saveenv"] | ["echo"] | ["bootlogo", "0", "0", "0", "0"] => true,
+                ["run", v] => v.starts_with("dtt_"),
+                ["nand", "read.e", _, _, _] => true,
+                ["bootm", _] => true,
+                ["env", "export", "-t", "-s", _, _, v] => v.ends_with("_bootargs"),
+                ["env", "import", "-t", _, _] => true,
+                _ if !l.contains(';') => true, // a plain value: a length, a, kernel arguments
+                _ => false,
+            };
+            assert!(ok, "{cmd:?} in {l}");
+        }
+    }
+    assert!(
+        !p.script.lines().any(|l| l.starts_with("setenv bootargs")),
+        "bootargs is never saved"
+    );
 }
 
 #[test]
@@ -170,11 +246,21 @@ fn misc_goes_between_rootfs_and_customer_as_in_stock() {
         vendor: &v,
         misc: Some(&m),
         packtime: "20261219140000",
+        boot: &ab(),
     })
     .unwrap();
     let p = image::parse(&img).unwrap();
     let names: Vec<&str> = p.sections.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["kernel.es", "rootfs.es", "misc.es", "customer.es"]);
+    assert_eq!(
+        names,
+        [
+            "kernel.es",
+            "rootfs.es",
+            "misc.es",
+            "customer.es",
+            "dtt_env.es"
+        ]
+    );
     assert_eq!(image::payload(&img, &p, "misc.es").unwrap(), &m[..]);
     assert_eq!(image::payload(&img, &p, "customer.es").unwrap(), &v[..]);
     assert!(p.script.contains(&format!(
@@ -184,11 +270,17 @@ fn misc_goes_between_rootfs_and_customer_as_in_stock() {
     image::check_script(&p.script).unwrap();
     image::check_packtime(&p.script).unwrap();
     image::check_trailer(&img).unwrap();
-    // Still never the boot chain, KEY_CUST or UBI.
+    // Still never the boot chain, KEY_CUST or UBI (the boot-slot lines only read
+    // flash at boot; script_never_touches_boot_chain_or_ubi checks them).
+    let cmds: Vec<&str> = p
+        .script
+        .lines()
+        .filter(|l| !bootenv::is_env_line(l))
+        .collect();
     for bad in [
         "IPL", "UBOOT", "CIS", "KEY_CUST", "UBI", "mtdparts", "bootcmd",
     ] {
-        assert!(!p.script.contains(bad), "{bad}");
+        assert!(!cmds.iter().any(|l| l.contains(bad)), "{bad}");
     }
 }
 
@@ -202,6 +294,7 @@ fn misc_must_be_littlefs_with_its_boot_logo() {
             vendor: &v,
             misc: Some(m),
             packtime: "20261219140000",
+            boot: &ab(),
         })
         .is_ok()
     };
@@ -233,6 +326,7 @@ fn pack_refuses_bad_inputs() {
             vendor: v,
             misc: None,
             packtime: t,
+            boot: &ab(),
         })
         .is_ok()
     };
@@ -667,4 +761,486 @@ fn bootconfig_loses_sounds_and_adas_and_links_the_watermark() {
         missing.exists(&format!("{bc}/bin/scan.wav")),
         "nothing removed on error"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The boot-slot environment (bootenv; updater/README.md "U-Boot environment")
+
+fn set_config(script: &str) -> Vec<&str> {
+    let at = script.find("# File Partition: set_config\n").unwrap();
+    script[at..]
+        .lines()
+        .skip(1)
+        .take_while(|l| !l.starts_with('%'))
+        .collect()
+}
+
+/// The lines from the boot-slot section on (`dtt_env.es` or `set_config`).
+fn env_section(script: &str) -> Vec<&str> {
+    let at = script
+        .find("# File Partition: dtt_env.es\n")
+        .or_else(|| script.find("# File Partition: set_config\n"))
+        .unwrap();
+    script[at..]
+        .lines()
+        .take_while(|l| !l.starts_with('%'))
+        .collect()
+}
+
+/// A camera-length `bootargs` (as the owner's camera has it: 489 bytes once U-Boot expands
+/// `$(mtdparts)` with its 186-byte table): the vendor words are synthetic placeholders of the
+/// real words' lengths (43, 39, 79, 21 bytes); the rest are the real words. The same values
+/// as updater/tests/common `CAMERA_LENGTH_BOOTARGS`.
+const CAMERA_ARGS: &str = "ubi.mtd=UBI,2048 rootfstype=ramfs initrd=0x21000000,0x900000 LX_MEM=0x1ffe0000 \
+    vendor_00=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa vendor_01=bbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+    vendor_02=ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc \
+    vendor_03=ddddddddddd cma=2M loglevel=3 loglevel=0 $(mtdparts)";
+
+/// A partition table as long as the camera's U-Boot `mtdparts` (186 bytes).
+const CAMERA_MTDPARTS: &str = "nand0:768k@1280k(IPL0),384k(IPL_CUST0),384k(IPL_CUST1),384k(UBOOT0),384k(UBOOT1),256k(ENV0),4m(KERNEL),4m(RECOVERY),9m(rootfs),0xA0000(KEY_CUST),0x480000(MISC),0x3E00000(customer),-(UBI)";
+
+/// The exact lines and block an A/B image ends with: what `dtt-updater arm` writes, for slot
+/// A of the length written to rootfs, slot A confirmed, no trial; then PackTime, saveenv.
+#[test]
+fn ab_image_resets_the_boot_slots_to_slot_a() {
+    let (img, _, s, _) = packed();
+    let p = image::parse(&img).unwrap();
+    let len = s.len();
+    assert!(
+        p.script
+            .contains(&format!("nand write.e 0x21000000 rootfs {len:#X}\n"))
+    );
+    let args = bootenv::dtt_args(STOCK_ARGS).unwrap();
+    assert_eq!(
+        args,
+        format!(
+            "ubi.mtd=UBI,2048 rootfstype=ramfs LX_MEM=0x1ffe0000 mma_heap=mma_heap_name0,miu=0,sz=0x17E9C000 \
+             dtt_pad0=xxxxxxxxxxxxxxxxxx dtt_pad1=xxxxxxxxxxxxxxxxxx dtt_pad2=xxxxxxxxxxxxxxxxxx \
+             dtt_pad3=xxxxxxxxxxxxxxxxxx dtt_pad4=xxxxxxxxxxxxxxxxxx dtt_pad5=xxxxxxxxxx \
+             mtdparts={} panic=5",
+            bootenv::MTDPARTS
+        )
+    );
+    let block = image::payload(&img, &p, bootenv::ENV_SECTION).unwrap();
+    let sec = p
+        .sections
+        .iter()
+        .find(|x| x.name == bootenv::ENV_SECTION)
+        .unwrap();
+    let want_block = [
+        "dtt_boot_a=env export -t -s 0x800 0x21f00000 dtt_a_bootargs; env import -t 0x21f00006 0x7fa; nand read.e 0x21000000 rootfs ${dtt_len_a}; nand read.e 0x22000000 KERNEL 0x240000; bootm 0x22000000".to_string(),
+        "dtt_t_a1=setenv dtt_try; saveenv; run dtt_boot_a".into(),
+        "dtt_t_a2=setenv dtt_try a1; saveenv; run dtt_boot_a".into(),
+        "dtt_t_a3=setenv dtt_try a2; saveenv; run dtt_boot_a".into(),
+        "dtt_boot_b=env export -t -s 0x800 0x21f00000 dtt_b_bootargs; env import -t 0x21f00006 0x7fa; nand read.e 0x21000000 0x4EE0000 ${dtt_len_b}; nand read.e 0x22000000 RECOVERY 0x240000; bootm 0x22000000".into(),
+        "dtt_t_b1=setenv dtt_try; saveenv; run dtt_boot_b".into(),
+        "dtt_t_b2=setenv dtt_try b1; saveenv; run dtt_boot_b".into(),
+        "dtt_t_b3=setenv dtt_try b2; saveenv; run dtt_boot_b".into(),
+        "dtt_t_=echo".into(),
+        format!("dtt_args={args}"),
+        format!("dtt_a_bootargs={args} initrd=528M,0x6a7005 dtt.slot=a"),
+        "dtt_len_a=0x6a7005".into(),
+        "dtt_slot=a".into(),
+        "dtt_try=".into(),
+        "bootcmd=bootlogo 0 0 0 0; run dtt_t_${dtt_try}; run dtt_boot_${dtt_slot}; run dtt_boot_a; run dtt_boot_b".into(),
+    ]
+    .map(|l| l + "\n")
+    .concat()
+        + "\0";
+    assert_eq!(std::str::from_utf8(block).unwrap(), want_block);
+    let n = block.len();
+    assert_eq!(
+        env_section(&p.script),
+        [
+            "# File Partition: dtt_env.es".to_string(),
+            format!("setenv bootcmd '{}", bootenv::STOCK_BOOTCMD),
+            format!(
+                "fatload mmc 0 0x21000000 $(SdUpgradeImage) {n:#x} {:#x}",
+                sec.offset
+            ),
+            format!("env import -t 0x21000000 {n:#x}"),
+            "# File Partition: set_config".into(),
+            "setenv PackTime 20261218203000".into(),
+            "saveenv".into(),
+        ]
+    );
+    // The updater's format for lengths: lowercase 0x hex (`format!("{:#x}")`).
+    assert_eq!(format!("{len:#x}"), "0x6a7005");
+    let (env, n) = bootenv::check(&p.script, &img).unwrap();
+    assert_eq!((env, n), (ab(), len as u64));
+    fwpack::sdcard::check_ours(&img).unwrap();
+    // What U-Boot's import leaves: the arm variables, dtt_try gone.
+    let mut e = fwpack::uboot::Env::new();
+    e.insert("dtt_try".into(), "b2".into());
+    fwpack::uboot::import_text(&mut e, block).unwrap();
+    assert!(!e.contains_key("dtt_try"));
+    assert_eq!(e["dtt_slot"], "a");
+    assert_eq!(e["bootcmd"], bootenv::BOOTCMD);
+}
+
+/// Recovery image: 70mai's own bootcmd (not armed), slot A, no trial, plain setenv lines and
+/// no block.
+#[test]
+fn stock_mode_image_restores_70mais_bootcmd() {
+    let (k, s, v) = (kernel(0x215217), slot(0x400000), vend(0x100000));
+    let i = Inputs {
+        kernel: &k,
+        slot: &s,
+        vendor: &v,
+        misc: None,
+        packtime: "20261220120000",
+        boot: &bootenv::STOCK,
+    };
+    let img = image::pack(&i).unwrap();
+    image::verify_packed(&img, &i).unwrap();
+    let p = image::parse(&img).unwrap();
+    let names: Vec<&str> = p.sections.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["kernel.es", "rootfs.es", "customer.es"]);
+    assert!(!p.script.contains("env import"), "{}", p.script);
+    assert_eq!(
+        set_config(&p.script),
+        [
+            "setenv dtt_len_a 0x400000",
+            "setenv dtt_slot a",
+            "setenv dtt_try",
+            "setenv bootcmd 'bootlogo 0 0 0 0; nand read.e 0x22000000 KERNEL 0x240000; nand read.e 0x21000000 rootfs 0x780000; bootm 0x22000000;nand read.e 0x22000000 RECOVERY 0x240000; nand read.e 0x21000000 rootfs 0x780000; bootm 0x22000000",
+            "setenv PackTime 20261220120000",
+            "saveenv",
+        ]
+    );
+    assert_eq!(
+        bootenv::check(&p.script, &img).unwrap(),
+        (bootenv::STOCK, 0x400000)
+    );
+    // verify_packed refuses an image whose environment is not the one asked for.
+    let other = Inputs { boot: &ab(), ..i };
+    assert!(image::verify_packed(&img, &other).is_err());
+}
+
+/// [`CAMERA_ARGS`] with its first vendor word replaced by 70mai's media heap word (the same
+/// length, so still 489 bytes with mtdparts).
+fn heap_args() -> String {
+    CAMERA_ARGS.replace(
+        "vendor_00=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "mma_heap=mma_heap_name0,miu=0,sz=0x17E9C000",
+    )
+}
+
+/// `--mma-heap`: the recovery image can set the kernel's media heap. It writes 70mai's own
+/// `setenv bootargs` line, unquoted so U-Boot expands `$(mtdparts)` as 70mai's script does,
+/// with only the heap size changed; `check` reads the size back. `stock` gives 70mai's line.
+#[test]
+fn stock_mode_image_can_set_the_media_heap() {
+    use fwpack::uboot;
+    let a = bootenv::heap_bootargs(&heap_args(), 0x1000_0000).unwrap();
+    assert_eq!(a, heap_args().replace("sz=0x17E9C000", "sz=0x10000000"));
+    assert_eq!(
+        bootenv::heap_bootargs(&heap_args(), bootenv::STOCK_HEAP).unwrap(),
+        heap_args()
+    );
+    assert_eq!(bootenv::parse_heap("stock"), Ok(bootenv::STOCK_HEAP));
+    let boot = BootEnv::Stock {
+        bootargs: Some(a.clone()),
+    };
+    assert_eq!(boot.heap(), Some(0x1000_0000));
+    let (k, s, v) = (kernel(0x215217), slot(0x4bd000), vend(0x100000));
+    let i = Inputs {
+        kernel: &k,
+        slot: &s,
+        vendor: &v,
+        misc: None,
+        packtime: "20261221120000",
+        boot: &boot,
+    };
+    let img = image::pack(&i).unwrap();
+    image::verify_packed(&img, &i).unwrap();
+    let p = image::parse(&img).unwrap();
+    let cfg = set_config(&p.script);
+    assert_eq!(cfg[0], format!("setenv bootargs {a}"));
+    assert_eq!(cfg[1], "setenv dtt_len_a 0x4bd000");
+    assert_eq!(
+        bootenv::check(&p.script, &img).unwrap(),
+        (boot.clone(), 0x4bd000)
+    );
+    let ((line, _, _), problems) = bootenv::limits(&p.script, &boot, 0x4bd000);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(line <= uboot::TOKEN_MAX, "{line}");
+    // As the camera's: 489 bytes once U-Boot puts in mtdparts.
+    let expanded = a.replace("$(mtdparts)", &format!("mtdparts={CAMERA_MTDPARTS}"));
+    assert_eq!(expanded.len(), 489);
+    // The A/B mode carries the size into dtt_args.
+    let d = bootenv::dtt_args(&a).unwrap();
+    assert!(d.contains("sz=0x10000000 "), "{d}");
+    assert_eq!(BootEnv::Ab { dtt_args: d }.heap(), Some(0x1000_0000));
+    // An image whose bootargs line was changed to a heap too small is refused.
+    let bad = p.script.replace("sz=0x10000000", "sz=0x1000000");
+    assert!(
+        bootenv::check(&bad, &img)
+            .unwrap_err()
+            .contains("media heap")
+    );
+}
+
+#[test]
+fn media_heap_sizes_and_bootargs_out_of_range_are_refused() {
+    for h in ["0x1000000", "0x20000000", "0x10000001", "256M", ""] {
+        assert!(bootenv::parse_heap(h).is_err(), "{h}");
+    }
+    assert!(bootenv::heap_bootargs(&heap_args(), 0x17E9_D000).is_err());
+    for a in [
+        "LX_MEM=0x1ffe0000 mma_heap=mma_heap_name0,miu=0,sz=0x10000000",
+        "LX_MEM=0x1ffe0000 mma_heap=mma_heap_name0,miu=0,sz=0x10000000; reset $(mtdparts)",
+        "LX_MEM=0x1ffe0000 mma_heap=mma_heap_name0,miu=0,sz=0x10000000 x=${bootcmd} $(mtdparts)",
+        "LX_MEM=0x1ffe0000 mma_heap=mma_heap_name0,miu=0,sz=0x10000000 'x $(mtdparts)",
+        "mma_heap=mma_heap_name0,miu=0,sz=0x10000000 $(mtdparts)",
+        "LX_MEM=0x1ffe0000 $(mtdparts)",
+        "LX_MEM=0x1ffe0000 mma_heap=mma_heap_name0,miu=0,sz=0x10000000 mtdparts=nand0:1m(A) $(mtdparts)",
+    ] {
+        assert!(bootenv::check_bootargs(a).is_err(), "{a}");
+    }
+    assert!(bootenv::check_bootargs(&heap_args()).is_ok());
+}
+
+/// U-Boot 2015.01 runs at most 511 bytes per command string and per expanded `;` token
+/// (CONFIG_SYS_CBSIZE 512), and 70mai's `bootm` copies `bootargs` into a 516-byte buffer to
+/// append ` Acc=0 gsnr=0 upd=0`. With this camera's values every script line, every boot
+/// command and every expanded token stays within 480 bytes, and the kernel command line within
+/// 496.
+#[test]
+fn script_lines_fit_what_uboot_takes() {
+    use fwpack::uboot;
+    let expanded = CAMERA_ARGS.replace("$(mtdparts)", &format!("mtdparts={CAMERA_MTDPARTS}"));
+    assert_eq!(expanded.len(), 489, "the camera's bootargs length");
+    let args = bootenv::dtt_args(CAMERA_ARGS).unwrap();
+    assert_eq!(args.len(), 460);
+    assert!(
+        !args.contains("loglevel=3"),
+        "the duplicate loglevel is dropped"
+    );
+    assert!(args.contains("cma=2M loglevel=0 mtdparts="), "{args}");
+    let env = BootEnv::Ab { dtt_args: args };
+    for (len, cmdline) in [(0x4bd000u64, 489usize), (0x8C0000, 489), (0x8BFFFF, 492)] {
+        let a = bootenv::slot_bootargs(&args_of(&env), "a", len);
+        assert_eq!(a.len(), cmdline, "{a}");
+        assert!(a.len() + uboot::VENDOR_APPEND.len() < 516);
+    }
+    let (k, s, v) = (kernel(0x215217), slot(0x4bd000), vend(0x100000));
+    for boot in [env.clone(), bootenv::STOCK] {
+        let img = image::pack(&Inputs {
+            kernel: &k,
+            slot: &s,
+            vendor: &v,
+            misc: None,
+            packtime: "20261218203000",
+            boot: &boot,
+        })
+        .unwrap();
+        let p = image::parse(&img).unwrap();
+        let ((line, token, cmdline), problems) = bootenv::limits(&p.script, &boot, 0x4bd000);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(line <= uboot::TOKEN_MAX && token <= uboot::TOKEN_MAX);
+        if boot == env {
+            // The longest boot command is `dtt_boot_b`; the longest script line is
+            // `setenv bootcmd '<70mai's bootcmd>`.
+            assert_eq!((line, token, cmdline), (229, 187, 492), "{boot:?}");
+        } else {
+            assert_eq!(cmdline, 0);
+        }
+        for l in p.script.lines() {
+            assert!(l.len() <= uboot::TOKEN_MAX, "{l}");
+        }
+    }
+    // The old design, `setenv bootargs ${dtt_args} initrd=… dtt.slot=a`, expands past 511
+    // bytes: U-Boot cuts the token and the camera does not boot. The model sees it.
+    let mut e = uboot::Env::new();
+    e.insert("dtt_args".into(), args_of(&env));
+    e.insert(
+        "dtt_boot_a".into(),
+        "setenv bootargs ${dtt_args} initrd=0x21000000,0x8c0000 ${dtt_args}; bootm 0x22000000"
+            .into(),
+    );
+    assert!(!uboot::length_problems("run dtt_boot_a", &e).is_empty());
+    // dtt_args that would not fit with the largest slot is refused.
+    let long = CAMERA_ARGS.replace("cma=2M", "cma=2M-pad1");
+    assert!(bootenv::dtt_args(&long).unwrap_err().contains("516-byte"));
+    // And a script line over the limit is refused.
+    let h = "#PackTime 20261218203000,spinand\n";
+    let long = format!(
+        "{h}# {}\n{}",
+        "x".repeat(bootenv::LINE_MAX),
+        image::END_OF_SCRIPT
+    );
+    assert!(image::check_script(&long).is_err());
+}
+
+fn args_of(env: &BootEnv) -> String {
+    match env {
+        BootEnv::Ab { dtt_args } => dtt_args.clone(),
+        BootEnv::Stock { .. } => String::new(),
+    }
+}
+
+/// `check` (and every path that writes an image: pack, verify_packed, check_ours)
+/// refuses any boot-slot line or block byte that is not exactly what pack writes.
+#[test]
+fn check_refuses_a_changed_boot_environment() {
+    let (img, _, s, _) = packed();
+    let p = image::parse(&img).unwrap();
+    let good = p.script.clone();
+    image::check_script(&good).unwrap();
+    bootenv::check(&good, &img).unwrap();
+    let sec = p
+        .sections
+        .iter()
+        .find(|x| x.name == bootenv::ENV_SECTION)
+        .unwrap()
+        .clone();
+    let (size, off) = (format!("{:#x}", sec.size), format!("{:#x}", sec.offset));
+    let edits: Vec<(String, String)> = vec![
+        (
+            format!("env import -t 0x21000000 {size}"),
+            format!("env import -d -t 0x21000000 {size}"),
+        ),
+        (
+            format!("env import -t 0x21000000 {size}"),
+            "env import -t 0x21000000".into(),
+        ),
+        (
+            format!("env import -t 0x21000000 {size}"),
+            format!("env import -t 0x21000000 {size}; nand erase.part UBOOT0"),
+        ),
+        (
+            format!("env import -t 0x21000000 {size}\n"),
+            format!("env import -t 0x21000000 {size}\nsetenv dtt_extra 1\n"),
+        ),
+        (
+            format!("{size} {off}"),
+            format!("{size} {:#x}", sec.offset + 0x1000),
+        ),
+        (
+            format!("SdUpgradeImage) {size}"),
+            format!("SdUpgradeImage) {:#x}", sec.size - 1),
+        ),
+        ("setenv bootcmd '".into(), "setenv bootcmd ".into()),
+        (
+            "setenv bootcmd '".into(),
+            "setenv bootcmd 'bootlogo 0 0 0 0; ".into(),
+        ),
+        // moved away from PackTime, or set twice
+        (
+            "# File Partition: set_config\n".into(),
+            "# File Partition: set_config\nsetenv initrd_block 110\n".into(),
+        ),
+        ("saveenv\n%".into(), "saveenv\nsetenv dtt_slot a\n%".into()),
+        // loaded from another section
+        (
+            "# File Partition: dtt_env.es\n".into(),
+            "# File Partition: customer.es\n".into(),
+        ),
+    ];
+    for (from, to) in edits {
+        assert!(good.contains(&from), "{from}");
+        let bad = good.replacen(&from, &to, 1);
+        assert!(
+            image::check_script(&bad).is_err() || bootenv::check(&bad, &img).is_err(),
+            "accepted: {from:?} -> {to:?}"
+        );
+    }
+    // Any change to the block.
+    let len = format!("{:#x}", s.len());
+    let block_edits: Vec<(String, String)> = vec![
+        (format!("dtt_len_a={len}"), "dtt_len_a=0x780000".into()),
+        (
+            format!(",{len} dtt.slot=a"),
+            format!(",{} dtt.slot=a", len.replace("0x", "0X")),
+        ),
+        ("dtt_slot=a".into(), "dtt_slot=b".into()),
+        ("dtt_try=\n".into(), "dtt_try=b3\n".into()),
+        ("dtt_try=\n".into(), "".into()),
+        ("dtt_t_=echo\n".into(), "dtt_t_=echo\ndtt_x=1\n".into()),
+        (
+            "dtt.slot=a; nand read.e".into(),
+            "dtt.slot=a; nand write.e".into(),
+        ),
+        (
+            "rootfs ${dtt_len_a}; nand".into(),
+            "rootfs ${dtt_len_a}; nand erase.chip; nand".into(),
+        ),
+        (
+            " panic=5\n".into(),
+            " panic=5 initrd=0x21000000,0x900000\n".into(),
+        ),
+        ("(ROOTFS_B)".into(), "(ROOTFS_B),0x10(X)".into()),
+        (
+            "run dtt_boot_a; run dtt_boot_b\n".into(),
+            "run dtt_boot_a\n".into(),
+        ),
+        ("\n\0".into(), "\nbootdelay=0\n\0".into()),
+    ];
+    let start = sec.offset;
+    let text = std::str::from_utf8(&img[start..start + sec.size]).unwrap();
+    for (from, to) in block_edits {
+        if !text.contains(&from) {
+            continue; // only some edits apply to this length
+        }
+        let changed = text.replacen(&from, &to, 1);
+        let mut bad = img.clone();
+        let b = changed.as_bytes();
+        // Same section size (padding to the next section), the script's size unchanged.
+        if b.len() > sec.size {
+            bad.splice(start..start + sec.size, b[..sec.size].iter().copied());
+        } else {
+            bad[start..start + b.len()].copy_from_slice(b);
+            for x in &mut bad[start + b.len()..start + sec.size] {
+                *x = 0;
+            }
+        }
+        assert!(
+            bootenv::check(&good, &bad).is_err(),
+            "accepted block: {from:?} -> {to:?}"
+        );
+    }
+    // An image without the reset (the images before this change) fails `check`.
+    let cut: String = good
+        .lines()
+        .filter(|l| !bootenv::is_env_line(l) && !l.starts_with("fatload"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    image::check_script(&cut).unwrap();
+    assert!(
+        bootenv::check(&cut, &img)
+            .unwrap_err()
+            .contains("does not reset")
+    );
+}
+
+/// `dtt_args` from the stock bootargs: what `dtt-updater arm` makes from the camera's.
+#[test]
+fn dtt_args_from_stock_bootargs() {
+    assert_eq!(
+        bootenv::dtt_args(
+            "ubi.mtd=UBI,2048 initrd=0x21000000,0x900000 panic=1 dtt.slot=b loglevel=0 $(mtdparts)"
+        )
+        .unwrap(),
+        format!(
+            "ubi.mtd=UBI,2048 loglevel=0 mtdparts={} panic=5",
+            bootenv::MTDPARTS
+        )
+    );
+    for bad in [
+        "ubi.mtd=UBI,2048",          // no mtdparts
+        "a $(mtdparts) $(mtdparts)", // twice
+        "a $(mtdparts) x;nand",      // a command separator
+        "a 'b $(mtdparts)",          // a quote
+        "a ${bootcmd} $(mtdparts)",  // another variable
+    ] {
+        assert!(bootenv::dtt_args(bad).is_err(), "accepted {bad}");
+    }
+    let script = "#PackTime 1,spinand\nsetenv bootargs a $(mtdparts)\nsetenv bootargs b\n";
+    assert!(bootenv::stock_bootargs(script).is_err(), "twice");
+    assert_eq!(
+        bootenv::stock_bootargs("setenv bootargs  x y \n").unwrap(),
+        "x y"
+    );
+    assert!(bootenv::stock_bootargs("saveenv\n").is_err());
 }

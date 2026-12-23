@@ -34,17 +34,19 @@ class TestRig(
     associated: List<String> = emptyList(),
     /** The speed-camera list the simulated camera starts with. */
     speedcams: dtt.a800s.camera.SpeedcamStatus? = dtt.a800s.camera.fake.FakeSpeedcams.OLDER,
+    /** A real MP4 the simulated camera sends for every video file (null: filler bytes). */
+    sampleClip: (() -> ByteArray?)? = null,
 ) {
     val clock: () -> Instant = { T0.plusMillis(scope.testScheduler.currentTime) }
     val fake = FakeCameraRepository(
         TestFrames, scope.backgroundScope, clock, ZONE,
         FakeCameraRepository.Config(latencyMs = 0, simulateDriving = false, markWindowMs = 1_000, startInPairingMode = pairingMode,
-            liveSessionLimitMs = liveSessionLimitMs, otherClients = otherClients, speedcams = speedcams),
+            liveSessionLimitMs = liveSessionLimitMs, otherClients = otherClients, speedcams = speedcams, sampleClip = sampleClip),
     )
     val link = SimulatedCameraLink(fake, joinDelayMs = 0, reportedBssid = bssid ?: { fake.bssid }, associated = associated)
     val store = InMemoryPairingStore()
     val prefs = InMemoryPrefs()
-    val manager = ConnectionManager(fake, link, store, prefs, scope.backgroundScope, clock, { ZONE }, releaseGraceMs = 10_000)
+    val manager = ConnectionManager(fake, link, store, prefs, scope.backgroundScope, clock, { ZONE }, releaseGraceMs = 10_000, country = { "IN" })
 
     /** Pairs directly against the fake (no UI) and tells the manager. */
     suspend fun pairDirectly() {

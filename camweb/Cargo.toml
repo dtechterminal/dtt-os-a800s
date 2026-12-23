@@ -21,7 +21,10 @@ path = "src/main.rs"
 [dependencies]
 base64 = "0.23.1"
 # API v1 protocol logic (signing, pairing, events, media names, manifests): docs/API.md.
-dtt-core = { path = "../core" }
+dtt-core = { path = "../core", features = ["bundle"] }
+# MD5 of recorderd's binary in the diagnostics bundle (lab builds are told apart by it). The
+# RustCrypto crate of the sha2 family, already in the lockfile.
+md5 = { package = "md-5", version = "0.11.0" }
 perf = { path = "../perf" }
 # Gunzips the speed-camera list a phone pushes (PUT /api/v1/speedcams). Pure Rust backend
 # (miniz_oxide), no zlib.
@@ -48,3 +51,8 @@ zeroize = "1.9.2"
 dtt-core = { path = "../core", features = ["client"] }
 # Browser-style WebSocket client for the cookie-session tests (also used by dtt-core's client).
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+# tests/recorderd_card.rs: a card recorded by recorderd's own engine on simulated hardware, so
+# the listing, thumbnails, downloads and Performance clips are tested on recorderd's real layout.
+recorderd = { path = "../recorderd" }
+# tests/reset_wifi.rs: netd itself on its simulated camera, behind its real socket.
+netd = { path = "../netd", default-features = false }

@@ -7,7 +7,8 @@
 # `recorderd` service (/usr/sbin/dtt-recorderd, recorderd from the image) is critical and
 # `reboot_on_exit`: it starts once per boot (a second MI start in one boot is not known to be
 # safe, docs/CAMERA-ISSUES.md R5, R8), and if it exits the supervisor reboots the camera; the
-# switch falls back to cardv after two boots in a row in which it did not settle.
+# switch falls back to cardv after two boots in a row in which it did not record or crashed
+# before it settled (supervisor/README.md "Recorder switch").
 #
 # With --lab: images built with DTT_LAB_RECORDER=1 (os/README.md "Debug image: lab access"):
 # the service runs /usr/sbin/dtt-lab-recorderd (recorderd from the card, recording under

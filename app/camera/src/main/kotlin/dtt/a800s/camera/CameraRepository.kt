@@ -153,6 +153,22 @@ interface CameraRepository {
      */
     fun download(path: String, sink: ByteSink, resumeFrom: Long = 0): Flow<TransferProgress>
 
+    /**
+     * `GET /api/v1/index/{path}` (feature `clip_index`): where the fragments of a recording lie.
+     * Null when the camera has no such feature or the file is not fragmented: then it can only
+     * be fetched whole ([download]).
+     */
+    suspend fun clipIndex(path: String): ClipIndex? = null
+
+    /**
+     * Fetches bytes [start]..[end] (inclusive; null: to the end) of `/api/v1/media/{path}` into
+     * [file], each at its own offset; [file] is made if missing and never cut, so it may have
+     * holes. [TransferProgress.bytes] is the offset reached: all from [start] up to it is in the
+     * file. With [etag] a file that has changed on the camera is an error and nothing is written.
+     * Cancelling the collection stops the transfer; what was reported stays.
+     */
+    fun downloadRange(path: String, file: java.io.File, start: Long, end: Long?, etag: String?): Flow<TransferProgress> = notSupported("clip_index")
+
     suspend fun delete(paths: List<String> = emptyList(), ids: List<String> = emptyList(), includeProtected: Boolean = false): DeleteResult
 
     suspend fun gpsLogs(): List<GpsLog>
@@ -183,10 +199,18 @@ interface CameraRepository {
     /** Atomic `PATCH`: all values validated first (`invalid_value`, `unknown_setting`). */
     suspend fun updateSettings(values: Map<String, String>): Map<String, ApplyMode>
 
-    suspend fun action(action: CameraAction)
+    /**
+     * `POST /api/v1/actions`. After [CameraAction.FACTORY_RESET] the camera knows no phone any more,
+     * closes this one's events socket (4002) and, when the result says so, restarts its Wi-Fi with a
+     * new password a few seconds later.
+     */
+    suspend fun action(action: CameraAction): ActionResult
 
-    /** `PUT /api/v1/time` (rotates the epoch). */
-    suspend fun setTime(utc: Instant, utcOffsetS: Int): TimeResult
+    /**
+     * `PUT /api/v1/time` (rotates the epoch). [country] (ISO 3166-1 alpha-2) sets the camera's
+     * anti-flicker to that country's mains unless someone chose a value (API §10.3).
+     */
+    suspend fun setTime(utc: Instant, utcOffsetS: Int, country: String? = null): TimeResult
 
     // ---- §17 Performance (feature `performance`) ----
 
@@ -238,6 +262,15 @@ interface CameraRepository {
     /** `GET /api/v1/performance/results/{id}/export`: the file's text (CSV or VBO). */
     suspend fun exportPerformanceResult(id: String, format: PerfExport): String = notSupported("performance")
 
+    // ---- §19 Diagnostics ----
+
+    /**
+     * `GET /api/v1/diagnostics?boots=`: the camera's redacted diagnostics bundle, a ZIP
+     * (`dtt-diag-camera-v1`) with the current and [boots] previous boots' logs. Throws `busy`
+     * while another bundle is being made.
+     */
+    suspend fun diagnostics(boots: Int? = null): ByteArray = notSupported("diagnostics")
+
     // ---- §11 Updates ----
 
     suspend fun updateStatus(): UpdateStatus
@@ -282,10 +315,18 @@ object ErrorCodes {
     const val FILE_IN_USE = "file_in_use"
     const val INVALID_VALUE = "invalid_value"
     const val BUSY = "busy"
+    /** The camera cannot install slot packages until its one-time SD-card setup (API §11 `armed`). */
+    const val NOT_ARMED = "not_armed"
     const val NOT_CONNECTED = "not_connected"
+    /** The phone's storage is full (from this app, not the camera). */
+    const val PHONE_FULL = "phone_full"
+    /** A file on the phone cannot be read or written (from this app, not the camera). */
+    const val IO_ERROR = "io_error"
     const val NOT_FOUND = "not_found"
     const val NO_THUMBNAIL = "no_thumbnail"
     const val NOT_HASHED = "not_hashed"
+    /** The clip has no fragments to index (API §8.8): it can only be fetched whole. */
+    const val NOT_FRAGMENTED = "not_fragmented"
     const val AUTH_REQUIRED = "auth_required"
     const val UNKNOWN_KEY = "unknown_key"
     /** This phone's key was revoked: its events socket closed with 4002 (§5.1), or a live stream stopped. */

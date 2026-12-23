@@ -225,6 +225,8 @@ section!(
         utc_offset_s: i64,
         /// Current epoch.
         epoch: String,
+        /// The country the phone last gave with the time (ISO 3166-1 alpha-2); `""` before any.
+        country: String,
     }
 );
 

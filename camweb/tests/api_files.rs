@@ -8,7 +8,8 @@ use std::io::Read as _;
 use std::time::{Duration, Instant};
 
 use common::{
-    Opts, get, need_ffmpeg, open, request, signed_headers, test_server, test_server_opts,
+    Opts, files_with_lengths, get, need_ffmpeg, open, request, signed_headers, test_server,
+    test_server_opts,
 };
 use dtt_core::client::{ClientError, FilesQuery, SETTING_WATERMARK};
 use dtt_core::encoding::sha256_hex;
@@ -88,12 +89,14 @@ fn files_listing_delete_and_gps() {
             "Parking/PA20261216-223010-000301",
         ]
     );
-    let ev = c
-        .files(&FilesQuery {
+    let ev = files_with_lengths(
+        c,
+        &FilesQuery {
             category: Some("Event".into()),
             ..Default::default()
-        })
-        .expect("events");
+        },
+        1,
+    );
     assert_eq!(ev.items.len(), 1);
     let e = &ev.items[0];
     assert_eq!(
@@ -351,7 +354,44 @@ fn media_ranges_etags_slots_and_sd_latency() {
             .and_then(|a| a.downloads),
         Some(2)
     );
-    // Closing one frees its slot.
+    // A player that seeks closes one and opens the next at once: it is let in every time,
+    // whether or not the camera has seen the first one end.
+    let mut b2 = b2;
+    for i in 0..20u64 {
+        drop(b2);
+        let from = format!("bytes={}-", i << 20);
+        let (st, _, b) = signed_open(&ts, &s, &mp, &[("Range", &from)]);
+        assert_eq!(st, 206, "seek {i}");
+        b2 = b;
+    }
+    let lat = |ms: u64| {
+        c.call_json(
+            "POST",
+            &["debug", "sd-latency"],
+            &[],
+            Some(&json!({"ms": ms})),
+        )
+        .expect("latency")
+    };
+    let paused = || {
+        ts.state
+            .v1
+            .paused
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    // Both have read as far ahead as they do, and wait for their client.
+    b2.read_exact(&mut buf).expect("first MiB");
+    std::thread::sleep(Duration::from_millis(500));
+    // The card is slow: both wait. What is buffered is drained, so that they reach the pause.
+    lat(500);
+    let t0 = Instant::now();
+    for (n, b) in [(1, &mut b1), (2, &mut b2)] {
+        while paused() < n {
+            assert!(t0.elapsed() < Duration::from_secs(10), "never paused");
+            b.read_exact(&mut buf[..64 << 10]).expect("read");
+        }
+    }
+    // Closing one frees its slot; the other still waits, and the status says so.
     drop(b2);
     let t0 = Instant::now();
     while ts
@@ -364,30 +404,15 @@ fn media_ranges_etags_slots_and_sd_latency() {
         assert!(t0.elapsed() < Duration::from_secs(10), "slot not freed");
         std::thread::sleep(Duration::from_millis(50));
     }
-    // Slow SD card: new downloads get 503 sd_busy; a running one pauses, then resumes.
-    let lat = |ms: u64| {
-        c.call_json(
-            "POST",
-            &["debug", "sd-latency"],
-            &[],
-            Some(&json!({"ms": ms})),
-        )
-        .expect("latency")
-    };
-    lat(500);
+    while paused() > 1 {
+        assert!(t0.elapsed() < Duration::from_secs(10), "still counted");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let activity = c.status().expect("status").activity.expect("activity");
+    assert_eq!(activity.downloads_throttled, Some(true));
+    // New downloads get 503 sd_busy; the running one resumes when the card is free.
     let r = ts.signed(&s, "GET", &format!("/api/v1/media/{path}"), None, &[]);
     assert_eq!(err(&r), (503, "sd_busy".into()));
-    // Drain what is buffered so the stream reaches the pause.
-    let t0 = Instant::now();
-    while !ts
-        .state
-        .v1
-        .throttled
-        .load(std::sync::atomic::Ordering::Relaxed)
-    {
-        assert!(t0.elapsed() < Duration::from_secs(10), "never throttled");
-        b1.read_exact(&mut buf[..64 << 10]).expect("read");
-    }
     lat(0);
     let mut n = 0u64;
     loop {
@@ -398,12 +423,7 @@ fn media_ranges_etags_slots_and_sd_latency() {
         }
     }
     assert!(n > 90 << 20, "the transfer resumed and finished ({n})");
-    assert!(
-        !ts.state
-            .v1
-            .throttled
-            .load(std::sync::atomic::Ordering::Relaxed)
-    );
+    assert_eq!(paused(), 0);
 }
 
 /// Reads live messages until `frags` fragments arrived; returns kind counts and metadata.
@@ -533,6 +553,80 @@ fn live_view_v1() {
         }
     };
     assert_eq!(err4["error"]["code"], "revoked");
+}
+
+/// The clock was hours ahead while a clip was recorded and was then corrected: the closed clip
+/// keeps its future date and is still a closed clip, with an ETag. A date a few seconds ahead
+/// may be the clip being written.
+#[test]
+fn a_clip_dated_in_the_future_is_closed() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let p = ts.pair("phone");
+    let path = "Normal/Front/NO20261217-101500-000101F.mp4";
+    let etag = |ahead: u64| {
+        std::fs::File::options()
+            .write(true)
+            .open(ts.mock_sd().join(path))
+            .and_then(|f| f.set_modified(std::time::SystemTime::now() + Duration::from_secs(ahead)))
+            .expect("mtime");
+        let mut out = Vec::new();
+        p.client
+            .download(path, None, None, &mut out)
+            .expect("download")
+            .etag
+    };
+    assert!(etag(3600).is_some());
+    assert!(etag(20).is_none());
+}
+
+/// The rear camera is unplugged while it is watched: the recorder goes on with a dark frame at
+/// full rate, so the stream itself never stops. camweb ends it when the status says `absent`;
+/// a channel fault (`no_signal`) and the front camera's stream are left alone.
+#[test]
+fn a_rear_stream_ends_when_the_camera_is_gone() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let p = ts.pair("phone");
+    let s = ts.signer(&p.kid, p.key);
+    let rear = |state: &str| {
+        let doc = json!({"cameras": {"front": {"state": "ok"}, "rear": {"state": state}}});
+        p.client
+            .call_json("POST", &["debug", "state"], &[], Some(&doc))
+            .expect("state");
+    };
+    let (st, _, mut body) = signed_open(&ts, &s, "/api/v1/live/rear", &[]);
+    assert_eq!(st, 200);
+    rear("no_signal");
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(5) {
+        let (k, payload) = live_msg(&mut body).expect("msg");
+        assert_ne!(k, LIVE_ERROR, "{}", String::from_utf8_lossy(&payload));
+    }
+    rear("absent");
+    let t0 = Instant::now();
+    let end = loop {
+        assert!(t0.elapsed() < Duration::from_secs(5), "never ended");
+        let (k, payload) = live_msg(&mut body).expect("msg");
+        if k == LIVE_ERROR {
+            break serde_json::from_slice::<Value>(&payload).expect("json");
+        }
+    };
+    assert_eq!(end["error"]["code"], "camera_unavailable");
+    let r = ts.signed(&s, "GET", "/api/v1/live/rear", None, &[]);
+    assert_eq!(err(&r), (503, "camera_unavailable".into()));
+    // The front camera's stream does not care.
+    let (st, _, mut front) = signed_open(&ts, &s, "/api/v1/live/front", &[]);
+    assert_eq!(st, 200);
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(5) {
+        let (k, payload) = live_msg(&mut front).expect("msg");
+        assert_ne!(k, LIVE_ERROR, "{}", String::from_utf8_lossy(&payload));
+    }
 }
 
 #[test]
@@ -762,7 +856,8 @@ fn phase1_features_report_not_supported() {
             "actions",
             "time",
             "clients",
-            "speedcams"
+            "speedcams",
+            "diagnostics"
         ])
     );
     let p = ts.pair("phone");
@@ -916,6 +1011,10 @@ fn settings_actions_network_update_and_factory_reset() {
     )
     .expect("format");
     assert!(fifo().iter().any(|l| l.ends_with("fifo: app 14")));
+    assert!(
+        !ts.state.v1.lengths.reading(),
+        "no clip is opened while cardv formats"
+    );
     let e = c
         .call_json("POST", &["actions", "dance"], &[], None)
         .expect_err("unknown");
@@ -1097,4 +1196,60 @@ fn settings_actions_network_update_and_factory_reset() {
     assert_eq!(h["paired"], false);
     let e = c.status().expect_err("key gone");
     assert_eq!(api_err(&e), (401, "unknown_key"));
+}
+
+/// API.md §11 `armed`: a camera without the A/B boot script says so before any upload,
+/// refuses the first chunk with 409 `not_armed` (nothing is staged) and refuses install.
+#[test]
+fn update_reports_armed_and_refuses_uploads_when_not_armed() {
+    let ts = test_server();
+    let p = ts.pair("phone");
+    let c = &p.client;
+    let u = c.update_status().expect("status");
+    assert_eq!(u.armed, Some(true), "the mock is armed");
+    ts.state.v1.lock().update.armed = false;
+    let raw = c.call_json("GET", &["update"], &[], None).expect("update");
+    assert_eq!(raw["armed"], json!(false));
+    assert_eq!(c.update_status().expect("status").armed, Some(false));
+    let pkg: Vec<u8> = (0..50_000u32).map(|i| (i % 253) as u8).collect();
+    let sha = sha256_hex(&pkg);
+    let s = ts.signer(&p.kid, p.key);
+    let r = ts.signed(
+        &s,
+        "PUT",
+        &format!("/api/v1/update/package/{sha}?offset=0&size={}", pkg.len()),
+        Some(&pkg),
+        &[("Content-Type", "application/octet-stream")],
+    );
+    assert_eq!(err(&r), (409, "not_armed".into()), "{}", r.text());
+    assert!(r.text().contains("one-time setup"), "{}", r.text());
+    assert!(c.update_upload_progress(&sha).expect("progress").is_none());
+    assert_eq!(c.update_status().expect("status").state, "idle");
+    // Armed again (an SD install): the same upload goes through.
+    ts.state.v1.lock().update.armed = true;
+    let r = ts.signed(
+        &s,
+        "PUT",
+        &format!("/api/v1/update/package/{sha}?offset=0&size={}", pkg.len()),
+        Some(&pkg),
+        &[("Content-Type", "application/octet-stream")],
+    );
+    assert_eq!(r.status, 200, "{}", r.text());
+    let t0 = Instant::now();
+    while c.update_status().expect("status").state != "verified" {
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Not armed by the time of the install: refused, nothing changes.
+    ts.state.v1.lock().update.armed = false;
+    let e = c
+        .call_json(
+            "POST",
+            &["update", "install"],
+            &[],
+            Some(&json!({"sha256": sha})),
+        )
+        .expect_err("not armed");
+    assert_eq!(api_err(&e), (409, "not_armed"));
+    assert_eq!(c.update_status().expect("status").state, "verified");
 }

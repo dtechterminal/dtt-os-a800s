@@ -1,6 +1,5 @@
 package dtt.a800s.update
 
-import android.util.Log
 import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraEvent
 import dtt.a800s.camera.CameraRepository
@@ -12,6 +11,7 @@ import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.LinkProgress
 import dtt.a800s.connection.LinkTone
+import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -43,6 +43,13 @@ sealed interface AppInstallResult {
     data class Failed(val status: Int, val message: String?) : AppInstallResult
 }
 
+/**
+ * A PackageInstaller session of ours. [sealed]: it was committed, so an outcome comes. [active]:
+ * open or being installed. A session whose process died while it was open also stays active,
+ * until the phone restarts. A committed one that waits for the user's OK is not active.
+ */
+data class InstallSession(val id: Int, val sealed: Boolean, val active: Boolean)
+
 /** The Android side of app updates ([AndroidAppSide]); a fake in tests. */
 interface AppSide {
     fun targets(): List<AppTarget>
@@ -56,6 +63,10 @@ interface AppSide {
     fun foreground(): Boolean
     /** Commits [apk] to a PackageInstaller session; the outcome comes to [Updates.onAppInstallResult]. */
     fun install(apk: File, release: AppRelease)
+    /** Our PackageInstaller sessions for [packageName] that have not ended. */
+    fun installSessions(packageName: String): List<InstallSession>
+    /** Drops the session [id] and what was copied into it. */
+    fun abandonSession(id: Int)
 }
 
 /** What the user is told outside the app ([UpdateNotifications]). */
@@ -132,7 +143,7 @@ class Updates(
 
     private fun edit(f: (UpdateRecord) -> UpdateRecord): UpdateRecord = synchronized(_record) {
         val r = f(_record.value)
-        if (r != _record.value) { _record.value = r; runCatching { store.save(r) }.onFailure { Log.w(TAG, "state not saved", it) } }
+        if (r != _record.value) { _record.value = r; runCatching { store.save(r) }.onFailure { AppLog.w(TAG, "state not saved", it) } }
         r
     }
 
@@ -160,7 +171,7 @@ class Updates(
             failures = after.failures, index = after.index, ignoredReason = after.ignoredReason) }
         _progress.update { it.copy(note = note?.let { n -> if (skipped) "Not checked: $n" else "Left out of the release: $n" }) }
         if (!skipped) {
-            if (after.lastOutcome == UpdateRecord.Outcome.FAILED) Log.i(TAG, "check failed: ${checker.lastFailure}")
+            if (after.lastOutcome == UpdateRecord.Outcome.FAILED) AppLog.i(TAG, "check failed: ${checker.lastFailure}")
             reconcile()
         }
         val d = download(userInitiated)
@@ -200,7 +211,8 @@ class Updates(
             else -> CameraJob(cam, CameraJob.Stage.DOWNLOADING)
         }
         edit { it.copy(apps = apps, camera = camera) }
-        if (apps.none { it.stage != AppJob.Stage.NEEDS_USER && it.stage != AppJob.Stage.NEEDS_PERMISSION }) notifier.cancelApp()
+        // The notification carries Android's question: it goes only when no job waits for the user.
+        if (apps.none { it.stage == AppJob.Stage.NEEDS_USER || it.stage == AppJob.Stage.NEEDS_PERMISSION }) notifier.cancelApp()
         tidyFiles()
     }
 
@@ -275,7 +287,7 @@ class Updates(
         when (val c = CertCheck.check(appSide.inspect(file), appSide.installedCert(a.packageName), a)) {
             CertCheck.Result.Ok -> editApp(a.packageName) { it.copy(stage = AppJob.Stage.READY, detail = null) }
             is CertCheck.Result.Refused -> {
-                Log.w(TAG, "refused ${a.asset}: ${c.reason}")
+                AppLog.w(TAG, "refused ${a.asset}: ${c.reason}")
                 file.delete()
                 editApp(a.packageName) { it.copy(stage = AppJob.Stage.FAILED, detail = c.reason) }
                 notifier.appFailed(label(a), c.reason)
@@ -291,10 +303,14 @@ class Updates(
 
     /**
      * Installs ready APKs: on the user's tap, or in the background when nobody is using the app
-     * (an update closes the app, and with it the camera link).
+     * (an update closes the app, and with it the camera link). One that waits for Android's
+     * question is started again only by [askAgain], the Install button: Android's dialog or its
+     * notification may be gone, and a check must not open it by itself.
      */
-    private fun maybeInstallApps(userInitiated: Boolean) {
-        val ready = _record.value.apps.filter { it.stage == AppJob.Stage.READY || it.stage == AppJob.Stage.NEEDS_PERMISSION }
+    private fun maybeInstallApps(userInitiated: Boolean, askAgain: Boolean = false) {
+        val ready = _record.value.apps.filter {
+            it.stage == AppJob.Stage.READY || it.stage == AppJob.Stage.NEEDS_PERMISSION || (askAgain && it.stage == AppJob.Stage.NEEDS_USER)
+        }
         if (ready.isEmpty()) return
         if (!appSide.canInstall()) {
             ready.forEach { j -> editApp(j.release.packageName) { it.copy(stage = AppJob.Stage.NEEDS_PERMISSION, notified = true) } }
@@ -315,7 +331,7 @@ class Updates(
                 appSide.install(f, j.release)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                Log.w(TAG, "install session failed", e)
+                AppLog.w(TAG, "install session failed", e)
                 editApp(j.release.packageName) { it.copy(stage = AppJob.Stage.READY, detail = "Couldn't start the install (${e.javaClass.simpleName})") }
             }
         }
@@ -323,7 +339,7 @@ class Updates(
 
     /** "Install" on the Update screen. */
     fun installApps() {
-        scope.launch { runLock.withLock { maybeInstallApps(userInitiated = true) } }
+        scope.launch { runLock.withLock { maybeInstallApps(userInitiated = true, askAgain = true) } }
     }
 
     fun onAppInstallResult(packageName: String, result: AppInstallResult) {
@@ -348,6 +364,27 @@ class Updates(
         }
     }
 
+    /**
+     * At start: INSTALLING is stored before the APK is copied into a session, so a process that
+     * died meanwhile never gets an outcome, and the job would stay INSTALLING and hold back every
+     * later release. Nobody can still be writing a session that was not committed, active or not:
+     * it is abandoned and the job is ready again. A committed one is kept, as its outcome comes:
+     * it is being installed, or Android waits for the user's OK (Install asks again).
+     */
+    private fun resumeAppInstalls() {
+        for (j in _record.value.apps.filter { it.stage == AppJob.Stage.INSTALLING }) {
+            val pkg = j.release.packageName
+            val (committed, cutOff) = appSide.installSessions(pkg).partition { it.sealed }
+            cutOff.forEach { appSide.abandonSession(it.id) }
+            val stage = when {
+                committed.any { it.active } -> AppJob.Stage.INSTALLING
+                committed.isNotEmpty() -> AppJob.Stage.NEEDS_USER
+                else -> AppJob.Stage.READY
+            }
+            editApp(pkg) { it.copy(stage = stage) }
+        }
+    }
+
     /** This app was replaced (`MY_PACKAGE_REPLACED`): the job for [versionCode] or older is done. */
     fun onReplaced(packageName: String, versionCode: Long) {
         val job = _record.value.apps.firstOrNull { it.release.packageName == packageName } ?: return
@@ -359,6 +396,7 @@ class Updates(
     fun start() {
         if (started) return
         started = true
+        resumeAppInstalls()
         scope.launch {
             var wasConnected = false
             session.connection.collect { c ->
@@ -432,6 +470,9 @@ class Updates(
         val c = job.release
         // Already staged and checked on the camera (a phone restart after the upload, or another phone).
         if (st.state == dtt.a800s.camera.UpdateState.VERIFIED && st.stagedSha256.equals(c.sha256, ignoreCase = true)) { ready(); return }
+        // No A/B boot script on the camera yet (API §11 `armed`): it would refuse the package, so
+        // nothing is sent. The package stays on the phone and goes after the card setup.
+        if (st.armed == false) { needsSetup(); return }
         if (job.stage == CameraJob.Stage.READY) {
             // The camera no longer holds it (restarted, or another package replaced it): send it again.
             editCamera { it.copy(stage = CameraJob.Stage.DOWNLOADED, notified = false) }
@@ -444,6 +485,7 @@ class Updates(
             bytes = { file.inputStream() }, minCounter = c.minCounter, file = file)
         uploadJob = scope.launch {
             editCamera { it.copy(stage = CameraJob.Stage.UPLOADING, code = null) }
+            _progress.update { if (it.message == SETUP_WORDS) it.copy(message = null) else it }
             try {
                 repo.uploadUpdate(pkg).collect { p ->
                     val f = p.bytes.toFloat() / (p.totalBytes ?: c.size).coerceAtLeast(1)
@@ -470,8 +512,15 @@ class Updates(
         if (!before.notified || before.stage != CameraJob.Stage.READY) notifier.cameraReady(before.release.version, before.release.scope)
     }
 
+    /** The camera answered `not_armed`: say what to do, keep the package for after the card setup. */
+    private fun needsSetup() {
+        editCamera { if (it.stage == CameraJob.Stage.READY || it.stage == CameraJob.Stage.UPLOADING) it.copy(stage = CameraJob.Stage.DOWNLOADED, code = ErrorCodes.NOT_ARMED) else it.copy(code = ErrorCodes.NOT_ARMED) }
+        _progress.update { it.copy(message = uploadWords(ErrorCodes.NOT_ARMED)) }
+    }
+
     private fun uploadFailed(e: CameraApiException) {
         when (e.code) {
+            ErrorCodes.NOT_ARMED -> needsSetup()
             // The camera refused the package: no point sending it again.
             "bad_hash", "bad_signature", "rollback", "wrong_product", "bad_manifest", "delta_base", "refused" -> {
                 editCamera { it.copy(stage = CameraJob.Stage.FAILED, code = e.code) }
@@ -516,6 +565,7 @@ class Updates(
         } catch (e: CameraApiException) {
             when (e.code) {
                 ErrorCodes.BUSY -> _progress.update { it.copy(message = "The camera is saving an event clip. Try again in a minute.") }
+                ErrorCodes.NOT_ARMED -> needsSetup()
                 ErrorCodes.INVALID_VALUE, ErrorCodes.NOT_FOUND -> {
                     // Nothing verified on the camera any more: send it again.
                     editCamera { it.copy(stage = CameraJob.Stage.DOWNLOADED, notified = false) }
@@ -539,12 +589,17 @@ class Updates(
         /** PackageInstaller.STATUS_FAILURE_ABORTED. */
         const val STATUS_ABORTED = 3
         val RESULT_STAGES = setOf(CameraJob.Stage.DONE, CameraJob.Stage.ROLLED_BACK, CameraJob.Stage.FAILED)
+        const val SETUP_TITLE = "This camera needs a one-time setup over the card"
+        const val SETUP_WORDS = "Before it can take updates from the app, install DTT OS on the camera once from the SD card " +
+            "(FW_DR2800.bin from os.dtechterminal.com/dashcam). The update waits on the phone and goes after that."
 
         fun uploadWords(code: String): String = when (code) {
             ErrorCodes.HEAT -> "The camera is too hot to take the update. It goes when it has cooled."
             "sd_missing" -> "The camera has no SD card to stage the update on."
-            "no_space" -> "The camera's card has no room for the update."
+            "no_space" -> "The camera has no room for the update, on its card or inside."
+            "updater_unavailable" -> "The camera's updater isn't answering. The update goes later."
             ErrorCodes.BUSY -> "The camera is busy. The update goes later."
+            ErrorCodes.NOT_ARMED -> SETUP_WORDS
             else -> "Sending to the camera stopped ($code). It carries on when connected."
         }
     }

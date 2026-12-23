@@ -13,9 +13,12 @@
 
 pub mod auth;
 pub mod control;
+pub mod diagnostics;
 pub mod events;
 pub mod files;
 pub mod http;
+pub mod listing;
+pub mod mains;
 pub mod mockrec;
 pub mod pairing;
 pub mod performance;
@@ -24,6 +27,7 @@ pub mod screen;
 pub mod speedcams;
 pub mod store;
 pub mod update;
+pub mod updater;
 pub mod voice;
 pub mod watermark;
 pub mod ws;
@@ -33,7 +37,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dtt_core::auth::{AuthError, KeyLookup, Verifier, header as dtt_header};
 use dtt_core::encoding::random_id;
@@ -83,6 +87,7 @@ pub const FEATURES_PHASE1: &[&str] = &[
     "time",
     "clients",
     "speedcams",
+    "diagnostics",
 ];
 /// Every v1 feature (mock mode simulates the ones Phase 1 lacks).
 pub const FEATURES_ALL: &[&str] = &[
@@ -92,6 +97,7 @@ pub const FEATURES_ALL: &[&str] = &[
     "files",
     "gps",
     "thumbs",
+    "clip_index",
     "moments",
     "not_event",
     "incident",
@@ -105,6 +111,7 @@ pub const FEATURES_ALL: &[&str] = &[
     "performance",
     "telemetry",
     "speedcams",
+    "diagnostics",
 ];
 
 /// How v1 is set up for this process.
@@ -121,6 +128,8 @@ pub struct V1Config {
     pub display_file: Option<PathBuf>,
     /// Staging directory for update packages (`None`: on the SD card).
     pub update_dir: Option<PathBuf>,
+    /// `dtt-updater serve` (`None`: no updater; mock mode simulates one). See [`update`].
+    pub updater: Option<updater::UpdaterCfg>,
     /// The firmware's built-in voice pack (`/customer/.dtt/voice/en.dttvoice` on the camera;
     /// `None`: there is none, as in mock mode). See [`voice`].
     pub voice_builtin: Option<PathBuf>,
@@ -138,9 +147,13 @@ pub struct V1Config {
     pub recorderd: Option<PathBuf>,
     /// The speed-camera directory ([`speedcams`]; `/data/speedcams` on the camera).
     pub speedcams_dir: PathBuf,
+    /// Locked while a clip is sent: powerd keeps the clock up meanwhile (`powerd::clock`).
+    pub download_lock: Option<PathBuf>,
     /// The camera screen's settings ([`screen`]): the shell's socket on the camera, in memory
     /// in mock mode.
     pub screen: screen::Link,
+    /// Where `GET /api/v1/diagnostics` finds the logs and the rest ([`diagnostics`]).
+    pub diag: diagnostics::DiagCfg,
 }
 
 impl V1Config {
@@ -155,6 +168,7 @@ impl V1Config {
             hotspot_ip: IpAddr::V4(HOTSPOT_IP),
             display_file: None,
             update_dir: None,
+            updater: None,
             voice_builtin: None,
             hotspot: HotspotFlags::default(),
             hotspot_source: None,
@@ -162,6 +176,12 @@ impl V1Config {
             perfd: None,
             recorderd: None,
             speedcams_dir: data_dir.join("speedcams"),
+            download_lock: None,
+            diag: if mock {
+                diagnostics::DiagCfg::under(&data_dir)
+            } else {
+                diagnostics::DiagCfg::camera()
+            },
             screen: if mock {
                 screen::Link::Memory
             } else {
@@ -182,6 +202,18 @@ impl V1Config {
         self.recorderd = Some(socket);
         let mut want = self.features.clone();
         want.extend(recorder::FEATURES);
+        self.features = FEATURES_ALL
+            .iter()
+            .copied()
+            .filter(|f| want.contains(f))
+            .collect();
+    }
+
+    /// Updates go to `dtt-updater serve` (adds the `update` feature; API.md §11).
+    pub fn enable_updater(&mut self, cfg: updater::UpdaterCfg) {
+        self.updater = Some(cfg);
+        let mut want = self.features.clone();
+        want.push("update");
         self.features = FEATURES_ALL
             .iter()
             .copied()
@@ -285,6 +317,14 @@ pub struct Inner {
     pub mock: mockrec::MockState,
     /// `wall − monotonic` at the last epoch decision (clock-step watch).
     clock_base: Option<f64>,
+    /// Ask recorderd whether GPS set the clock now (at start and after a clock jump; besides
+    /// that the sampler asks every 30 s until the clock has a source).
+    pub clock_check: bool,
+    /// recorderd's count of GPS clock sets already taken as `time_source: gps`.
+    gps_sets_seen: u64,
+    /// powerd's heat step as recorderd last reported it (0 in cardv boots, where nothing
+    /// tells camweb).
+    pub heat_step: u8,
     clients_gen: u64,
     prefs_gen: u64,
     last_seen_dirty: bool,
@@ -296,8 +336,8 @@ pub struct V1 {
     pub cfg: V1Config,
     pub dev: Arc<dyn Device>,
     pub live: Arc<LiveManager>,
-    /// Hotspot SSID, BSSID, passphrase and security (the passphrase may be overridden by the
-    /// prefs, see [`control::hotspot`]).
+    /// Hotspot SSID, BSSID, passphrase and security (the mock's passphrase is in the prefs, see
+    /// [`control::hotspot`]).
     pub hotspot: Arc<dyn HotspotSource>,
     pub store: Store,
     /// The active and built-in voice packs (§10.6).
@@ -312,14 +352,27 @@ pub struct V1 {
     cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
     /// Downloads being sent (API.md §8.4: at most 2).
     pub downloads: AtomicUsize,
-    /// A download is paused because the SD card is slow.
-    pub throttled: AtomicBool,
-    /// Simulated recorder SD write latency (mock); Phase 1 has no source for it.
+    /// One of them ended.
+    pub slot_freed: tokio::sync::Notify,
+    /// Downloads paused now because the SD card is slow.
+    pub paused: AtomicUsize,
+    /// Held while a clip's fragments are looked up (§8.8): one clip at a time.
+    pub index_walk: Arc<tokio::sync::Mutex<()>>,
+    /// recorderd's last status said that it does not record ([`V1::open_file_age`]).
+    pub(crate) rec_stopped: AtomicBool,
+    /// Simulated recorder SD write latency (mock). recorderd's own word for a slow card is in
+    /// `lengths` ([`crate::lengths::Lengths::slow`]).
     pub sd_latency_ms: AtomicU64,
+    /// When the status sampler last ran, and the readers' way to ask for a round.
+    pub sampling: events::Sampling,
+    /// The clip lengths known so far, for the listing (§8.2).
+    pub lengths: Arc<crate::lengths::Lengths>,
     /// The link to perfd ([`performance`]).
     pub perf_link: performance::Link,
     /// Treat loopback connections as hotspot connections (tests turn this off).
     pub loopback_is_hotspot: AtomicBool,
+    /// [`auth::BODY_WAIT`] in milliseconds (tests shorten it).
+    pub body_wait_ms: AtomicU64,
     pub started: Instant,
     pub boot_id: String,
     fw_version: String,
@@ -331,6 +384,10 @@ pub struct V1 {
 
 /// SD write latency above which downloads pause (API.md §8.4).
 pub const SD_LATENCY_LIMIT_MS: u64 = 200;
+
+/// The zone file's name in camweb's data directory (`/data/camweb/utc_offset_s`,
+/// [`dtt_core::clock::ZONE_FILE`]).
+pub const ZONE_FILE_NAME: &str = "utc_offset_s";
 
 fn read_boot_id() -> String {
     std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
@@ -348,6 +405,18 @@ impl V1 {
         let identity = store::load_identity(&store).map_err(|e| format!("identity: {e}"))?;
         let clients = store::load_clients(&store).map_err(|e| format!("clients: {e}"))?;
         let mut prefs = store::load_prefs(&store).map_err(|e| format!("prefs: {e}"))?;
+        // The zone file is the offset everything else reads (CONTRACTS "Camera clock"): it wins
+        // over camweb's copy; a camera updated from an image without it gets it from the prefs.
+        let zone_file = cfg.data_dir.join(ZONE_FILE_NAME);
+        match dtt_core::clock::read_offset(&zone_file) {
+            Some(off) => prefs.utc_offset_s = off,
+            None if prefs.utc_offset_s != 0 => {
+                if let Err(e) = dtt_core::clock::write_offset(&zone_file, prefs.utc_offset_s) {
+                    log(&format!("zone file {}: {e}", zone_file.display()));
+                }
+            }
+            None => {}
+        }
         if cfg.mock && prefs.hotspot_passphrase.is_none() {
             prefs.hotspot_passphrase = Some(control::new_passphrase());
         }
@@ -394,9 +463,12 @@ impl V1 {
                 clients,
                 prefs,
                 hub: events::Hub::new(history),
-                update: update::UpdateState::default(),
+                update: update::UpdateState::new(cfg.updater.is_some()),
                 mock: mockrec::MockState::default(),
                 clock_base: None,
+                clock_check: true,
+                gps_sets_seen: 0,
+                heat_step: 0,
                 clients_gen: 0,
                 prefs_gen: 0,
                 last_seen_dirty: false,
@@ -409,10 +481,16 @@ impl V1 {
             store,
             cancels: Mutex::new(HashMap::new()),
             downloads: AtomicUsize::new(0),
-            throttled: AtomicBool::new(false),
+            slot_freed: tokio::sync::Notify::new(),
+            paused: AtomicUsize::new(0),
+            index_walk: Arc::default(),
+            rec_stopped: AtomicBool::new(false),
             sd_latency_ms: AtomicU64::new(0),
+            sampling: events::Sampling::default(),
+            lengths: Arc::default(),
             perf_link: performance::Link::default(),
             loopback_is_hotspot: AtomicBool::new(true),
+            body_wait_ms: AtomicU64::new(auth::BODY_WAIT.as_millis() as u64),
             started: Instant::now(),
             fw_version,
             save_lock: Mutex::new(HashMap::new()),
@@ -437,6 +515,24 @@ impl V1 {
 
     pub fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A file written to less than this ago may still be open in the recorder; zero when
+    /// nothing records (API.md §8.2).
+    ///
+    /// The stock recorder says at once whether it records. recorderd's word is up to a few
+    /// seconds old (the sampler), and counts as "recording" while it does not answer.
+    pub fn open_file_age(&self) -> Duration {
+        let recording = match self.rec {
+            None => self.dev.recording().0,
+            Some(_) if self.rec_stopped.load(Ordering::Relaxed) => return files::JUST_STOPPED,
+            Some(_) => true,
+        };
+        if recording {
+            files::IN_USE_WINDOW
+        } else {
+            Duration::ZERO
+        }
     }
 
     pub fn has(&self, feature: &str) -> bool {
@@ -467,10 +563,9 @@ impl V1 {
         self.sys_now_f64() - self.started.elapsed().as_secs_f64()
     }
 
-    /// Camera time (UTC Unix seconds). Phase 1 keeps local time in the system clock
-    /// (API.md §2.2, Q9), so the time-zone offset is subtracted.
-    pub fn camera_now_in(&self, g: &Inner) -> i64 {
-        self.sys_now_f64().floor() as i64 - g.prefs.utc_offset_s
+    /// Camera time (UTC Unix seconds): the system clock holds UTC (CONTRACTS "Camera clock").
+    pub fn camera_now_in(&self, _g: &Inner) -> i64 {
+        self.sys_now_f64().floor() as i64
     }
 
     pub fn camera_now(&self) -> i64 {
@@ -480,8 +575,62 @@ impl V1 {
 
     /// Converts a system-clock instant (a file mtime) to camera UTC time.
     pub fn sys_to_utc(&self, sys_secs: i64) -> i64 {
-        let off = self.lock().prefs.utc_offset_s;
-        sys_secs + self.dev.clock_shift_s() - off
+        sys_secs + self.dev.clock_shift_s()
+    }
+
+    /// The zone file (CONTRACTS "Camera clock"): camweb's data directory, `utc_offset_s`.
+    pub fn zone_file(&self) -> PathBuf {
+        self.cfg.data_dir.join(ZONE_FILE_NAME)
+    }
+
+    /// Sets the time-zone offset: camweb's prefs and the zone file the shell, recorderd and
+    /// cardv's start read (written at once and synced: a power cut keeps it). The caller holds
+    /// the lock and saves the prefs.
+    pub fn set_zone(&self, g: &mut Inner, offset_s: i64) {
+        g.prefs.utc_offset_s = offset_s;
+        if let Err(e) = dtt_core::clock::write_offset(&self.zone_file(), offset_s) {
+            log(&format!("zone file {}: {e}", self.zone_file().display()));
+        }
+    }
+
+    /// recorderd stepped the clock from GPS since camweb last asked (`clock` op, counted per
+    /// run): the clock is GPS-disciplined in this boot (API.md §10.3). So it is when a fix
+    /// agrees with the clock as the RTC gave it, but only while nothing has set it in this
+    /// boot: a phone's setting is not relabelled.
+    pub fn learn_gps_clock(&self) {
+        let Some(r) = &self.rec else { return };
+        let Some((sets, agrees)) = recorder::gps_clock(r) else {
+            // Not reachable now: ask again at the next sample.
+            self.lock().clock_check = true;
+            return;
+        };
+        let snap = {
+            let mut g = self.lock();
+            let stepped = sets > g.gps_sets_seen;
+            if !stepped && !(agrees && !self.time_valid(&g)) {
+                return;
+            }
+            g.gps_sets_seen = sets;
+            g.prefs.time_source = Some("gps".into());
+            g.prefs.time_boot_id = Some(self.boot_id.clone());
+            log(if stepped {
+                "the clock was set from GPS"
+            } else {
+                "the clock agrees with GPS"
+            });
+            let dev = self.device_section(&g);
+            let t = self.now_str(&g);
+            g.hub.set_sections(
+                Status {
+                    device: Some(dev),
+                    ..Status::default()
+                },
+                &t,
+                true,
+            );
+            self.prefs_snapshot(&mut g)
+        };
+        self.save(store::PREFS_FILE, snap);
     }
 
     pub fn now_str(&self, g: &Inner) -> String {
@@ -530,6 +679,8 @@ impl V1 {
             Some(base) if (now - base).abs() > 2.0 => {
                 log(&format!("clock stepped by {:.1} s: new epoch", now - base));
                 self.rotate_epoch(&mut g, "clock_jump");
+                // GPS (recorderd) may have set it: the sampler asks.
+                g.clock_check = true;
             }
             None => g.clock_base = Some(now),
             _ => {}
@@ -567,6 +718,8 @@ impl V1 {
                 .unwrap_or_else(|| "unset".into()),
             ),
             utc_offset_s: Some(g.prefs.utc_offset_s),
+            // `""` until a phone gives one: the app tells it from an older camera (no field).
+            country: Some(g.prefs.country.clone().unwrap_or_default()),
             epoch: Some(g.verifier.epoch().to_owned()),
         }
     }
@@ -583,12 +736,21 @@ impl V1 {
 
     // ---------------------------------------------------------------- network
 
-    /// True when the request arrived on the hotspot interface.
+    /// True when the request arrived on the hotspot interface: it is addressed to the camera's
+    /// hotspot address and comes from the hotspot's own network. The address alone is not
+    /// enough, because Linux takes a packet for any of its addresses on any interface: a device
+    /// on the home network can route the hotspot's address through the camera's. One that
+    /// claims a hotspot address instead gets no answers, they leave through the hotspot.
     pub fn on_hotspot(&self, conn: Option<&ConnInfo>) -> bool {
         let Some(c) = conn else { return false };
         let ip = canonical_ip(c.local.ip());
-        ip == self.cfg.hotspot_ip
+        (ip == self.cfg.hotspot_ip && same_24(ip, canonical_ip(c.peer.ip())))
             || (ip.is_loopback() && self.loopback_is_hotspot.load(Ordering::Relaxed))
+    }
+
+    /// How long a request body may stand still ([`auth::BODY_WAIT`]).
+    pub fn body_wait(&self) -> Duration {
+        Duration::from_millis(self.body_wait_ms.load(Ordering::Relaxed))
     }
 
     // ------------------------------------------------------------- revocation
@@ -628,25 +790,35 @@ impl V1 {
         (g.prefs_gen, store::prefs_bytes(&g.prefs))
     }
 
-    /// Writes a snapshot unless a newer one was already written.
-    pub fn save(&self, name: &'static str, snap: (u64, Vec<u8>)) {
+    /// Writes a snapshot unless a newer one was already written. A client table that could not
+    /// be written is tried again by [`V1::flush_last_seen`]: a revoked key must not come back
+    /// with the next start. Returns whether the file holds this snapshot or a newer one.
+    pub fn save(&self, name: &'static str, snap: (u64, Vec<u8>)) -> bool {
         let mut written = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
         let last = written.get(name).copied().unwrap_or(0);
         if snap.0 <= last {
-            return;
+            return true;
         }
         let bytes = Zeroizing::new(snap.1);
         match self.store.write_bytes(name, &bytes) {
             Ok(()) => {
                 written.insert(name, snap.0);
+                true
             }
-            Err(e) => log(&format!("save {name}: {e}")),
+            Err(e) => {
+                log(&format!("save {name}: {e}"));
+                if name == store::CLIENTS_FILE {
+                    self.lock().last_seen_dirty = true;
+                }
+                false
+            }
         }
     }
 
-    pub fn save_clients(&self) {
+    /// Writes the client table as it is now; returns whether that worked.
+    pub fn save_clients(&self) -> bool {
         let snap = self.clients_snapshot(&mut self.lock());
-        self.save(store::CLIENTS_FILE, snap);
+        self.save(store::CLIENTS_FILE, snap)
     }
 
     pub fn save_prefs(&self) {
@@ -654,16 +826,17 @@ impl V1 {
         self.save(store::PREFS_FILE, snap);
     }
 
-    /// Persists `last_seen_at` when it changed (called rarely, to spare the flash).
-    pub fn flush_last_seen(&self) {
+    /// Persists the client table when a `last_seen_at` changed or an earlier write failed
+    /// (called rarely, to spare the flash). Returns false when that write failed.
+    pub fn flush_last_seen(&self) -> bool {
         let snap = {
             let mut g = self.lock();
             if !g.last_seen_dirty {
-                return;
+                return true;
             }
             self.clients_snapshot(&mut g)
         };
-        self.save(store::CLIENTS_FILE, snap);
+        self.save(store::CLIENTS_FILE, snap)
     }
 
     pub fn touch(&self, g: &mut Inner, kid: &str) {
@@ -833,6 +1006,14 @@ pub fn canonical_ip(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// Whether two IPv4 addresses are in one /24 (the hotspot's network, netd).
+fn same_24(a: IpAddr, b: IpAddr) -> bool {
+    match (a, b) {
+        (IpAddr::V4(a), IpAddr::V4(b)) => a.octets()[..3] == b.octets()[..3],
+        _ => false,
+    }
+}
+
 // ---------------------------------------------------------------------- routing
 
 /// Who may call a route.
@@ -893,6 +1074,12 @@ pub fn routes(state: &AppState, r: &mut Router) {
     );
     // §5
     r.route(g.clone(), "/api/v1/status", Blocking(control::status));
+    // §19
+    r.route(
+        g.clone(),
+        "/api/v1/diagnostics",
+        Blocking(diagnostics::bundle),
+    );
     r.route(g.clone(), "/api/v1/events", Async(events::events));
     r.route(
         g.clone(),
@@ -907,11 +1094,12 @@ pub fn routes(state: &AppState, r: &mut Router) {
     );
     r.route(g.clone(), "/api/v1/live/{camera}", Async(control::live));
     // §8
-    r.route(g.clone(), "/api/v1/files", Blocking(files::list));
+    r.route(g.clone(), "/api/v1/files", Blocking(listing::list));
     r.route(g.clone(), "/api/v1/files/summary", Blocking(files::summary));
     r.route(p.clone(), "/api/v1/files/delete", Blocking(files::delete));
     r.route(g.clone(), "/api/v1/thumb/{path...}", Async(files::thumb));
     r.route(g.clone(), "/api/v1/media/{path...}", Async(files::media));
+    r.route(g.clone(), "/api/v1/index/{path...}", Async(files::index));
     r.route(g.clone(), "/api/v1/gps", Blocking(files::gps_list));
     r.route(
         g.clone(),
@@ -1166,13 +1354,21 @@ async fn dispatch_inner(app: &App, mut req: Request<Incoming>, conn: Option<Conn
         Handler::Blocking(f) => {
             let f = *f;
             let (parts, mut body) = req.into_parts();
-            let body = auth::read_body(&mut body, MAX_JSON_BODY).await?;
-            if matches!(acc, Access::Auth | Access::PairConfirm) {
+            let signed = matches!(acc, Access::Auth | Access::PairConfirm);
+            let confirm = acc == Access::PairConfirm;
+            // A request that cannot pass gets its 401 without its body being read: an unpaired
+            // or revoked device must not make camweb hold bodies.
+            let body = if !signed || auth::may_pass(&s.v1, confirm, &parts.headers, on_hotspot) {
+                auth::read_body(&mut body, MAX_JSON_BODY, s.v1.body_wait()).await?
+            } else {
+                Vec::new()
+            };
+            if signed {
                 let hash = dtt_core::encoding::sha256(&body);
                 ctx.auth = Some(auth::authenticate(
                     s,
                     conn.map(|c| canonical_ip(c.peer.ip())),
-                    acc == Access::PairConfirm,
+                    confirm,
                     &parts.method,
                     &path,
                     &raw_query,

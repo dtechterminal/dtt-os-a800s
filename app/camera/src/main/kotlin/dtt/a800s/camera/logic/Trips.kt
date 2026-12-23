@@ -83,14 +83,26 @@ object Trips {
     /** [hardBrakes] is null when any trip's count is unknown. */
     data class Summary(val trips: Int, val distanceM: Double, val hardBrakes: Int?)
 
-    fun compute(points: List<GpsLines.Line.Point>, places: List<Place> = emptyList()): List<Trip> {
+    fun compute(points: List<GpsLines.Line.Point>, places: List<Place> = emptyList()): List<Trip> = compute(runs(points), places)
+
+    /**
+     * The fixes without the implausible ones, split where the log has a gap over [GAP_S] or the GPS
+     * settled somewhere else, in time order: the drives and also the times the car stood still.
+     */
+    fun runs(points: List<GpsLines.Line.Point>): List<List<GpsLines.Line.Point>> {
         val sorted = points.sortedBy { it.t }
         val groups = mutableListOf<MutableList<GpsLines.Line.Point>>()
         for (p in sorted) {
             val g = groups.lastOrNull()
             if (g == null || p.t - g.last().t > GAP_S) groups += mutableListOf(p) else g += p
         }
-        return groups.flatMap(::plausibleRuns).mapNotNull { g ->
+        return groups.flatMap(::plausibleRuns)
+    }
+
+    /** The trips among [runs]: those that went somewhere. Newest first. */
+    @JvmName("computeRuns")
+    fun compute(runs: List<List<GpsLines.Line.Point>>, places: List<Place> = emptyList()): List<Trip> =
+        runs.mapNotNull { g ->
             val d = countedDistanceM(g)
             if (d < MIN_DISTANCE_M) return@mapNotNull null
             Trip(
@@ -103,7 +115,6 @@ object Trips {
                 points = g,
             )
         }.sortedByDescending { it.start }
-    }
 
     /** Whether [b] can follow [a] (A50): no faster than [MAX_SPEED_KMH], and not far beyond what the speed column says. */
     fun plausible(a: GpsLines.Line.Point, b: GpsLines.Line.Point): Boolean {

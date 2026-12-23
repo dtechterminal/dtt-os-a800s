@@ -5,7 +5,6 @@ import android.content.Context
 import android.os.Build
 import android.os.HandlerThread
 import android.os.SystemClock
-import android.util.Log
 import androidx.annotation.RequiresApi
 import java.util.concurrent.atomic.AtomicLong
 
@@ -75,7 +74,7 @@ class LiveMemoryGuard(private val context: Context, private val trim: () -> Unit
                     val now = SystemClock.elapsedRealtime()
                     val last = lastTrim.get()
                     if (now - last >= LiveMemoryBudget.TRIM_EVERY_MS && lastTrim.compareAndSet(last, now)) {
-                        Log.i(TAG, "over the live view's memory budget ($budget bytes): trimming")
+                        AppLog.i(TAG, "over the live view's memory budget ($budget bytes): trimming")
                         trim()
                     }
                 }
@@ -84,14 +83,14 @@ class LiveMemoryGuard(private val context: Context, private val trim: () -> Unit
                     val budget = LiveMemoryBudget.bytes(mbm.processCurrentUsageBytes, width, height)
                     try {
                         mbm.setProcessBudgetBytes(budget)
-                        Log.i(TAG, "live view memory budget ${budget / 1024 / 1024} MB (stream ${width}x$height)")
+                        AppLog.i(TAG, "live view memory budget ${budget / 1024 / 1024} MB (stream ${width}x$height)")
                     } catch (e: IllegalArgumentException) {
                         // 37.2 throws when the budget is above a system or manifest limit; the stricter limit applies anyway.
-                        Log.i(TAG, "live view memory budget not set: ${e.message}")
+                        AppLog.i(TAG, "live view memory budget not set: ${e.message}")
                     }
                     Session(mbm, thread, listener)
                 } catch (e: RuntimeException) {
-                    Log.w(TAG, "memory budgets unavailable", e)
+                    AppLog.w(TAG, "memory budgets unavailable", e)
                     runCatching { mbm.unregisterProcessOverBudgetListener(listener) }
                     thread.quitSafely()
                     null

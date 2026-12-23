@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -23,6 +25,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dtt.a800s.connection.OfflineNote
+import dtt.a800s.ui.haptics.onClick
+import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.LocalFixedColors
 import dtt.a800s.ui.theme.Txt
@@ -63,6 +67,22 @@ fun OfflineCard(note: OfflineNote, modifier: Modifier = Modifier, extra: String?
     }
 }
 
+/** [OfflineCard] in one line, where the screen needs its height for something else: what, and the button. */
+@Composable
+fun OfflineRow(note: OfflineNote, modifier: Modifier = Modifier) {
+    val s = MaterialTheme.colorScheme
+    Row(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(s.surfaceContainerHigh).padding(start = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Txt(note.title, style = BoardText.rowSub, color = s.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Box(
+            Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = rememberHaptics().onClick(action = offlineAction(note))).padding(horizontal = 14.dp),
+            contentAlignment = Alignment.Center,
+        ) { Txt(note.action.label, style = Dt.style(13.5f, 600), color = s.primary, maxLines = 1) }
+    }
+}
+
 /** The first connection attempt: a spinner that says what it waits for. */
 @Composable
 fun ConnectingNote(modifier: Modifier = Modifier, text: String = "Connecting to the camera…") {
@@ -86,7 +106,7 @@ fun OfflinePictureNote(note: OfflineNote, modifier: Modifier = Modifier) {
         note.detail?.let { Txt(it, style = BoardText.rowSub, color = fixed.onScrim, textAlign = TextAlign.Center) }
         Box(
             Modifier.padding(top = 4.dp).heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp)).background(MaterialTheme.colorScheme.primary)
-                .clickable(role = Role.Button, onClick = onAction).padding(horizontal = 20.dp),
+                .clickable(role = Role.Button, onClick = rememberHaptics().onClick(action = onAction)).padding(horizontal = 20.dp),
             contentAlignment = Alignment.Center,
         ) { Txt(note.action.label, style = BoardText.button, color = MaterialTheme.colorScheme.onPrimary) }
     }
