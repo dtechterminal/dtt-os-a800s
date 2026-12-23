@@ -5,13 +5,13 @@ import androidx.lifecycle.viewModelScope
 import dtt.a800s.camera.SpeedcamSource
 import dtt.a800s.camera.logic.VoicePackRef
 import dtt.a800s.speedcam.CameraSpeedcams
-import dtt.a800s.speedcam.NetbusRefresher
 import dtt.a800s.speedcam.NetbusState
 import dtt.a800s.speedcam.RefreshOutcome
 import dtt.a800s.speedcam.SpeedcamPush
 import dtt.a800s.speedcam.SpeedcamVersion
 import dtt.a800s.speedcam.SpeedcamVoices
 import dtt.a800s.speedcam.Trigger
+import dtt.a800s.speedcam.WorldSpeedcams
 import dtt.a800s.ui.haptics.HapticEvent
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +48,8 @@ data class SpeedcamsUi(
     val otherSub: String = "",
     /** The alert voice row; null when the app carries no voice (the camera chimes). */
     val voice: AlertVoiceUi? = null,
+    /** Which countries the cameras are from; null draws India's rows alone. */
+    val countries: CountriesUi? = null,
 )
 
 /** Settings › Speed cameras › Alert voice: the owner's pick and what the camera has. */
@@ -71,6 +73,8 @@ object SpeedcamText {
     fun ui(
         s: NetbusState, checking: Boolean, cam: CameraSpeedcams, nowMs: Long, zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault(),
         carried: List<VoicePackRef> = emptyList(), voiceLanguage: String = SpeedcamVoices.DEFAULT,
+        /** The list this phone sends: netbus.in's, or the one of the chosen countries. */
+        version: String? = s.version,
     ): SpeedcamsUi {
         val n = NumberFormat.getIntegerInstance(locale)
         val have = s.version != null
@@ -101,7 +105,7 @@ object SpeedcamText {
                     cam.sentAtMs != null -> append(", synced ${moment(cam.sentAtMs, nowMs, zone, locale)}")
                     fetched != null -> append(", list fetched ${moment(fetched.toEpochMilli(), nowMs, zone, locale)}")
                 }
-                if (s.version != null && cam.status.version != s.version) append(" (an older list)")
+                if (version != null && cam.status.version != version) append(" (an older list)")
             }
         }
         return SpeedcamsUi(
@@ -155,20 +159,33 @@ object SpeedcamText {
 }
 
 class SpeedcamsViewModel(
-    private val refresher: NetbusRefresher,
+    private val world: WorldSpeedcams,
     private val push: SpeedcamPush,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
     private val tick = MutableStateFlow(0)
     private val carried = MutableStateFlow<List<VoicePackRef>>(emptyList())
 
+    private val refresher = world.netbus
+
+    private fun countries(checking: Boolean) = CountriesText.ui(world.chosen(), world.record.value, world.lists.state.value, checking, clock())
+
+    /** With the countries, and the credits of what is sent. */
+    private fun SpeedcamsUi.with(c: CountriesUi) = copy(countries = c, sources = c.sources.ifEmpty { if (c.india) sources else listOf(WorldSpeedcams.osmSource(null)) })
+
+    private val lists = combine(world.record, world.lists.state, world.lists.checking, world.current) { _, _, c, _ -> c }
+
     val ui: StateFlow<SpeedcamsUi> = combine(
         combine(refresher.state, refresher.checking, push.camera, tick) { s, c, cam, _ -> Triple(s, c, cam) },
         carried,
         push.voiceLanguage,
-    ) { (s, c, cam), packs, language ->
-        SpeedcamText.ui(s, c, cam, clock(), carried = packs, voiceLanguage = language)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SpeedcamText.ui(refresher.state.value, false, push.camera.value, clock()))
+        lists,
+    ) { (s, c, cam), packs, language, checking ->
+        SpeedcamText.ui(s, c, cam, clock(), carried = packs, voiceLanguage = language, version = world.current.value?.version).with(countries(checking))
+    }.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5_000),
+        SpeedcamText.ui(refresher.state.value, false, push.camera.value, clock(), version = world.current.value?.version).with(countries(false)),
+    )
 
     private val _outcomes = MutableSharedFlow<HapticEvent>(extraBufferCapacity = 1)
     /** How "Check now" ended, to be felt; the checks in the background are silent. */
@@ -185,13 +202,13 @@ class SpeedcamsViewModel(
 
     /** Send `other` cameras or not: the list is rebuilt on the phone (no download) and reaches the camera as any new list. */
     fun setIncludeOther(on: Boolean) {
-        viewModelScope.launch { refresher.setIncludeOther(on) }
+        viewModelScope.launch { world.setIncludeOther(on) }
     }
 
-    /** "Check now": netbus (at most once a minute), then the camera again. Never blocks the screen. */
+    /** "Check now": the lists (at most once a minute), then the camera again. Never blocks the screen. */
     fun checkNow() {
         viewModelScope.launch {
-            val r = refresher.refresh(Trigger.MANUAL)
+            val r = world.refresh(Trigger.MANUAL)
             when (r) {
                 is RefreshOutcome.Updated, RefreshOutcome.Unchanged -> _outcomes.tryEmit(HapticEvent.Success)
                 is RefreshOutcome.Failed -> _outcomes.tryEmit(HapticEvent.Error)

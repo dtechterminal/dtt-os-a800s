@@ -55,6 +55,9 @@ object FakeSettingIds {
     /** ON: with the camera's speaker off, alerts are still spoken at its Low level. Default OFF. */
     const val SPEEDCAM_SPEAK_WHEN_OFF = "speedcam_speak_when_speaker_off"
     const val SPEEDCAM_TYPES = "speedcam_types"
+    const val SPEEDCAM_OVERSPEED = "speedcam_overspeed"
+    const val SPEEDCAM_OVERSPEED_TOLERANCE = "speedcam_overspeed_tolerance"
+    const val SPEEDCAM_REST = "speedcam_rest_reminder"
 
     // What the recorder burns into the clips, with camweb's ids (Phase 1 stock group "Watermark").
     const val WATERMARK = "watermark"
@@ -335,6 +338,13 @@ class FakeData(val now: Instant, val zone: ZoneId) {
             SettingType.ENUM, onOff, apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.SPEEDCAM_TYPES, "Speed cameras", "Which cameras", null, SettingType.ENUM,
             listOf(SettingOption("ALL", "All cameras"), SettingOption("NO_MOBILE", "Not mobile or other"), SettingOption("SPEED_ONLY", "Speed cameras only")), apply = ApplyMode.LIVE),
+        SettingSpec(FakeSettingIds.SPEEDCAM_OVERSPEED, "Speed cameras", "Warn when too fast",
+            "Near a camera whose speed limit is known, the camera warns on its screen and by voice while you drive over that limit.", SettingType.ENUM, onOff, apply = ApplyMode.LIVE),
+        SettingSpec(FakeSettingIds.SPEEDCAM_OVERSPEED_TOLERANCE, "Speed cameras", "Too fast starts at", "How far over the camera's limit you can be before the warning.",
+            SettingType.ENUM, (0..20 step 5).map { SettingOption("$it", if (it == 0) "At the limit" else "$it km/h over") }, apply = ApplyMode.LIVE),
+        SettingSpec(FakeSettingIds.SPEEDCAM_REST, "Speed cameras", "Break reminder",
+            "Reminds you to take a break after this much driving. A stop of 15 minutes starts the count again, and so does switching the camera off.", SettingType.ENUM,
+            listOf(SettingOption("OFF", "Off")) + listOf(90, 120, 180).map { SettingOption("$it", "After $it minutes") }, apply = ApplyMode.LIVE),
         // camweb adds the logo at the end of its schema, with apply restart (API §10.1).
         SettingSpec(FakeSettingIds.WATERMARK, "Watermark", "DTT OS logo on clips", "The DTT OS logo in the corner of every clip.", SettingType.ENUM, onOff,
             apply = ApplyMode.RESTART),
@@ -364,6 +374,9 @@ class FakeData(val now: Instant, val zone: ZoneId) {
         FakeSettingIds.SPEEDCAM_VOLUME to "70",
         FakeSettingIds.SPEEDCAM_SPEAK_WHEN_OFF to "OFF",
         FakeSettingIds.SPEEDCAM_TYPES to "ALL",
+        FakeSettingIds.SPEEDCAM_OVERSPEED to "ON",
+        FakeSettingIds.SPEEDCAM_OVERSPEED_TOLERANCE to "5",
+        FakeSettingIds.SPEEDCAM_REST to "OFF",
     )
 
     companion object {

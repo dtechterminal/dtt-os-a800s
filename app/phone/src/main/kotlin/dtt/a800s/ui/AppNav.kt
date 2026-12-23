@@ -66,6 +66,8 @@ import dtt.a800s.ui.pair.PairingViewModel
 import dtt.a800s.ui.settings.CameraVoiceScreen
 import dtt.a800s.ui.settings.CameraVoiceViewModel
 import dtt.a800s.ui.settings.LicencesScreen
+import dtt.a800s.ui.settings.SpeedcamCountriesScreen
+import dtt.a800s.ui.settings.SpeedcamCountriesViewModel
 import dtt.a800s.ui.settings.SpeedcamsViewModel
 import dtt.a800s.ui.settings.PairedPhonesScreen
 import dtt.a800s.ui.settings.PairedPhonesViewModel
@@ -111,6 +113,7 @@ object Routes {
     @Serializable data object PairedPhones : NavKey
     @Serializable data object CameraVoice : NavKey
     @Serializable data object Licences : NavKey
+    @Serializable data object SpeedcamCountries : NavKey
     @Serializable data object Performance : NavKey
     @Serializable data object PerfTests : NavKey
     @Serializable data object PerfLaps : NavKey
@@ -201,6 +204,7 @@ fun AppNav(
     val settingsNav = SettingsNav(
         back = ::back, page = { go(Routes.SettingsPart(it)) }, system = { go(Routes.System) }, update = { go(Routes.Update) }, health = { go(Routes.Health) },
         phones = { go(Routes.PairedPhones) }, voice = { go(Routes.CameraVoice) }, licences = { go(Routes.Licences) },
+        speedcamCountries = { go(Routes.SpeedcamCountries) },
     )
 
     val screens = entryProvider<NavKey> {
@@ -270,7 +274,8 @@ fun AppNav(
             val cams = if (k.page == SettingsPage.SPEEDCAMS) viewModel { SpeedcamsViewModel(c.speedcams, c.speedcamPush) } else null
             SettingsPageScreen(k.page, viewModel { settingsVm() }, cams, settingsNav)
         }
-        entry<Routes.Licences> { LicencesScreen(c.speedcams, ::back) }
+        entry<Routes.Licences> { LicencesScreen(c.speedcams.netbus, ::back) }
+        entry<Routes.SpeedcamCountries> { SpeedcamCountriesScreen(viewModel { SpeedcamCountriesViewModel(c.speedcams) }, ::back) }
         entry<Routes.CameraVoice> {
             CameraVoiceScreen(viewModel { CameraVoiceViewModel(c.voice, c.voices, c.prefs, session) }, ::back)
         }

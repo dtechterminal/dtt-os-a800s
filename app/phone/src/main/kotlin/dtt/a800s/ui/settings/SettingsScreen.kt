@@ -44,6 +44,7 @@ import dtt.a800s.ui.theme.Txt
 class SettingsNav(
     val back: () -> Unit, val page: (SettingsPage) -> Unit, val system: () -> Unit, val update: () -> Unit, val health: () -> Unit,
     val phones: () -> Unit, val voice: () -> Unit, val licences: () -> Unit,
+    val speedcamCountries: () -> Unit,
 )
 
 /** Settings: the camera, then one row for each page ([SettingsPage]). What is set is on the pages ([SettingsPageScreen]). */

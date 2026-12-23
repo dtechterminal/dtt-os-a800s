@@ -127,7 +127,7 @@ data class NetbusState(
 /** The list ready for the camera. */
 data class LocalList(val version: String, val count: Int)
 
-/** The phone's copy of the list for its camera. Implemented by [NetbusRefresher]; tests stub it. */
+/** The phone's copy of the list for its camera. Implemented by [WorldSpeedcams] and [NetbusRefresher]; tests stub it. */
 interface LocalSpeedcams {
     val current: StateFlow<LocalList?>
     /** The gzipped `dtt-speedcams` document of [current], or null when there is none. */
@@ -164,6 +164,17 @@ class NetbusRefresher(
 
     override suspend fun refreshIfDue() {
         refresh(Trigger.SCHEDULED)
+    }
+
+    /** The cameras of [current] and their sources, for a list with other countries ([WorldSpeedcams]); null when there are none. */
+    suspend fun list(): Pair<List<Speedcam>, List<SpeedcamSource>>? = mutex.withLock {
+        withContext(io) {
+            val st = _state.value
+            val attribution = store.attributionFile.takeIf { it.isFile && localOf(st) != null }?.inputStream()?.use(Netbus::readAttribution)
+            val layers = attribution?.layers.orEmpty().filter { it.layer in Netbus.KNOWN_LAYERS && store.layerFile(it.layer).isFile }
+            if (attribution == null || layers.isEmpty()) null
+            else build(attribution, layers, st.includeOther) { store.layerFile(it) }.let { it.cameras to it.sources }
+        }
     }
 
     private fun localOf(s: NetbusState): LocalList? = s.version?.takeIf { store.hasDocument() }?.let { LocalList(it, s.count) }

@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.camera.SpeedcamSource
+import dtt.a800s.i18n.tr
 import dtt.a800s.speedcam.NetbusRefresher
 import dtt.a800s.ui.common.BoardGroup
 import dtt.a800s.ui.common.BoardRow
@@ -30,6 +31,10 @@ fun LicencesScreen(speedcams: NetbusRefresher, onBack: () -> Unit) {
             "Speed cameras",
             "From netbus.in (netbus.in/drive), fetched by this phone and sent only to its own camera.",
             sources.map { it.name.removePrefix("netbus.in ").replaceFirstChar { c -> c.uppercase() } to credit(it) },
+        )
+        Group(
+            tr("Speed cameras outside India"), null,
+            listOf("OpenStreetMap" to tr("© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.")),
         )
         Group(
             "Maps",
