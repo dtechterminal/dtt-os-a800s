@@ -726,7 +726,7 @@ Manifest (`format: dtt-incident-manifest-v1`; example in `incident_manifest.json
 - `front_mode` (Phase 2, recorderd; group `Video`; `2160p30` default, `1440p30`; `1080p60` is not offered while it records at 30 fps, CAMERA-ISSUES R11; `apply: restart`): the front camera's resolution and frame rate. `restart` here means recorderd restarts its own pipeline; the camera does not reboot and the stock recorder is not involved. Phase 1 has no such id: the stock `VideoRes` has no 60 fps mode, so clients built from the schema never offer 1080p60 while the stock recorder records. The front bit rate (`front_bitrate_mbps`) is given as the 4K value and scaled to the mode (1080p60: 45 → 20 Mbit/s); the rear stays 1080p30. Status `cameras.front` then reports `resolution` `1920x1080` and `fps` 60.
 - Burn-in (Phase 2, recorderd; group `Burn-in`, all `apply: live`): `burnin_logo`, `burnin_datetime`, `burnin_speed`, `burnin_gps`, `burnin_background`, `burnin_date_format`, `burnin_time_format`, `burnin_speed_unit` (the stamp), and `burnin_performance` (bool, default `true`, additive 20 Dec 2026): while a Performance test is armed, waiting or timing, for 10 s after its result, and while a lap session is open, a card on the front main stream with the speed, the test name, its state, the timer in hundredths, the result with its quality, split times of distance tests, and for laps the lap clock, the delta to the reference, last and best (§17, recorderd/README.md "Burn-in"). Cardv boots have none of these ids.
 - There are no driver-assistance settings (ADAS, lane departure, forward collision, car-ahead-moved): the camera's ADAS is not used.
-- Speed-camera alerts (group `Speed cameras`, all `apply: live`, §18): `speedcam_alerts`, `speedcam_volume`, `speedcam_types`, `speedcam_speak_when_speaker_off`.
+- Speed-camera alerts (group `Speed cameras`, all `apply: live`, §18): `speedcam_alerts`, `speedcam_volume`, `speedcam_types`, `speedcam_speak_when_speaker_off`, `speedcam_overspeed`, `speedcam_overspeed_tolerance`, `speedcam_rest_reminder`.
 - The camera's own screen (group `Camera screen`, both `apply: live`, with the stock recorder and with recorderd): `driving_view` (label "Screen while driving"; `live`, `speed`, `clock`, `off`; default `live`): what the screen shows while the car moves; `driving_keys` (label "Buttons while driving"; `hidden`, `shown`; default `hidden`): with `shown` the driving views also carry the four key labels, each `SAVE` because every key saves the moment while moving (owner, 20 Dec 2026). The screen (shell) owns them; camweb validates and forwards them (CONTRACTS "shell socket"), and the screen changes at once. While the screen does not answer, `GET` leaves the group out and a `PATCH` naming them fails with 503 `camera_unavailable` before anything is applied.
 
 ### 10.2 Actions
@@ -1156,7 +1156,7 @@ Any setup failure leaves cardv on the real UART, and exit restores the node. Whe
 
 ## 18. Speed cameras
 
-Spoken speed-camera alerts (speedcam/README.md). The phone downloads the list (for India, netbus.in, plus OSM), converts it to the format below and pushes it whenever it changes; the camera keeps the last good list and announces cameras ahead through its own speaker, and shows the distance on its screen. Feature flag `speedcams` (Phase 1 included). The format, checks and stored file are `dtt_core::speedcams`.
+Spoken speed-camera alerts (speedcam/README.md). The phone downloads the list (India from netbus.in, other countries from OpenStreetMap through tools/speedcamgen), converts it to the format below and pushes it whenever it changes; the camera keeps the last good list and announces cameras ahead through its own speaker, and shows the distance on its screen. Feature flag `speedcams` (Phase 1 included). The format, checks and stored file are `dtt_core::speedcams`.
 
 ### 18.1 The list: `PUT /api/v1/speedcams`
 
@@ -1170,7 +1170,7 @@ Body: the list as gzipped JSON, `Content-Type: application/gzip` (or `applicatio
 ```
 
 - `version` 1–64 characters, any text the phone chooses; `fetched_at` RFC 3339; `sources` at most 16 (`name`, `licence`, `attribution`, `updated`: text up to 256 characters; `licence`, `attribution` and `updated` may be empty).
-- `cameras` at most 50,000. Each: `id` 1–64 bytes, unique in the list; `lat` −90…90, `lon` −180…180 (stored to 1e-7°); `type` one of `speed_fixed`, `red_light`, `average_speed`, `mobile`, `other`; `limit_kmh` 1–250 or `null`; `bearing_deg` 0…360 or `null`: the course (compass heading) of the traffic the camera enforces, so a car driving at that heading is announced and one driving the other way is not (not the direction the lens points); `bidirectional` (true: both directions, `bearing_deg` then only says which road); `layer` `govt` or `osm`. Unknown fields are ignored (changes within v1 are additive).
+- `cameras` at most 50,000. Each: `id` 1–64 bytes, unique in the list; `lat` −90…90, `lon` −180…180 (stored to 1e-7°); `type` one of `speed_fixed`, `red_light`, `average_speed`, `mobile`, `other`; `limit_kmh` 1–250 or `null`; `bearing_deg` 0…360 or `null`: the course (compass heading) of the traffic the camera enforces, so a car driving at that heading is announced and one driving the other way is not (not the direction the lens points); `bidirectional` (true: both directions; `bearing_deg` then says which road, and a car driving across it is not told); `layer` `govt` or `osm`. Unknown fields are ignored (changes within v1 are additive).
 - The camera checks the whole list (streamed, without holding the JSON) before it writes anything, then replaces the stored list atomically (`/data/speedcams/speedcams.bin`); a refused list leaves the old one in place. The same `version` with the same count is a 200 with nothing written.
 - → 200 with the summary below. 400 `bad_speedcams` with `details.reason` (e.g. `"camera 12: lat out of range"`, `"duplicate id nb-1"`, `"body is not gzip"`); 413 `too_large` (over 2 MiB gzipped, over 16 MiB unzipped, more than 50,000 cameras).
 
@@ -1178,7 +1178,7 @@ Body: the list as gzipped JSON, `Content-Type: application/gzip` (or `applicatio
 
 ### 18.2 Voice: `GET`/`PUT /api/v1/speedcams/voice`
 
-The alerts speak from their own voice pack: the `DTTVOX01` format of §10.6, with the speed-camera clip set (`dtt_core::speedcams::VOICE_CLIPS`, 45 clips: `sc_ahead_<type>`, `sc_in_250`…`sc_in_1000`, `sc_limit_20`…`sc_limit_120`, `sc_at_200`/`100`/`10`). It is not in the firmware: the app carries `voice/packs/speedcam-<lang>.dttvoice` (English and Hindi) and pushes the one the owner picks (*Settings › Speed cameras › Alert voice*, English until then). Without a pack the camera chimes instead of speaking.
+The alerts speak from their own voice pack: the `DTTVOX01` format of §10.6, with the speed-camera clip set (`dtt_core::speedcams::VOICE_CLIPS`, 45 clips: `sc_ahead_<type>`, `sc_in_250`…`sc_in_1000`, `sc_limit_20`…`sc_limit_120`, `sc_at_200`/`100`/`10`). It is not in the firmware: the app carries `voice/packs/speedcam-<lang>.dttvoice` (English and Hindi) and pushes the one the owner picks (*Settings › Speed cameras › Alert voice*, English until then). Without a pack the camera chimes instead of speaking. Two more clips are optional (`OPTIONAL_VOICE_CLIPS`: `sc_over_limit`, `sc_rest`): a pack without them is taken, and the camera chimes for those.
 
 A speed-camera pack's header may carry `"order": ["distance", "type", "limit"]`: the early warning's parts in that order (any permutation of `type`, `distance`, `limit`; without it, `type, distance, limit`). The Hindi pack has it: "साढ़े चार सौ मीटर आगे" "स्पीड कैमरा।" "स्पीड लिमिट साठ।". English packs leave it out, so they are the same bytes as before. Firmware from before the field refuses a pack that has it (400 `bad_voice_pack`, reason `header: unknown field ``order`` …`); the app then says to update the camera, and the camera keeps the pack it had.
 
@@ -1195,6 +1195,9 @@ Ordinary settings (§10.1), group `Speed cameras`, `apply: live` (speedcamd pick
 | `speedcam_volume` | `"0"`, `"10"` … `"100"` (`"0"`: screen only, nothing is played). Never louder than the camera's speaker volume, and nothing is played while that is off unless `speedcam_speak_when_speaker_off` is `ON` (speedcam/README.md "Volume") | `"70"` |
 | `speedcam_types` | `ALL`, `NO_MOBILE`, `SPEED_ONLY` (fixed and average speed only) | `ALL` |
 | `speedcam_speak_when_speaker_off` | `ON`, `OFF`. `ON`: while the camera's speaker volume is off, alerts are still spoken, at the speaker's quietest step (`"40"`, the stock Low) or `speedcam_volume` if lower; with the speaker on nothing changes. `OFF`: with the speaker off, alerts are on the screen only. Speed-camera alerts only, no other sound (owner, 20 Dec 2026) | `OFF` |
+| `speedcam_overspeed` | `ON`, `OFF`: warn when too fast near a camera whose limit is in the list | `ON` |
+| `speedcam_overspeed_tolerance` | `"0"`, `"5"`, `"10"`, `"15"`, `"20"` km/h over that limit before the warning | `"5"` |
+| `speedcam_rest_reminder` | `OFF`, `"90"`, `"120"`, `"180"` minutes of driving; works without a list and with `speedcam_alerts` `OFF` | `OFF` |
 
 ### 18.4 What the camera says
 
@@ -1202,6 +1205,8 @@ With a list, alerts on and a GPS fix, above about 10 km/h, for the nearest camer
 
 - **Early warning**, once per camera: "Speed camera ahead, in 450 metres. Speed limit 60." (Hindi: "साढ़े चार सौ मीटर आगे स्पीड कैमरा। स्पीड लिमिट साठ।") The distance is where a driver at the current speed has 1.5 s to react and can slow to the limit (60 km/h when unknown) at 1.2 m/s², or at least 10 s of travel; said in 50 m steps from 250 m to 1 km, and only when the sentence ends before the 200 m mark.
 - **Callouts**, once each per pass: "Camera in two hundred metres", "Camera in one hundred metres", "Ten metres" (Hindi: "दो सौ मीटर आगे कैमरा।", "सौ मीटर आगे कैमरा।", "दस मीटर।").
+- **Too fast** (`speedcam_overspeed`), once per pass: from where the early warning is due (at least 200 m) to the camera, when its limit is known, above that limit plus the tolerance for two fixes: "You are over the limit." after the callout, or alone. The screen's badge is red with the limit while it lasts.
+- **Break** (`speedcam_rest_reminder`): "You have been driving for a long time. Please take a break.", then every 30 minutes of driving. A stop of 15 minutes, or switching the camera off, starts the count again.
 
 The camera's speaker is the stock recorder's in Phase 1: the alerts go through its control FIFO (CONTRACTS "Speed cameras"). Nothing about the alerts is written to the activity log or the card.
 

@@ -1,7 +1,7 @@
 //! The files the app downloads: `index.json` and one `<CC>.json` per country.
 //!
-//! A country file is written again only when its cameras changed, so its `ETag` holds and phones
-//! do not fetch it for nothing. A country whose answer is missing, or suddenly has far fewer
+//! A country file is written again only when its cameras changed, so its checksum in
+//! the index holds and phones do not fetch it for nothing. A country whose answer is missing, or suddenly has far fewer
 //! cameras (a mapping accident, a half answer), keeps its last file.
 
 use std::collections::BTreeMap;

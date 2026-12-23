@@ -15,7 +15,8 @@ speedcamgen build --raw raw --out out --previous last  # make the files
 
 - Phones do not load OpenStreetMap's servers: one weekly run asks for all of them.
 - GitHub sees that a phone reads, say, `SI.json`: a country, never a position.
-- A phone fetches a file again only when its cameras changed (`ETag`).
+- A phone asks for the index once a day (`ETag`: usually a 304) and for a country's file only when its
+  checksum in the index changed.
 
 The run asks two Overpass servers that allow any project, in turn when one is busy:
 `overpass.private.coffee` and `maps.vk.com`. Not `overpass-api.de`, which is for people who edit
