@@ -44,7 +44,7 @@ label = "Русский · Piper Natasha"
 label = "Türkçe · Piper Antalia"
 
 [engine.voices.pl]
-label = "Polski · Piper Gosia"
+label = "Polski · Piper MC"
 
 [engine.voices.fa]
 label = "فارسی · Ava"

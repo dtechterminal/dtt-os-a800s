@@ -66,6 +66,7 @@ impl Set {
     }
 
     /// Ids of the catalogue the camera does not require, so older firmware and older packs work.
+    #[cfg(test)]
     pub fn extra(self) -> &'static [&'static str] {
         match self {
             Set::Main => &[],

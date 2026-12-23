@@ -52,7 +52,7 @@ label = "Türkçe · Piper Antalia"
 order = ["distance", "type", "limit"]
 
 [engine.voices.pl]
-label = "Polski · Piper Gosia"
+label = "Polski · Piper MC"
 order = ["distance", "type", "limit"]
 
 [engine.voices.fa]
@@ -741,7 +741,7 @@ id = "nav_in_250"
 group = "nav"
 level = "important"
 en = "In two hundred and fifty metres,"
-hi = "ढाई सौ मीटर आगे"
+hi = "दो सौ पचास मीटर आगे"
 es = "En doscientos cincuenta metros,"
 pt = "Em duzentos e cinquenta metros,"
 ru = "Через двести пятьдесят метров"
@@ -1148,7 +1148,7 @@ hi = "गोल चक्कर में जाएँ।"
 es = "entre en la rotonda."
 pt = "entre na rotatória."
 ru = "въезжайте на кольцо."
-tr = "dönel kavşağa girin."
+tr = "dönel kavşakta ilerleyin."
 pl = "wjedź na rondo."
 fa = "وارد میدان شوید."
 
