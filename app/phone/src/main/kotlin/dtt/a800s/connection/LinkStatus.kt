@@ -6,6 +6,8 @@ import dtt.a800s.camera.FeedState
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.RecordingState
 import dtt.a800s.camera.SdState
+import dtt.a800s.i18n.heatWord
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.common.Format
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -67,9 +69,10 @@ data class LinkContent(
 }
 
 object LinkStatus {
-    const val CHIP_REC = "REC"
-    const val CHIP_NOT_REC = "No rec"
-    const val CHIP_CONNECTING = "Connecting"
+    // The status-bar chip has room for about seven letters.
+    val CHIP_REC: String get() = tr("REC")
+    val CHIP_NOT_REC: String get() = tr("No rec")
+    val CHIP_CONNECTING: String get() = tr("Connecting")
 
     /** The camera's condition while connected: the tone and, unless all is well, why. */
     fun camera(s: CameraState?): Pair<LinkTone, String?> {
@@ -79,19 +82,19 @@ object LinkStatus {
         val heat = s?.thermal
         val heatText = heat?.shownC?.let { " · " + Format.degrees(it) } ?: ""
         return when {
-            rec == RecordingState.ERROR -> LinkTone.DANGER to "Recording error"
-            sd?.state == SdState.MISSING -> LinkTone.DANGER to "No SD card"
-            sd?.state == SdState.ERROR -> LinkTone.DANGER to "SD card error"
-            sd?.state == SdState.NEEDS_FORMAT -> LinkTone.DANGER to "SD card needs formatting"
-            sd?.state == SdState.FULL -> LinkTone.DANGER to "SD card full"
-            front == FeedState.ERROR || front == FeedState.NO_SIGNAL -> LinkTone.DANGER to "Front camera fault"
-            (heat?.step ?: 0) >= 3 -> LinkTone.DANGER to "Critical heat$heatText"
+            rec == RecordingState.ERROR -> LinkTone.DANGER to tr("Recording error")
+            sd?.state == SdState.MISSING -> LinkTone.DANGER to tr("No SD card")
+            sd?.state == SdState.ERROR -> LinkTone.DANGER to tr("SD card error")
+            sd?.state == SdState.NEEDS_FORMAT -> LinkTone.DANGER to tr("SD card needs formatting")
+            sd?.state == SdState.FULL -> LinkTone.DANGER to tr("SD card full")
+            front == FeedState.ERROR || front == FeedState.NO_SIGNAL -> LinkTone.DANGER to tr("Front camera fault")
+            (heat?.step ?: 0) >= 3 -> LinkTone.DANGER to tr("Critical heat") + heatText
             rec == RecordingState.STOPPED -> LinkTone.DANGER to null
-            sd?.state == SdState.SLOW -> LinkTone.CAUTION to "SD card is slow"
-            sd?.state == SdState.FORMATTING -> LinkTone.CAUTION to "Formatting the SD card"
-            sd?.loopOk == false -> LinkTone.CAUTION to "SD card isn't looping: old clips stay"
-            (heat?.step ?: 0) >= 1 -> LinkTone.CAUTION to (heat?.stepName?.replaceFirstChar(Char::uppercase) ?: "Warm") + heatText
-            rec == RecordingState.STARTING -> LinkTone.CAUTION to "Starting to record"
+            sd?.state == SdState.SLOW -> LinkTone.CAUTION to tr("SD card is slow")
+            sd?.state == SdState.FORMATTING -> LinkTone.CAUTION to tr("Formatting the SD card")
+            sd?.loopOk == false -> LinkTone.CAUTION to tr("SD card isn't looping: old clips stay")
+            (heat?.step ?: 0) >= 1 -> LinkTone.CAUTION to (heat?.stepName?.let(::heatWord) ?: tr("Warm")) + heatText
+            rec == RecordingState.STARTING -> LinkTone.CAUTION to tr("Starting to record")
             rec == RecordingState.RECORDING -> LinkTone.SAFE to null
             else -> LinkTone.INFO to null
         }
@@ -128,7 +131,7 @@ object LinkStatus {
             is ConnectionState.Disconnected -> {
                 val waitsForUser = c.wifiOff || c.pairAgain || !c.retrying
                 val detail = when {
-                    c.needsPairing -> "Removed from the camera — pair again"
+                    c.needsPairing -> tr("Removed from the camera — pair again")
                     c.wifiOff -> WifiOffWords.TITLE
                     c.joinFailure != null -> JoinFailureWords.short(c.joinFailure, c.retrying)
                     else -> null

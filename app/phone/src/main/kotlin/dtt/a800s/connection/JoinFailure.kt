@@ -1,6 +1,7 @@
 package dtt.a800s.connection
 
 import android.net.wifi.WifiManager
+import dtt.a800s.i18n.tr
 
 /**
  * Why Android could not join the camera's hotspot, from
@@ -89,39 +90,39 @@ object JoinRetry {
 object JoinFailureWords {
     /** [retrying]: the loop still tries, so a refusal may be a camera that is still starting. */
     fun title(f: JoinFailure, retrying: Boolean): String = when (f) {
-        JoinFailure.AUTHENTICATION -> if (retrying) "The camera's Wi-Fi isn't ready yet" else "Wrong camera Wi-Fi password"
-        JoinFailure.NOT_FOUND -> "Camera Wi-Fi not found"
-        JoinFailure.USER_REJECT -> "Connection cancelled"
-        JoinFailure.IP_PROVISIONING -> "No address from the camera"
-        JoinFailure.NO_RESPONSE -> "The camera's Wi-Fi didn't answer"
-        JoinFailure.ASSOCIATION -> "The camera's Wi-Fi refused the phone"
-        JoinFailure.UNKNOWN -> "Couldn't join the camera's Wi-Fi"
+        JoinFailure.AUTHENTICATION -> if (retrying) tr("The camera's Wi-Fi isn't ready yet") else tr("Wrong camera Wi-Fi password")
+        JoinFailure.NOT_FOUND -> tr("Camera Wi-Fi not found")
+        JoinFailure.USER_REJECT -> tr("Connection cancelled")
+        JoinFailure.IP_PROVISIONING -> tr("No address from the camera")
+        JoinFailure.NO_RESPONSE -> tr("The camera's Wi-Fi didn't answer")
+        JoinFailure.ASSOCIATION -> tr("The camera's Wi-Fi refused the phone")
+        JoinFailure.UNKNOWN -> tr("Couldn't join the camera's Wi-Fi")
     }
 
     /** One line: the notification's text, the widget, Home's status line. */
     fun short(f: JoinFailure, retrying: Boolean): String = when (f) {
-        JoinFailure.AUTHENTICATION -> if (retrying) title(f, true) else "Wrong camera Wi-Fi password — pair again"
-        JoinFailure.NOT_FOUND -> "Camera not in range, or off"
-        JoinFailure.USER_REJECT -> "Cancelled — tap Connect to try again"
+        JoinFailure.AUTHENTICATION -> if (retrying) title(f, true) else tr("Wrong camera Wi-Fi password — pair again")
+        JoinFailure.NOT_FOUND -> tr("Camera not in range, or off")
+        JoinFailure.USER_REJECT -> tr("Cancelled — tap Connect to try again")
         else -> title(f, retrying)
     }
 
     fun detail(f: JoinFailure, retrying: Boolean): String = when (f) {
-        JoinFailure.AUTHENTICATION -> if (retrying) "The camera's Wi-Fi refused the phone, as it does while the camera is still starting. Trying again."
-        else "The camera's Wi-Fi refused the password this phone has (it changes when the camera forgets all phones). Pair again to get the current one."
+        JoinFailure.AUTHENTICATION -> if (retrying) tr("The camera's Wi-Fi refused the phone, as it does while the camera is still starting. Trying again.")
+        else tr("The camera's Wi-Fi refused the password this phone has (it changes when the camera forgets all phones). Pair again to get the current one.")
         JoinFailure.NOT_FOUND -> Offline.NOT_REACHED
-        JoinFailure.USER_REJECT -> "You cancelled Android's request to join the camera's Wi-Fi. The app won't ask again until you tap Connect."
-        JoinFailure.IP_PROVISIONING -> "The phone joined the camera's Wi-Fi but got no address from it. Trying again."
-        JoinFailure.NO_RESPONSE -> "The camera's Wi-Fi didn't answer. Trying again."
-        JoinFailure.ASSOCIATION -> "The camera's Wi-Fi didn't accept the connection. Trying again."
-        JoinFailure.UNKNOWN -> "Android couldn't join the camera's Wi-Fi. Trying again."
+        JoinFailure.USER_REJECT -> tr("You cancelled Android's request to join the camera's Wi-Fi. The app won't ask again until you tap Connect.")
+        JoinFailure.IP_PROVISIONING -> tr("The phone joined the camera's Wi-Fi but got no address from it. Trying again.")
+        JoinFailure.NO_RESPONSE -> tr("The camera's Wi-Fi didn't answer. Trying again.")
+        JoinFailure.ASSOCIATION -> tr("The camera's Wi-Fi didn't accept the connection. Trying again.")
+        JoinFailure.UNKNOWN -> tr("Android couldn't join the camera's Wi-Fi. Trying again.")
     }
 
     /** The exception text, for pairing's error messages. */
     fun message(f: JoinFailure): String = when (f) {
-        JoinFailure.AUTHENTICATION -> "The camera's Wi-Fi refused the password."
-        JoinFailure.NOT_FOUND -> "The camera's Wi-Fi isn't in range."
-        JoinFailure.USER_REJECT -> "Android's connection request was cancelled."
+        JoinFailure.AUTHENTICATION -> tr("The camera's Wi-Fi refused the password.")
+        JoinFailure.NOT_FOUND -> tr("The camera's Wi-Fi isn't in range.")
+        JoinFailure.USER_REJECT -> tr("Android's connection request was cancelled.")
         else -> title(f, retrying = false) + "."
     }
 }

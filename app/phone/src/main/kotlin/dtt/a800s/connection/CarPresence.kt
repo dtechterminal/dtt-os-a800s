@@ -5,6 +5,7 @@ import android.companion.DevicePresenceEvent
 import dtt.a800s.camera.logic.PairingRules
 import dtt.a800s.data.CarDevice
 import dtt.a800s.data.Prefs
+import dtt.a800s.i18n.tr
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 
@@ -88,7 +89,7 @@ object CarAssociations {
 class NoCarPresence(private val prefs: Prefs) : CarPresence {
     override val supported = false
     override val car: StateFlow<CarDevice?> = prefs.carDevice
-    override suspend fun choose(ui: AssociationUi): CarDevice = throw LinkException(LinkException.Reason.NOT_SUPPORTED, "Needs Android 13 or newer.")
+    override suspend fun choose(ui: AssociationUi): CarDevice = throw LinkException(LinkException.Reason.NOT_SUPPORTED, tr("Needs Android 13 or newer."))
     override fun remove() = prefs.setCarDevice(null)
     override fun refresh() = Unit
 }

@@ -219,12 +219,12 @@ private fun TrendCard(ui: HistoryUi, t: Trend, vm: PerfHistoryViewModel) {
         if (ui.trends.size > 1) {
             val haptics = rememberHaptics()
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                ui.trends.forEach { tr ->
-                    val on = tr.label == t.label
+                ui.trends.forEach { trend ->
+                    val on = trend.label == t.label
                     Txt(
-                        "${tr.label} · ${tr.runs.size}", Dt.style(12.5f, 600), color = if (on) s.onPrimary else s.onSecondaryContainer, maxLines = 1,
+                        "${trend.label} · ${trend.runs.size}", Dt.style(12.5f, 600), color = if (on) s.onPrimary else s.onSecondaryContainer, maxLines = 1,
                         modifier = Modifier.clip(RoundedCornerShape(18.dp)).background(if (on) s.primary else s.secondaryContainer)
-                            .selectable(on, role = Role.RadioButton) { if (!on) haptics.perform(HapticEvent.Tick); vm.setTrend(tr.label) }.padding(horizontal = 14.dp, vertical = 8.dp),
+                            .selectable(on, role = Role.RadioButton) { if (!on) haptics.perform(HapticEvent.Tick); vm.setTrend(trend.label) }.padding(horizontal = 14.dp, vertical = 8.dp),
                     )
                 }
             }
