@@ -306,7 +306,7 @@ impl State {
         if sim_cams {
             self.settings.types = Types::All;
         }
-        // The voice pack (about 0.55 MB) is held only while alerts can be said.
+        // The voice pack (its file open, its header in memory) is held only while alerts can be said.
         if self.active() {
             self.reload_voice();
         } else if self.voice_key.is_some() {
@@ -356,18 +356,16 @@ impl State {
             return;
         }
         self.voice_key = Some(k);
-        let voice = match std::fs::read(&vp) {
-            Err(_) => None,
-            Ok(b) => match Voice::parse(b) {
-                Ok(v) => {
-                    eprintln!("speedcamd: voice pack {} ({})", v.label(), v.id());
-                    Some(v)
-                }
-                Err(e) => {
-                    eprintln!("speedcamd: voice pack ignored ({e}); chime only");
-                    None
-                }
-            },
+        let voice = match Voice::open(&vp) {
+            None => None,
+            Some(Ok(v)) => {
+                eprintln!("speedcamd: voice pack {} ({})", v.label(), v.id());
+                Some(v)
+            }
+            Some(Err(e)) => {
+                eprintln!("speedcamd: voice pack ignored ({e}); chime only");
+                None
+            }
         };
         // The engine needs each sentence's length (the early warning must end before the
         // 200 m mark): from the pack's header, or the chime's.

@@ -17,6 +17,10 @@
 //! Without a pack the camera still alerts with a chime: two rising tones for the early
 //! warning and the 200 and 100 m callouts, three quick high tones at 10 m.
 
+use std::fs::File;
+use std::os::unix::fs::FileExt;
+use std::path::Path;
+
 use dtt_core::speedcams::{SPOKEN_LIMITS_KMH, VOICE_CLIPS};
 use dtt_core::voicepack::{self, ORDER_PARTS, Pack};
 
@@ -53,17 +57,65 @@ pub fn clips_in<S: AsRef<str>>(a: &Announcement, order: &[S]) -> Vec<String> {
     }
 }
 
-/// A checked speed-camera voice pack, kept in memory (a few hundred KB).
-#[derive(Debug, Clone)]
+/// Where a pack's clips are read from.
+#[derive(Debug)]
+enum Clips {
+    Memory(Vec<u8>),
+    /// The checked file, held open: camweb replaces a pack by renaming a new file over it, so
+    /// what is open never changes.
+    File(File),
+}
+
+/// A checked speed-camera voice pack. Only its header stays in memory when it is opened from a
+/// file ([`Voice::open`]): about 1.1 MB with the guidance clips, of which one sentence needs a
+/// few tens of KB.
+#[derive(Debug)]
 pub struct Voice {
-    bytes: Vec<u8>,
+    clips: Clips,
     pack: Pack,
 }
 
 impl Voice {
     pub fn parse(bytes: Vec<u8>) -> Result<Voice, String> {
         let pack = voicepack::parse_with(&bytes, VOICE_CLIPS).map_err(|e| e.reason())?;
-        Ok(Voice { bytes, pack })
+        Ok(Voice {
+            clips: Clips::Memory(bytes),
+            pack,
+        })
+    }
+
+    /// Reads and checks the pack at `path` once, then keeps the file open and only its header
+    /// in memory. `None`: there is no such file.
+    pub fn open(path: &Path) -> Option<Result<Voice, String>> {
+        let file = File::open(path).ok()?;
+        let read = || {
+            let len = file.metadata().map_err(|e| e.to_string())?.len() as usize;
+            if len > voicepack::MAX_PACK_BYTES {
+                return Err("too large".to_string());
+            }
+            let mut bytes = vec![0u8; len];
+            file.read_exact_at(&mut bytes, 0)
+                .map_err(|e| e.to_string())?;
+            voicepack::parse_with(&bytes, VOICE_CLIPS).map_err(|e| e.reason())
+        };
+        Some(read().map(|pack| Voice {
+            clips: Clips::File(file),
+            pack,
+        }))
+    }
+
+    /// The clip `id` as the pack has it (a WAV); `None` when it has none or cannot be read.
+    fn clip(&self, id: &str) -> Option<Vec<u8>> {
+        let i = self.pack.header.clips.iter().position(|c| c.id == id)?;
+        let (off, len) = self.pack.spans[i];
+        match &self.clips {
+            Clips::Memory(b) => Some(b[off..off + len].to_vec()),
+            Clips::File(f) => {
+                let mut b = vec![0u8; len];
+                f.read_exact_at(&mut b, off as u64).ok()?;
+                Some(b)
+            }
+        }
     }
 
     pub fn id(&self) -> &str {
@@ -104,11 +156,11 @@ impl Voice {
         let gap = (RATE * GAP_MS / 1000) as usize;
         let mut out = Vec::new();
         for (i, id) in ids.iter().enumerate() {
-            let wav = self.pack.clip(&self.bytes, id)?;
+            let wav = self.clip(id)?;
             if i > 0 {
                 out.extend(std::iter::repeat_n(0i16, gap));
             }
-            out.extend(voicepack::decode_clip(wav).ok()?);
+            out.extend(voicepack::decode_clip(&wav).ok()?);
         }
         Some(out)
     }
@@ -361,7 +413,8 @@ mod tests {
             Some(60),
         ));
         let s = t.seconds_of(&typical);
-        assert!((3.0..=5.0).contains(&s), "{s}");
+        // The engine starts a sentence as early as its real length needs. Persian is the longest.
+        assert!((3.0..=6.0).contains(&s), "{} {s}", v.label());
         let mut worst: f64 = 0.0;
         for k in Kind::ALL {
             for d in dtt_core::speedcams::EARLY_DISTANCES_M {
@@ -394,22 +447,66 @@ mod tests {
         check_timing(&v);
     }
 
-    /// The Hindi pack is accepted, labelled for the app ("हिन्दी · …") and said distance first:
-    /// "साढ़े चार सौ मीटर आगे स्पीड कैमरा। स्पीड लिमिट साठ।"
+    /// Every shipped pack is accepted, labelled in its own language, said in its order, quick
+    /// enough for the engine, and has the warnings and the guidance clips.
     #[test]
-    fn the_shipped_hindi_pack() {
-        let v = shipped("hi");
-        assert_eq!(v.pack.header.language, "hi");
-        assert!(v.label().starts_with("हिन्दी · "), "{}", v.label());
-        assert_eq!(
-            v.clips(&ann(
-                Callout::Early { distance_m: 450 },
-                Kind::SpeedFixed,
-                Some(60)
-            )),
-            vec!["sc_in_450", "sc_ahead_speed", "sc_limit_60"]
+    fn the_shipped_packs() {
+        let early = ann(
+            Callout::Early { distance_m: 450 },
+            Kind::SpeedFixed,
+            Some(60),
         );
-        check_timing(&v);
+        let type_first = ["sc_ahead_speed", "sc_in_450", "sc_limit_60"];
+        let distance_first = ["sc_in_450", "sc_ahead_speed", "sc_limit_60"];
+        for (lang, name, order) in [
+            ("en", "English", type_first),
+            ("hi", "हिन्दी", distance_first),
+            ("es", "Español", type_first),
+            ("pt", "Português", type_first),
+            ("ru", "Русский", distance_first),
+            ("tr", "Türkçe", distance_first),
+            ("pl", "Polski", distance_first),
+            ("fa", "فارسی", distance_first),
+        ] {
+            let v = shipped(lang);
+            assert_eq!(v.pack.header.language, lang);
+            assert!(
+                v.label().starts_with(&format!("{name} · ")),
+                "{}",
+                v.label()
+            );
+            assert_eq!(v.clips(&early), order, "{lang}");
+            check_timing(&v);
+            for id in voicepack::DRIVING_EXTRA_CLIPS {
+                assert!(v.render(&[id.to_string()]).is_some(), "{lang} {id}");
+            }
+        }
+    }
+
+    /// Opened from a file only the header stays in memory; the sound is the same, also after
+    /// camweb renamed another pack over it.
+    #[test]
+    fn a_pack_opened_from_its_file() {
+        let dir = std::env::temp_dir().join(format!("sc-voice-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("voice.dttvoice");
+        assert!(Voice::open(&path).is_none());
+        std::fs::write(&path, b"DTTVOX01").unwrap();
+        assert!(Voice::open(&path).unwrap().is_err());
+        let src = format!(
+            "{}/../voice/packs/speedcam-en.dttvoice",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::copy(src, &path).unwrap();
+        let v = Voice::open(&path).unwrap().unwrap();
+        let ids = ["sc_ahead_speed".to_string(), "sc_in_450".to_string()];
+        let want = shipped("en").render(&ids).unwrap();
+        assert_eq!(v.render(&ids).unwrap(), want);
+        std::fs::write(dir.join("new"), b"another").unwrap();
+        std::fs::rename(dir.join("new"), &path).unwrap();
+        assert_eq!(v.render(&ids).unwrap(), want);
+        assert!(v.render(&["nope".to_string()]).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
