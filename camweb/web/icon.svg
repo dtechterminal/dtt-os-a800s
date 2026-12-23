@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72">
   <defs>
-    <linearGradient id="g" x2="1" y2="1"><stop stop-color="#2BE3B4"/><stop offset=".5" stop-color="#1583F0"/><stop offset="1" stop-color="#3B1FB5"/></linearGradient>
+    <linearGradient id="g" x2="1" y2="1"><stop stop-color="#4797FF"/><stop offset=".5" stop-color="#1F3FD6"/><stop offset="1" stop-color="#0B0F4A"/></linearGradient>
     <clipPath id="c"><circle cx="49.5" cy="50.5" r="46"/></clipPath>
   </defs>
   <rect width="72" height="72" rx="17" fill="url(#g)"/>
