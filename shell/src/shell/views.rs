@@ -403,7 +403,7 @@ impl Shell {
                         key("PHOTO", self.photo_key_note()),
                         key("SAVE", Some("this moment")),
                         key("MIC", mic),
-                        key("MENU", None),
+                        key("MENU", Some("hold: map")),
                     ],
                     note: self.no_live_note(),
                 };
@@ -1330,7 +1330,7 @@ impl Shell {
                         &["DTT OS".into(), env!("CARGO_PKG_VERSION").into()],
                         Act::Info(Info::About),
                     ),
-                    None,
+                    col("MAP", &["Compass".into()], Act::Nav),
                     back("BACK", Act::Back),
                 ],
             },
@@ -1570,6 +1570,7 @@ impl Shell {
             | Screen::Menu(_)
             | Screen::Aim { .. }
             | Screen::Rear
+            | Screen::Nav(_)
             | Screen::Performance(_) => Page {
                 band: self.band(BandGround::Ruled),
                 lead: Lead::None,
@@ -1741,6 +1742,15 @@ impl Shell {
                     self.perf_note.map(|n| n.0),
                 ),
                 crate::perf::style::BG,
+            ),
+            Screen::Nav(v) => crate::navui::widgets(
+                *v,
+                &self.nav,
+                &crate::navui::Ctx {
+                    clock: &self.clock_hm(),
+                    cams: self.cams(),
+                    speed: self.speed_text(),
+                },
             ),
             Screen::Aim { rear } => (self.aim_view(*rear), Rgba::CLEAR),
             Screen::Rear => (

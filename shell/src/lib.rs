@@ -15,6 +15,7 @@ pub mod input;
 #[cfg(feature = "sim")]
 pub mod jpeg;
 pub mod model;
+pub mod navui;
 pub mod perf;
 #[cfg(feature = "sim")]
 pub mod png_out;

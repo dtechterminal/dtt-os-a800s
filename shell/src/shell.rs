@@ -230,6 +230,8 @@ pub enum Screen {
     },
     /// Performance mode ([`crate::perf`]).
     Performance(crate::perf::View),
+    /// Navigation: compass, map, guidance ([`crate::navui`]).
+    Nav(crate::navui::View),
     /// The rear camera full screen, from the Stopped screen in one press (hold PHOTO); any key
     /// goes back to the front.
     Rear,
@@ -261,6 +263,8 @@ enum Act {
     Watermark,
     /// Performance mode (perfd).
     Performance,
+    /// Navigation screens.
+    Nav,
     /// Off → Speed → Speed + place → Place (camweb `SpeedStamp`, `GpsStamp`).
     CycleStamp,
     /// A recorderd on/off setting (camweb `setting <id> ON|OFF`), applied at once.
@@ -487,6 +491,8 @@ pub struct Shell {
     video_changed: bool,
     /// Performance mode data (perfd's feed).
     pub perf: crate::perf::Model,
+    /// Navigation screens' data ([`crate::navui`]).
+    pub nav: crate::navui::Model,
     /// When the last `hold` went to perfd (monotonic ms) while a Performance screen shows.
     perf_hold_at: Option<u64>,
     /// A `hold` failed (perfd not running): the next try, not before (monotonic ms).
@@ -582,6 +588,7 @@ impl Shell {
             watermark: None,
             video_changed: false,
             perf: crate::perf::Model::default(),
+            nav: crate::navui::Model::default(),
             perf_hold_at: None,
             perf_hold_retry: None,
             perf_start_at: None,
@@ -867,6 +874,7 @@ impl Shell {
         let was_done = self.perf.done();
         self.status.merge(data);
         self.perf.merge(data);
+        self.nav_gps();
         if self.perf.done() && !was_done && !self.perf_result_fresh() {
             // The result as perfd's state says it (its event may have been missed).
             self.perf_result_at = Some(now.mono_ms);
@@ -1020,6 +1028,9 @@ impl Shell {
         self.status.clear(section);
         if section == "performance" {
             self.perf.forget();
+        }
+        if section == "gps" {
+            self.nav.forget();
         }
     }
 
@@ -1263,9 +1274,12 @@ impl Shell {
                 // Detail goes away while moving; windows camweb opened stay, and so does
                 // Performance while a test or lap session runs (a 0–100 run starts by moving).
                 let perf = self.perf_busy();
+                // Navigation is for driving: its screens stay.
                 self.stack.retain(|s| {
-                    matches!(s, Screen::Home | Screen::Pairing { .. } | Screen::Login)
-                        || (perf && matches!(s, Screen::Performance(_)))
+                    matches!(
+                        s,
+                        Screen::Home | Screen::Pairing { .. } | Screen::Login | Screen::Nav(_)
+                    ) || (perf && matches!(s, Screen::Performance(_)))
                 });
                 if perf && self.perf_shown() {
                     self.perf_kept = true;
@@ -1655,6 +1669,14 @@ impl Shell {
                 };
                 self.perf_effects(e);
             }
+            Screen::Nav(v) => {
+                let e = match g {
+                    Gesture::Short(k) => crate::navui::on_key(v, k, false),
+                    Gesture::Long(k) => crate::navui::on_key(v, k, true),
+                    _ => Vec::new(),
+                };
+                self.nav_effects(e);
+            }
             // Any key goes back to the front (a hold too; its release is not a key).
             Screen::Rear => {
                 if matches!(g, Gesture::Short(_) | Gesture::Long(_)) {
@@ -1688,6 +1710,8 @@ impl Shell {
             {
                 self.open_rear();
             }
+            // Navigation in one press: hold MENU.
+            Gesture::Long(Key::K4) if self.mode() == Mode::Stopped => self.open_nav(),
             Gesture::Short(k) => match (self.mode(), k) {
                 // Any key goes on to the driving screen.
                 (Mode::Start, _) => self.start_until = None,
@@ -1702,6 +1726,35 @@ impl Shell {
                 _ => {}
             },
             _ => {}
+        }
+    }
+
+    /// Opens navigation over the driving screen (menus under it close).
+    fn open_nav(&mut self) {
+        self.stack
+            .retain(|s| !matches!(s, Screen::Menu(_) | Screen::Nav(_)));
+        self.push(Screen::Nav(crate::navui::View::Compass));
+    }
+
+    /// The `gps` section as the navigation screens use it.
+    fn nav_gps(&mut self) {
+        match &self.status.gps {
+            Some(g) => {
+                let fix = (g.fix == "2d" || g.fix == "3d") && g.lat.is_some();
+                self.nav.on_gps(fix, g.speed_mps, g.heading_deg);
+            }
+            None => self.nav.forget(),
+        }
+    }
+
+    /// Carries out what a navigation key asked for.
+    fn nav_effects(&mut self, effects: Vec<crate::navui::Effect>) {
+        use crate::navui::Effect;
+        for e in effects {
+            match e {
+                Effect::Show(v) => self.set_top(Screen::Nav(v)),
+                Effect::Close => self.stack.retain(|s| !matches!(s, Screen::Nav(_))),
+            }
         }
     }
 
@@ -2044,6 +2097,7 @@ impl Shell {
                 self.push(Screen::Performance(crate::perf::View::Live));
                 self.perf_hold();
             }
+            Act::Nav => self.open_nav(),
             Act::CycleStamp => {
                 if let Some(i) = self.stamp() {
                     let (speed, place) = STAMPS[(i + 1) % STAMPS.len()].1;
@@ -2449,3 +2503,6 @@ fn clock_text(local_s: i64) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod nav_tests;

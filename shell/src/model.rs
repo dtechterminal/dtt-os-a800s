@@ -68,6 +68,12 @@ pub struct Gps {
     pub satellites: Option<u32>,
     /// Ground speed.
     pub speed_mps: Option<f64>,
+    /// Latitude, degrees (navigation screens).
+    pub lat: Option<f64>,
+    /// Longitude, degrees.
+    pub lon: Option<f64>,
+    /// Course over ground, degrees clockwise from north.
+    pub heading_deg: Option<f64>,
 }
 
 /// `thermal` section (powerd).
