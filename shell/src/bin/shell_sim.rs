@@ -105,11 +105,17 @@ fn main() -> ExitCode {
     // Map packs for the navigation screens: a folder of `*.dttmap`, or `town` for the made-up
     // town the tests use (dtt_nav::fixture).
     if let Some(m) = maps {
-        use shell::mapview::{DirOpener, Engine, MemOpener, Opener};
+        use shell::mapview::{DirOpener, Engine, MemOpener, Opener, RouteAt, Routed};
         let opener: Box<dyn Opener> = if m == "town" {
-            Box::new(MemOpener(dtt_nav::fixture::town_pack()))
+            // With a route across the town, drawn when the script's `nav` section names it.
+            let pack = dtt_nav::fixture::town_pack();
+            Box::new(Routed(
+                MemOpener(pack.clone()),
+                RouteAt::Bytes(shell::mapview::town_route(pack)),
+            ))
         } else {
-            Box::new(DirOpener(m.into()))
+            let route = PathBuf::from(&m).join("route.bin");
+            Box::new(Routed(DirOpener(m.into()), RouteAt::File(route)))
         };
         sim.shell.set_map_engine(Engine::inline(opener));
     }

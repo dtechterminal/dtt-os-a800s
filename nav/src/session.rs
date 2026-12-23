@@ -376,3 +376,45 @@ pub fn decode(b: &[u8]) -> Option<([u8; 16], Route)> {
         },
     ))
 }
+
+fn json_str(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// The `nav` status section for a tick (docs/NAVIGATION.md "The `nav` section"): what the
+/// screen shows. `route` numbers the route; give a new number whenever [`Tick::rerouted`].
+/// `road` is the stored name, local script first ([`crate::format::Name`]).
+pub fn section_json(t: &Tick, route: u64) -> String {
+    let state = match t.state {
+        State::On => "on",
+        State::Off => "off",
+        State::Arrived => "arrived",
+    };
+    let mut s = format!("{{\"state\":\"{state}\",\"route\":{route}");
+    if let Some(n) = &t.next {
+        let exit = match n.turn {
+            Turn::Roundabout(e) => e,
+            _ => 0,
+        };
+        s.push_str(&format!(
+            ",\"turn\":\"{}\",\"exit\":{exit},\"dist_m\":{:.0},\"road\":",
+            turn_name(n.turn),
+            n.dist_m
+        ));
+        json_str(&n.name, &mut s);
+    }
+    s.push_str(&format!(
+        ",\"left_m\":{:.0},\"left_s\":{}}}",
+        t.left_m, t.left_s
+    ));
+    s
+}

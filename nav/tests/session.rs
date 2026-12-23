@@ -150,13 +150,25 @@ fn a_drive_with_a_wrong_turn() {
     assert!(matches!(first.turn, Turn::Left | Turn::Right), "{first:?}");
     let mut d = 0.0;
     let mut course = 90.0;
-    let mut pos = Pt::default();
+    let mut pos;
     while d < first.at_m {
         (pos, course) = point(nav.plan(), d);
         let t = nav.fix(&mut p, pos, Some(course), speed).unwrap();
         assert_eq!(t.state, State::On);
-        let next = t.next.unwrap();
+        let next = t.next.clone().unwrap();
         assert_eq!(next.turn, first.turn);
+        if d == 0.0 {
+            let j = session::section_json(&t, 7);
+            assert!(
+                j.starts_with("{\"state\":\"on\",\"route\":7,\"turn\":\""),
+                "{j}"
+            );
+            assert!(
+                j.contains(&format!("\"dist_m\":{:.0},\"road\":\"", next.dist_m))
+                    && j.ends_with('}'),
+                "{j}"
+            );
+        }
         assert!((next.dist_m - (first.at_m - d)).abs() < 2.0);
         assert!((t.left_m - (nav.plan().length_m - d)).abs() < 2.0 && t.left_s > 0);
         said.extend(t.say);

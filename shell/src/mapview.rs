@@ -33,6 +33,38 @@ pub type BoxSource = Box<dyn Source + Send>;
 pub trait Opener: Send {
     /// The pack holding `at`, or `None` when no pack covers it.
     fn open(&mut self, at: Pt) -> Result<Option<Pack<BoxSource>>, Error>;
+    /// The route being driven, as `dtt_nav::session::encode` wrote it; `None` without one.
+    fn route(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+/// Where the route being driven is kept.
+pub enum RouteAt {
+    /// A file (the camera's `/tmp/nav/route.bin`).
+    File(PathBuf),
+    /// In memory (tests, the simulator).
+    Bytes(Vec<u8>),
+}
+
+/// An opener that also knows the route.
+pub struct Routed<O: Opener>(pub O, pub RouteAt);
+
+impl<O: Opener> Opener for Routed<O> {
+    fn open(&mut self, at: Pt) -> Result<Option<Pack<BoxSource>>, Error> {
+        self.0.open(at)
+    }
+    fn route(&mut self) -> Option<Vec<u8>> {
+        match &self.1 {
+            RouteAt::Bytes(b) => Some(b.clone()),
+            RouteAt::File(p) => {
+                // A route is 44 bytes and four per edge; anything larger is not one.
+                let len = std::fs::metadata(p).ok()?.len();
+                (len <= 44 + 4 * dtt_nav::session::MAX_EDGES as u64)
+                    .then(|| std::fs::read(p).ok())?
+            }
+        }
+    }
 }
 
 /// Packs as files in a folder (`*.dttmap`), the camera's `/mnt/mmc/.dtt-maps`.
@@ -78,6 +110,23 @@ impl Opener for MemOpener {
     }
 }
 
+/// A route across the made-up town, from A Street to East Road, as the phone would send it
+/// (tests, the simulator).
+pub fn town_route(pack: Vec<u8>) -> Vec<u8> {
+    use dtt_nav::{fixture::at, matcher, route, session};
+    let mut p = Pack::open(pack, 64).expect("the fixture opens");
+    let on = |p: &mut Pack<Vec<u8>>, pt| -> Vec<route::OnEdge> {
+        matcher::snap(p, pt)
+            .expect("readable")
+            .iter()
+            .map(|h| h.on())
+            .collect()
+    };
+    let (a, b) = (on(&mut p, at(50.0, 200.0)), on(&mut p, at(2000.0, 608.0)));
+    let (r, _) = route::route(&mut p, &a, &b, &route::Opts::default()).expect("a way");
+    session::encode(&p.header.id, &r)
+}
+
 fn covers<S: Source>(p: &Pack<S>, at: Pt) -> bool {
     let (a, b) = (p.header.min, p.header.max);
     at.x >= a.x && at.x <= b.x && at.y >= a.y && at.y <= b.y
@@ -91,10 +140,9 @@ pub struct Request {
     pub view: View,
     /// Colours.
     pub theme: Theme,
-    /// The route ahead, if any.
-    pub route: Vec<Pt>,
-    /// The destination.
-    pub dest: Option<Pt>,
+    /// Which route to draw: the number the guidance feed gives it, 0 for none. The worker
+    /// reads the route when the number changes.
+    pub route_seq: u64,
     /// The car's position and heading.
     pub car: Option<(Pt, f64)>,
     /// A buffer to draw into (reused; any size).
@@ -142,6 +190,8 @@ struct Worker {
     cache: TileCache,
     /// Where the last search for a pack found none, so it is not repeated every frame.
     none_at: Option<Pt>,
+    /// The route's number and line.
+    route: (u64, Vec<Pt>),
 }
 
 impl Worker {
@@ -151,6 +201,29 @@ impl Worker {
             pack: None,
             cache: TileCache::new(TILE_CACHE),
             none_at: None,
+            route: (0, Vec::new()),
+        }
+    }
+
+    /// The line of the route numbered `seq`; empty when there is none, it is for another
+    /// map, or it does not fit this one.
+    fn load_route(&mut self, seq: u64) {
+        self.route = (seq, Vec::new());
+        let (Some(pack), true) = (&mut self.pack, seq != 0) else {
+            return;
+        };
+        let Some((id, r)) = self
+            .opener
+            .route()
+            .and_then(|b| dtt_nav::session::decode(&b))
+        else {
+            return;
+        };
+        if id == pack.header.id
+            && dtt_nav::route::check(pack, &r, &dtt_nav::route::Opts::default()).is_ok()
+            && let Ok((line, _)) = dtt_nav::route::line(pack, &r)
+        {
+            self.route.1 = line;
         }
     }
 
@@ -158,6 +231,7 @@ impl Worker {
         self.pack = None;
         self.cache.clear();
         self.none_at = None;
+        self.route = (0, Vec::new());
     }
 
     fn render(&mut self, mut req: Request) -> Frame {
@@ -194,10 +268,13 @@ impl Worker {
         req.buf.resize((req.view.w * req.view.h * 4) as usize, 0);
         let mut labels = Vec::new();
         let mut credit = String::new();
+        if req.route_seq != self.route.0 {
+            self.load_route(req.route_seq);
+        }
         if let Some(pack) = &mut self.pack {
             let over = Overlay {
-                route: &req.route,
-                dest: req.dest,
+                route: &self.route.1,
+                dest: self.route.1.last().copied(),
                 car: req.car,
             };
             match render::draw(
@@ -361,8 +438,7 @@ mod tests {
                 anchor: [448.0, 286.0],
             },
             theme: Theme::Day,
-            route: Vec::new(),
-            dest: None,
+            route_seq: 0,
             car: Some((at, 0.0)),
             buf: Vec::new(),
         }

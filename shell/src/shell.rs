@@ -1038,6 +1038,9 @@ impl Shell {
         if section == "gps" {
             self.nav.forget();
         }
+        if section == "nav" {
+            self.map.guide = None;
+        }
     }
 
     /// An event from a local service (API §5.3 `data`).
@@ -1780,6 +1783,18 @@ impl Shell {
             }
             None => self.nav.forget(),
         }
+        self.map.guide = self.status.nav.as_ref().map(|n| crate::navui::Guide {
+            state: n.state.clone(),
+            turn: n.turn.clone(),
+            exit: n.exit,
+            dist_m: n.dist_m,
+            road: dtt_nav::format::Name::parse(&n.road)
+                .pick(|c| crate::mapview::LABEL_FONT.data().glyph(c).is_some())
+                .to_string(),
+            left_m: n.left_m,
+            left_s: n.left_s,
+            route: n.route,
+        });
     }
 
     /// Carries out what a navigation key asked for.

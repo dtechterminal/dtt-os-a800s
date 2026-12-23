@@ -181,6 +181,151 @@ pub struct MapUi {
     pub north_up: bool,
     /// Frames shown since the start (measurements).
     pub frames: u64,
+    /// Guidance, while a route is driven.
+    pub guide: Option<Guide>,
+    asked_route: u64,
+}
+
+/// What the guidance feed says (the `nav` status section, docs/NAVIGATION.md).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Guide {
+    /// `on`, `off` (looking for a way back) or `arrived`.
+    pub state: String,
+    /// The next manoeuvre (`dtt_nav::session::turn_name`).
+    pub turn: String,
+    /// The roundabout exit, when the manoeuvre is one.
+    pub exit: u8,
+    /// Distance to the manoeuvre.
+    pub dist_m: f64,
+    /// The road it leads into.
+    pub road: String,
+    /// Distance left.
+    pub left_m: f64,
+    /// Time left.
+    pub left_s: u32,
+    /// The route's number; a new route has a new one.
+    pub route: u64,
+}
+
+/// A distance as the driver reads it: "250 M", "1.2 KM", "0.3 MI".
+pub fn distance_text(m: f64, miles: bool) -> String {
+    if miles {
+        let mi = m / 1609.344;
+        if mi < 0.1 {
+            // Feet, in round fifties.
+            format!("{} FT", ((m * 3.28084 / 50.0).round() as i64 * 50).max(50))
+        } else if mi < 10.0 {
+            format!("{mi:.1} MI")
+        } else {
+            format!("{mi:.0} MI")
+        }
+    } else if m < 1000.0 {
+        let step = if m < 100.0 { 10.0 } else { 50.0 };
+        format!("{} M", ((m / step).round() * step).max(step) as i64)
+    } else if m < 10_000.0 {
+        format!("{:.1} KM", m / 1000.0)
+    } else {
+        format!("{:.0} KM", m / 1000.0)
+    }
+}
+
+/// The words for a manoeuvre.
+pub fn turn_words(turn: &str, exit: u8) -> String {
+    match turn {
+        "left" => "TURN LEFT".into(),
+        "right" => "TURN RIGHT".into(),
+        "slight_left" => "BEAR LEFT".into(),
+        "slight_right" => "BEAR RIGHT".into(),
+        "sharp_left" => "SHARP LEFT".into(),
+        "sharp_right" => "SHARP RIGHT".into(),
+        "keep_left" => "KEEP LEFT".into(),
+        "keep_right" => "KEEP RIGHT".into(),
+        "uturn" => "TURN ROUND".into(),
+        "roundabout" if exit > 0 => format!("ROUNDABOUT · EXIT {exit}"),
+        "roundabout" => "ROUNDABOUT".into(),
+        "arrive" => "DESTINATION".into(),
+        _ => "FOLLOW THE ROAD".into(),
+    }
+}
+
+/// The guidance panel over the map's top left corner, and what is left bottom centre.
+fn guide_panel(out: &mut Vec<Widget>, g: &Guide, miles: bool, bottom: i32) {
+    let top = dots::BAND_H + 10;
+    let (head, line): (String, String) = match g.state.as_str() {
+        "on" => (distance_text(g.dist_m, miles), turn_words(&g.turn, g.exit)),
+        "off" => ("OFF ROUTE".into(), "LOOKING FOR A WAY BACK".into()),
+        "arrived" => ("ARRIVED".into(), String::new()),
+        _ => return,
+    };
+    let road: String = if g.state == "on"
+        && g.road
+            .chars()
+            .all(|c| mapview::LABEL_FONT.data().glyph(c).is_some())
+    {
+        g.road.clone()
+    } else {
+        String::new()
+    };
+    let w = (dots::width(Font::Lead46, &head))
+        .max(dots::width(Font::Caps20, &line))
+        .max(dots::width(mapview::LABEL_FONT, &road))
+        + 32;
+    let h = 58 + if line.is_empty() { 0 } else { 30 } + if road.is_empty() { 0 } else { 30 };
+    out.push(Widget::new(
+        Rect::new(10, top, w, h),
+        Kind::Fill {
+            color: dots::SEE,
+            radius: 10,
+        },
+    ));
+    dots::run(
+        out,
+        Font::Lead46,
+        26.0,
+        (top + 8) as f32,
+        &head,
+        dots::WORDS,
+    );
+    let mut y = top + 60;
+    if !line.is_empty() {
+        dots::run(out, Font::Caps20, 26.0, y as f32, &line, dots::HAZARD);
+        y += 30;
+    }
+    if !road.is_empty() {
+        dots::run(
+            out,
+            mapview::LABEL_FONT,
+            26.0,
+            (y - 2) as f32,
+            &road,
+            dots::WORDS,
+        );
+    }
+    if g.state != "arrived" {
+        let mins = g.left_s.div_ceil(60);
+        let time = if mins >= 60 {
+            format!("{} H {:02} MIN", mins / 60, mins % 60)
+        } else {
+            format!("{mins} MIN")
+        };
+        let left = format!("{} · {time}", distance_text(g.left_m, miles));
+        let lw = dots::width(Font::Caps20, &left) + 24;
+        out.push(Widget::new(
+            Rect::new((W - lw) / 2, bottom - 40, lw, 32),
+            Kind::Fill {
+                color: dots::SEE,
+                radius: 8,
+            },
+        ));
+        dots::run(
+            out,
+            Font::Caps20,
+            ((W - lw) / 2 + 12) as f32,
+            (bottom - 34) as f32,
+            &left,
+            dots::WORDS,
+        );
+    }
 }
 
 impl MapUi {
@@ -294,6 +439,7 @@ impl MapUi {
         let Some((view, theme)) = self.wanted(m, night) else {
             return changed;
         };
+        let route_seq = self.guide.as_ref().map_or(0, |g| g.route);
         let engine = self.engine.as_mut().unwrap();
         if engine.pending() {
             return changed;
@@ -305,6 +451,7 @@ impl MapUi {
                 let turned = geo::angle_diff(last.up_deg, view.up_deg).abs();
                 let look = last.m_per_px != view.m_per_px
                     || last_theme != theme
+                    || self.asked_route != route_seq
                     || last.anchor != view.anchor;
                 look || ((moved_px >= 1.5 || turned >= 1.5)
                     && now_ms.saturating_sub(at) >= frame_gap_ms(m.speed_mps.unwrap_or(0.0)))
@@ -316,13 +463,15 @@ impl MapUi {
                 seq: self.seq,
                 view,
                 theme,
-                route: Vec::new(),
-                dest: None,
+                route_seq,
                 car: Some((view.center, m.heading_deg.unwrap_or(0.0))),
                 buf: self.spare.take().unwrap_or_default(),
             };
             match engine.request(req) {
-                Ok(()) => self.asked = Some((view, theme, now_ms)),
+                Ok(()) => {
+                    self.asked = Some((view, theme, now_ms));
+                    self.asked_route = route_seq;
+                }
                 Err(buf) => self.spare = Some(buf),
             }
         }
@@ -463,6 +612,9 @@ fn map_view(m: &Model, map: &MapUi, cx: &Ctx) -> Vec<Widget> {
             map_message(&mut out, "NO GPS", "Waiting for a GPS fix.")
         }
         None => map_message(&mut out, "MAP", "Loading."),
+    }
+    if let Some(g) = &map.guide {
+        guide_panel(&mut out, g, cx.miles, bottom);
     }
     if cx.keys {
         dots::rect(

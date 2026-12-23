@@ -900,7 +900,11 @@ pub fn run(cfg: Config) -> io::Result<()> {
     let mut sup_check = Instant::now();
     // The map drawer: a thread that sleeps until the map screen asks for a picture, and holds
     // no pack until then.
-    match crate::mapview::Engine::threaded(Box::new(crate::mapview::DirOpener(cfg.maps.clone()))) {
+    let opener = crate::mapview::Routed(
+        crate::mapview::DirOpener(cfg.maps.clone()),
+        crate::mapview::RouteAt::File("/tmp/nav/route.bin".into()),
+    );
+    match crate::mapview::Engine::threaded(Box::new(opener)) {
         Ok(e) => shell.set_map_engine(e),
         Err(e) => eprintln!("shell: map thread: {e}"),
     }

@@ -241,3 +241,86 @@ fn the_map_says_when_there_is_none_here() {
     s.advance(s.t + 1000);
     assert!(picture(&s).is_some());
 }
+
+/// Guidance: the `nav` section puts the next manoeuvre, the road and what is left over the
+/// map, and the route's line into the picture; without the section they are gone.
+#[test]
+fn guidance_shows_over_the_map() {
+    use crate::mapview::{Engine, MemOpener, RouteAt, Routed, town_route};
+    let pack = dtt_nav::fixture::town_pack();
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    s.shell.set_map_engine(Engine::inline(Box::new(Routed(
+        MemOpener(pack.clone()),
+        RouteAt::Bytes(town_route(pack)),
+    ))));
+    at(&mut s, dtt_nav::fixture::at(60.0, 200.0), 0.0, 90.0);
+    key(&mut s, Key::K1, 100);
+    key(&mut s, Key::K4, 900);
+    s.advance(s.t + 100);
+    let blue = |s: &Sim| {
+        // The route's colour #3377ff as ARGB4444.
+        let panel = s.panel.borrow();
+        (0..896 * 440)
+            .filter(|i| {
+                let k = (72 * 896 + i) * 2;
+                u16::from_le_bytes([panel.fb[k], panel.fb[k + 1]]) == 0xf37f
+            })
+            .count()
+    };
+    assert_eq!(blue(&s), 0);
+    assert!(!has(&s, "TURN LEFT"));
+    let now = Now {
+        mono_ms: s.t,
+        ..Now::default()
+    };
+    s.shell.on_status(
+        &json!({"nav": {"state": "on", "route": 1, "turn": "left", "exit": 0, "dist_m": 138.0,
+            "road": "Þjóðvegur\u{1f}Thjodvegur\u{1e}R9", "left_m": 2140.0, "left_s": 245}}),
+        now,
+    );
+    s.advance(s.t + 1000);
+    assert!(has(&s, "150 M") && has(&s, "TURN LEFT"), "{:?}", texts(&s));
+    assert!(
+        has(&s, "Þjóðvegur"),
+        "the name in its own letters, which the font has"
+    );
+    assert!(has(&s, "2.1 KM · 5 MIN"), "{:?}", texts(&s));
+    assert!(
+        blue(&s) > 300,
+        "the route's line is in the picture: {}",
+        blue(&s)
+    );
+
+    // A roundabout, a name the font cannot write (its Latin form is shown), off the route.
+    let feed = |s: &mut Sim, v: serde_json::Value| {
+        let now = Now {
+            mono_ms: s.t,
+            ..Now::default()
+        };
+        s.shell.on_status(&json!({ "nav": v }), now);
+        s.advance(s.t + 200);
+    };
+    feed(
+        &mut s,
+        json!({"state": "on", "route": 1, "turn": "roundabout", "exit": 2, "dist_m": 1240.0,
+        "road": "Восточная\u{1f}Vostochnaya", "left_m": 61_000.0, "left_s": 3900}),
+    );
+    assert!(
+        has(&s, "1.2 KM") && has(&s, "ROUNDABOUT · EXIT 2") && has(&s, "Vostochnaya"),
+        "{:?}",
+        texts(&s)
+    );
+    assert!(has(&s, "61 KM · 1 H 05 MIN"), "{:?}", texts(&s));
+    feed(
+        &mut s,
+        json!({"state": "off", "route": 1, "left_m": 61_000.0, "left_s": 3900}),
+    );
+    assert!(has(&s, "OFF ROUTE") && !has(&s, "ROUNDABOUT · EXIT 2"));
+    feed(&mut s, json!({"state": "arrived", "route": 1}));
+    assert!(has(&s, "ARRIVED"));
+    // The route is over: the line and the words go.
+    feed(&mut s, serde_json::Value::Null);
+    s.advance(s.t + 1000);
+    assert!(!has(&s, "ARRIVED"));
+    assert_eq!(blue(&s), 0);
+}
