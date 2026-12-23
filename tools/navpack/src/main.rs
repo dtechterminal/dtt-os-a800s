@@ -142,6 +142,10 @@ fn build(args: &[String]) -> Res<()> {
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs();
     let (file, stats) = dtt_nav::build::write(&inp);
+    // A pack the reader would refuse later must not leave the builder.
+    let mut checked = dtt_nav::reader::Pack::open(file, 64)?;
+    checked.walk()?;
+    let file = checked.into_source();
     std::fs::write(output, &file)?;
     let in_len = std::fs::metadata(input)?.len();
     println!(
@@ -242,9 +246,14 @@ fn verify(args: &[String]) -> Res<()> {
     };
     let mut p = open(path, 16)?;
     let n = p.verify()?;
+    let most = p.walk()?;
     println!(
         "{path}: ok, {n} bytes in {} sections",
         p.header.sections.len()
+    );
+    println!(
+        "largest: tile {} bytes, {} ways out of a junction, {} points in a line, {} edges in a cell",
+        most[0], most[1], most[2], most[3]
     );
     Ok(())
 }

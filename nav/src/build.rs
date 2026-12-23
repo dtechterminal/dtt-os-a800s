@@ -1112,6 +1112,44 @@ pub fn write(inp: &Input) -> (Vec<u8>, Stats) {
     (file, stats)
 }
 
+/// Recomputes every checksum of a pack file after its contents were changed, so the change
+/// reaches the code behind the checksums. For tests of how readers take damaged contents: a
+/// file somebody wrote on purpose has right checksums.
+pub fn reseal(file: &mut [u8]) -> Result<(), format::Error> {
+    let len = Header::probe(
+        file.get(..format::HEADER_PROBE)
+            .ok_or(format::Error::Magic)?,
+    )?;
+    let mut h = Header::decode(file.get(..len).ok_or(format::Error::Magic)?)?;
+    let bad = format::Error::Corrupt("section outside the file");
+    let mut pages = None;
+    for s in &mut h.sections {
+        let (a, b) = (s.off as usize, (s.off + s.len) as usize);
+        if s.id == sec::PAGECRC {
+            pages = Some((a, b));
+            continue;
+        }
+        s.crc = crc32(file.get(a..b).ok_or(bad.clone())?);
+    }
+    let hb = h.encode();
+    if hb.len() != len {
+        return Err(format::Error::Corrupt("header length"));
+    }
+    file[..len].copy_from_slice(&hb);
+    if let Some((a, b)) = pages {
+        for p in 1..(b - a) / 4 {
+            let c = crc32(file.get(p * PAGE..(p + 1) * PAGE).ok_or(bad.clone())?);
+            file[a + p * 4..a + p * 4 + 4].copy_from_slice(&c.to_le_bytes());
+        }
+        let c = crc32(&file[a..b]);
+        if let Some(s) = h.sections.iter_mut().find(|s| s.id == sec::PAGECRC) {
+            s.crc = c;
+        }
+        file[..len].copy_from_slice(&h.encode());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

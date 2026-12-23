@@ -175,6 +175,9 @@ pub fn plan<S: Source>(pack: &mut Pack<S>, r: &Route, o: &Opts) -> Result<Plan, 
         let to = if i == n - 1 { r.end_frac } else { 1.0 };
         let part = route::cut(&shape, from, to);
         push(&mut p, &mut run, &part);
+        if p.line.len() > crate::format::MAX_LINE_POINTS {
+            return Err(Error::Corrupt("route line"));
+        }
         if i == 0 {
             p.steps.push(Step {
                 at_m: 0.0,

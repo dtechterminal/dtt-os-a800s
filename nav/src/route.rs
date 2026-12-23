@@ -228,8 +228,8 @@ pub fn route<S: Source>(
             .map(|g| heuristic_ms(at, *g))
             .min()
             .unwrap_or(0);
-        Ok((f64::from(h) * o.weight.max(1.0)) as u32
-            + if e.has(eflag::RESTRICTED) { 0 } else { fee })
+        let weighted = (f64::from(h) * o.weight.clamp(1.0, 8.0)) as u32;
+        Ok(weighted.saturating_add(if e.has(eflag::RESTRICTED) { 0 } else { fee }))
     };
     let goal_of: IdMap<u32, f64> = goals.iter().map(|g| (g.edge, g.frac)).collect();
 
@@ -254,7 +254,7 @@ pub fn route<S: Source>(
         if best.get(&s.edge).is_none_or(|b| g < b.0) {
             best.insert(s.edge, (g, u32::MAX));
             start_frac.insert(s.edge, s.frac);
-            heap.push((Reverse(g + h(pack, &e)?), Reverse(g), s.edge));
+            heap.push((Reverse(g.saturating_add(h(pack, &e)?)), Reverse(g), s.edge));
         }
     }
     let mut succ = Vec::new();
@@ -272,17 +272,18 @@ pub fn route<S: Source>(
         let e = pack.edge(e_id)?;
         successors(pack, e_id, &e, o, &mut succ)?;
         for (f_id, f, turn) in &succ {
-            let at_start = g + turn;
+            // Sums saturate: a file with absurd lengths must not wrap a cost round to a good one.
+            let at_start = g.saturating_add(*turn);
             if let Some(gf) = goal_of.get(f_id) {
-                let total = at_start + part_ms(f, *gf);
+                let total = at_start.saturating_add(part_ms(f, *gf));
                 if found.is_none_or(|x| total < x.0) {
                     found = Some((total, e_id, *f_id, 0));
                 }
             }
-            let ng = at_start + edge_ms(f);
+            let ng = at_start.saturating_add(edge_ms(f));
             if best.get(f_id).is_none_or(|b| ng < b.0) {
                 best.insert(*f_id, (ng, e_id));
-                heap.push((Reverse(ng + h(pack, f)?), Reverse(ng), *f_id));
+                heap.push((Reverse(ng.saturating_add(h(pack, f)?)), Reverse(ng), *f_id));
             }
         }
     }
@@ -345,12 +346,11 @@ pub fn rejoin<S: Source>(
             .iter()
             .find(|s| s.0 == old.edges[i + 1])
             .map_or(0, |s| s.2);
-        togo[i] = turn
-            + if i + 1 == n - 1 {
-                part_ms(&last, old.end_frac)
-            } else {
-                edge_ms(&pack.edge(old.edges[i + 1])?) + togo[i + 1]
-            };
+        togo[i] = turn.saturating_add(if i + 1 == n - 1 {
+            part_ms(&last, old.end_frac)
+        } else {
+            edge_ms(&pack.edge(old.edges[i + 1])?).saturating_add(togo[i + 1])
+        });
     }
     let on_route: IdMap<u32, usize> = old.edges[from_index..]
         .iter()
@@ -377,9 +377,20 @@ pub fn rejoin<S: Source>(
             // The end of a route edge: the rest is known. (The goal edge itself ends early.)
             let total = if i == n - 1 {
                 let e = pack.edge(e_id)?;
-                g - edge_ms(&e) + part_ms(&e, old.end_frac)
+                if e_id == start.edge && best[&e_id].1 == u32::MAX {
+                    // The car is on the goal's own edge. Past the goal there is no way back
+                    // from here that this search finds (it would have to come round to the
+                    // edge it started on): the caller routes afresh.
+                    if start.frac > old.end_frac {
+                        return Err(Fail::NoWay);
+                    }
+                    part_ms(&e, old.end_frac) - part_ms(&e, start.frac)
+                } else {
+                    g.saturating_sub(edge_ms(&e))
+                        .saturating_add(part_ms(&e, old.end_frac))
+                }
             } else {
-                g + togo[i]
+                g.saturating_add(togo[i])
             };
             if found.is_none_or(|f| total < f.0) {
                 found = Some((total, e_id, i));
@@ -393,7 +404,7 @@ pub fn rejoin<S: Source>(
         let e = pack.edge(e_id)?;
         successors(pack, e_id, &e, o, &mut succ)?;
         for (f_id, f, turn) in &succ {
-            let ng = g + turn + edge_ms(f);
+            let ng = g.saturating_add(*turn).saturating_add(edge_ms(f));
             if best.get(f_id).is_none_or(|b| ng < b.0) {
                 best.insert(*f_id, (ng, e_id));
                 heap.push((Reverse(ng), *f_id));
@@ -454,12 +465,13 @@ pub fn check<S: Source>(pack: &mut Pack<S>, r: &Route, o: &Opts) -> Result<u32, 
         let Some(s) = succ.iter().find(|s| s.0 == b) else {
             return Err(format!("the turn from edge {a} into {b} is not allowed"));
         };
-        ms += s.2
-            + if i + 1 == r.edges.len() - 1 {
+        ms = ms
+            .saturating_add(s.2)
+            .saturating_add(if i + 1 == r.edges.len() - 1 {
                 part_ms(&f, r.end_frac)
             } else {
                 edge_ms(&f)
-            };
+            });
     }
     Ok(ms)
 }
@@ -481,6 +493,9 @@ pub fn line<S: Source>(pack: &mut Pack<S>, r: &Route) -> Result<(Vec<Pt>, f64), 
         let part = cut(&shape, from, to);
         let skip = usize::from(pts.last() == part.first());
         pts.extend_from_slice(&part[skip..]);
+        if pts.len() > crate::format::MAX_LINE_POINTS {
+            return Err(Error::Corrupt("route line"));
+        }
     }
     let len = geo::length_m(&pts);
     Ok((pts, len))
