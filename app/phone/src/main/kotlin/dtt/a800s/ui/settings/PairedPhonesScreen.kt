@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.camera.ClientInfo
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.common.CardGroup
 import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.Format
@@ -44,27 +45,27 @@ fun PairedPhonesScreen(vm: PairedPhonesViewModel, back: () -> Unit) {
         vm.outcomes.collect { haptics.perform(if (it == PhonesOutcome.DONE) HapticEvent.Success else HapticEvent.Error) }
     }
 
-    SubScreen("Paired phones", back) {
+    SubScreen(tr("Paired phones"), back) {
         ui.message?.let { m ->
             Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(m, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                PressTextButton(onClick = vm::messageShown) { Text("OK") }
+                PressTextButton(onClick = vm::messageShown) { Text(tr("OK")) }
             }
         }
         val clients = ui.clients
         when {
             clients == null && !ui.connected -> Text(
-                "Connect to the camera to see the phones it accepts.",
+                tr("Connect to the camera to see the phones it accepts."),
                 Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             clients == null -> CircularWavyProgressIndicator(Modifier.padding(20.dp))
             else -> {
-                SectionTitle("The camera accepts")
+                SectionTitle(tr("The camera accepts"))
                 CardGroup {
                     clients.forEach { c ->
                         InfoRow(
                             if (c.kind == "browser") DttIcons.Library else DttIcons.Link,
-                            c.name + if (c.current) " (this phone)" else "",
+                            if (c.current) tr("{0} (this phone)", c.name) else c.name,
                             describe(c),
                         ) {
                             if (!c.current) {
@@ -75,7 +76,7 @@ fun PairedPhonesScreen(vm: PairedPhonesViewModel, back: () -> Unit) {
                                         onClick = { confirmRemove = c },
                                         enabled = ui.connected && !ui.forgettingAll,
                                         modifier = Modifier.heightIn(min = 48.dp),
-                                    ) { Text("Remove") }
+                                    ) { Text(tr("Remove")) }
                                 }
                             }
                         }
@@ -83,14 +84,12 @@ fun PairedPhonesScreen(vm: PairedPhonesViewModel, back: () -> Unit) {
                 }
             }
         }
-        SectionTitle("Lost a phone?")
+        SectionTitle(tr("Lost a phone?"))
         Text(
             if (ui.canRotate) {
-                "Forget all removes every other phone and browser and changes the camera's Wi-Fi password. " +
-                    "They must pair again. This phone stays paired."
+                tr("Forget all removes every other phone and browser and changes the camera's Wi-Fi password. They must pair again. This phone stays paired.")
             } else {
-                "Forget all removes every other phone and browser. They must pair again; this phone stays paired. " +
-                    "The Wi-Fi password stays the same. To change it too, choose Forget all on the camera (Phone, More, Phones, All)."
+                tr("Forget all removes every other phone and browser. They must pair again; this phone stays paired. The Wi-Fi password stays the same. To change it too, choose Forget all on the camera (Phone, More, Phones, All).")
             },
             Modifier.padding(horizontal = 20.dp),
             style = MaterialTheme.typography.bodyMedium,
@@ -101,40 +100,40 @@ fun PairedPhonesScreen(vm: PairedPhonesViewModel, back: () -> Unit) {
             enabled = ui.connected && !ui.forgettingAll,
             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
             modifier = Modifier.padding(20.dp).fillMaxWidth().heightIn(min = 56.dp),
-        ) { if (ui.forgettingAll) CircularWavyProgressIndicator() else Text("Forget all") }
+        ) { if (ui.forgettingAll) CircularWavyProgressIndicator() else Text(tr("Forget all")) }
     }
 
     confirmRemove?.let { c ->
         AlertDialog(
             onDismissRequest = { confirmRemove = null },
-            title = { Text("Remove ${c.name}?") },
-            text = { Text("The camera stops accepting it at once. It needs the camera's QR code and Approve button to pair again.") },
+            title = { Text(tr("Remove {0}?", c.name)) },
+            text = { Text(tr("The camera stops accepting it at once. It needs the camera's QR code and Approve button to pair again.")) },
             confirmButton = {
-                PressTextButton(onClick = { confirmRemove = null; gate.check("Remove ${c.name} from the camera") { vm.revoke(c) } }) { Text("Remove") }
+                PressTextButton(onClick = { confirmRemove = null; gate.check(tr("Remove {0} from the camera", c.name)) { vm.revoke(c) } }) { Text(tr("Remove")) }
             },
-            dismissButton = { PressTextButton(onClick = { confirmRemove = null }) { Text("Cancel") } },
+            dismissButton = { PressTextButton(onClick = { confirmRemove = null }) { Text(tr("Cancel")) } },
         )
     }
     if (confirmAll) {
         AlertDialog(
             onDismissRequest = { confirmAll = false },
-            title = { Text("Forget all other phones?") },
+            title = { Text(tr("Forget all other phones?")) },
             text = {
                 Text(
-                    if (ui.canRotate) "The camera's Wi-Fi password changes, and every other phone and browser must pair again."
-                    else "Every other phone and browser must pair again. The camera's Wi-Fi password stays the same.",
+                    if (ui.canRotate) tr("The camera's Wi-Fi password changes, and every other phone and browser must pair again.")
+                    else tr("Every other phone and browser must pair again. The camera's Wi-Fi password stays the same."),
                 )
             },
             confirmButton = {
-                PressTextButton(onClick = { confirmAll = false; gate.check("Forget all other phones") { vm.forgetAll() } }) { Text("Forget all") }
+                PressTextButton(onClick = { confirmAll = false; gate.check(tr("Forget all other phones")) { vm.forgetAll() } }) { Text(tr("Forget all")) }
             },
-            dismissButton = { PressTextButton(onClick = { confirmAll = false }) { Text("Cancel") } },
+            dismissButton = { PressTextButton(onClick = { confirmAll = false }) { Text(tr("Cancel")) } },
         )
     }
 }
 
 private fun describe(c: ClientInfo): String = buildList {
-    add(if (c.kind == "browser") "Browser" else "Phone")
-    c.createdAt?.let { add("paired ${Format.day(it.atZone(java.time.ZoneId.systemDefault()).toLocalDate())}") }
-    if (!c.current) c.lastSeenAt?.let { add("last seen ${Format.day(it.atZone(java.time.ZoneId.systemDefault()).toLocalDate())}") }
+    add(if (c.kind == "browser") tr("Browser") else tr("Phone"))
+    c.createdAt?.let { add(tr("paired {0}", Format.day(it.atZone(java.time.ZoneId.systemDefault()).toLocalDate()))) }
+    if (!c.current) c.lastSeenAt?.let { add(tr("last seen {0}", Format.day(it.atZone(java.time.ZoneId.systemDefault()).toLocalDate()))) }
 }.joinToString(" · ")
