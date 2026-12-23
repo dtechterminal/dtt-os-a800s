@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Corresponding source of a DTT OS release image (os/README.md "GPL and other copyleft").
+"""Corresponding source of a DTT Dashcam release image (os/README.md "GPL and other copyleft").
 
 Runs in the build container after `make legal-info` (os/docker/inside.sh):
 
@@ -122,9 +122,9 @@ def main(argv):
 
     br_name = os.path.basename(br_tar)
     md = [
-        f"# DTT OS {version}: corresponding source",
+        f"# DTT Dashcam {version}: corresponding source",
         "",
-        f"The source of the free software in `dtt-os-{version}.dttpkg` (its slot image) that is under",
+        f"The source of the free software in `dtt-dashcam-{version}.dttpkg` (its slot image) that is under",
         "the GPL or LGPL, with the licence texts and everything needed to build the image again.",
         "Made by Buildroot's `make legal-info` and `os/board/a800s/legal-sources.py`.",
         "",

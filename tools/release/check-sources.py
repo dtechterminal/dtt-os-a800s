@@ -59,7 +59,7 @@ def main(argv):
             if name.startswith("/") or ".." in name.split("/"):
                 fail(f"unsafe name {name!r} in the tar")
         md = text("SOURCES.md")
-        if f"DTT OS {version}:" not in md:
+        if f"DTT Dashcam {version}:" not in md:
             fail(f"SOURCES.md is not for version {version}")
         if text("manifest.csv") != manifest:
             fail("the tar's manifest.csv is not the released image's manifest")

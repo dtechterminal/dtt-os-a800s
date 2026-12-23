@@ -590,7 +590,7 @@ class Updates(
         const val STATUS_ABORTED = 3
         val RESULT_STAGES = setOf(CameraJob.Stage.DONE, CameraJob.Stage.ROLLED_BACK, CameraJob.Stage.FAILED)
         const val SETUP_TITLE = "This camera needs a one-time setup over the card"
-        const val SETUP_WORDS = "Before it can take updates from the app, install DTT OS on the camera once from the SD card " +
+        const val SETUP_WORDS = "Before it can take updates from the app, install DTT Dashcam on the camera once from the SD card " +
             "(FW_DR2800.bin from os.dtechterminal.com/dashcam). The update waits on the phone and goes after that."
 
         fun uploadWords(code: String): String = when (code) {

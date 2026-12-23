@@ -2,7 +2,7 @@
 # this form with ?template=camera.yml and the fields below by id. Keep the ids in step with
 # app/camera/src/main/kotlin/dtt/a800s/camera/logic/IssueReport.kt.
 name: Camera problem
-description: "The A800S running DTT OS: recording, the screen, the card, Wi-Fi, updates, heat."
+description: "The A800S running DTT Dashcam: recording, the screen, the card, Wi-Fi, updates, heat."
 title: "[camera] "
 labels: ["bug", "camera"]
 body:

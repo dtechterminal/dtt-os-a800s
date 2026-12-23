@@ -119,7 +119,7 @@ fn signed_package(dir: &Path, version: &str, counter: &str) -> (PathBuf, String)
         ],
         Some(&seed),
     );
-    let pkg = dir.join(format!("dtt-os-{version}.dttpkg"));
+    let pkg = dir.join(format!("dtt-dashcam-{version}.dttpkg"));
     ok(&["pack", "--dir", s(&rel), "--out", s(&pkg)], None);
     let v = ok(&["verify", "--package", s(&pkg), "--public-key", &pk], None);
     assert!(
@@ -253,7 +253,7 @@ fn workflow_round_trip_and_release_json_shape() {
     assert_eq!(c["version"], "1.2.0");
     assert_eq!(c["counter"], 10200);
     assert_eq!(c["min_counter"], 10200);
-    assert_eq!(c["asset"], "dtt-os-1.2.0.dttpkg");
+    assert_eq!(c["asset"], "dtt-dashcam-1.2.0.dttpkg");
     assert_eq!(c["sha256"], dtt_release::sha256_hex(&bytes));
     assert_eq!(c["size"], bytes.len() as u64);
     let pkb = dtt_updater::unhex::<32>(&pk).unwrap();

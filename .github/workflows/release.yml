@@ -20,7 +20,7 @@
 #   ANDROID_SIGNING_LINEAGE_B64      apksigner lineage: Android debug cert -> dtt-release
 #
 # The camera release holds only what we build: the slot image (our binaries plus Buildroot's
-# open-source userland) and its corresponding source (dtt-os-VERSION-sources.tar, checked by
+# open-source userland) and its corresponding source (dtt-dashcam-VERSION-sources.tar, checked by
 # tools/release/check-sources.py; no release without it). Nothing of 70mai's (D9): CI has no
 # vendor file at all.
 #
@@ -194,10 +194,10 @@ jobs:
         run: |
           set -eu
           mkdir -p build
-          cp os/out/slot.img "build/dtt-os-${VERSION}-slot.img"
-          cp os/out/sizes.txt "build/dtt-os-${VERSION}-sizes.txt"
-          cp os/out/legal-manifest.csv "build/dtt-os-${VERSION}-legal-manifest.csv"
-          cp os/out/sources.tar "build/dtt-os-${VERSION}-sources.tar"
+          cp os/out/slot.img "build/dtt-dashcam-${VERSION}-slot.img"
+          cp os/out/sizes.txt "build/dtt-dashcam-${VERSION}-sizes.txt"
+          cp os/out/legal-manifest.csv "build/dtt-dashcam-${VERSION}-legal-manifest.csv"
+          cp os/out/sources.tar "build/dtt-dashcam-${VERSION}-sources.tar"
           ls -l build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -238,15 +238,15 @@ jobs:
           DTT_RELEASE_KEY: ${{ secrets.DTT_RELEASE_KEY }}
         run: |
           set -eu
-          sh tools/release/package-camera.sh --slot "build/dtt-os-${VERSION}-slot.img" --version "$VERSION" \
+          sh tools/release/package-camera.sh --slot "build/dtt-dashcam-${VERSION}-slot.img" --version "$VERSION" \
             --counter "$COUNTER" --min-counter "$MIN_COUNTER" --out dist | tee pkg.txt
           grep -E '^(public_key|key_id)=' pkg.txt >> "$GITHUB_OUTPUT"
       - name: Collect
         run: |
           set -eu
           cp build/* dist/
-          python3 -I tools/release/check-sources.py "dist/dtt-os-${VERSION}-sources.tar" \
-            "dist/dtt-os-${VERSION}-legal-manifest.csv" "$VERSION"
+          python3 -I tools/release/check-sources.py "dist/dtt-dashcam-${VERSION}-sources.tar" \
+            "dist/dtt-dashcam-${VERSION}-legal-manifest.csv" "$VERSION"
           ls -l dist
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         # Attestations need a public repository on this plan (RELEASING.md).
@@ -414,11 +414,11 @@ jobs:
           # shellcheck disable=SC2086 # args is a list of plain words
           target/release/dtt-release release-index --tag "$TAG" \
             --published-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --public-key "$PUBLIC_KEY" \
-            --camera "dist/dtt-os-$VERSION.dttpkg" $args --out dist/release.json
+            --camera "dist/dtt-dashcam-$VERSION.dttpkg" $args --out dist/release.json
           python3 -I tools/release/check-release-json.py dist/release.json dist
           # No release without its corresponding source (GPL/LGPL, os/README.md).
-          python3 -I tools/release/check-sources.py "dist/dtt-os-$VERSION-sources.tar" \
-            "dist/dtt-os-$VERSION-legal-manifest.csv" "$VERSION"
+          python3 -I tools/release/check-sources.py "dist/dtt-dashcam-$VERSION-sources.tar" \
+            "dist/dtt-dashcam-$VERSION-legal-manifest.csv" "$VERSION"
           rm dist/apk-meta.txt
           (cd dist && sha256sum -- * > SHA256SUMS)
           cat dist/release.json dist/SHA256SUMS
@@ -437,9 +437,9 @@ jobs:
             echo
             echo "---"
             echo
-            echo "- Camera: \`dtt-os-$VERSION.dttpkg\` (counter $(sed -n 's/.*"counter":\([0-9]*\).*/\1/p' dist/release.json), slot update, A/B with automatic fallback), for cameras set up for updates over Wi-Fi; that way has not been proven on a camera yet. To install by SD card, use \`dtt-os-$VERSION-slot.img\` as the README's Install section says."
+            echo "- Camera: \`dtt-dashcam-$VERSION.dttpkg\` (counter $(sed -n 's/.*"counter":\([0-9]*\).*/\1/p' dist/release.json), slot update, A/B with automatic fallback), for cameras set up for updates over Wi-Fi; that way has not been proven on a camera yet. To install by SD card, use \`dtt-dashcam-$VERSION-slot.img\` as the README's Install section says."
             echo "- Android: \`dtt-a800s-full-$VERSION.apk\` (dtt.a800s) and \`dtt-a800s-live-$VERSION.apk\` (dtt.a800s.live). Install both; they update the earlier builds in place."
-            echo "- Source: \`dtt-os-$VERSION-sources.tar\` is the corresponding source of the GPL and LGPL software in the camera image (busybox, mtd-utils, U-Boot tools, libnl, the GCC runtime, Linux headers), with the licence texts, the Buildroot configuration and \`SOURCES.md\` on how to rebuild; \`dtt-os-$VERSION-legal-manifest.csv\` lists every package and licence. Our own code is this repository at \`$TAG\`."
+            echo "- Source: \`dtt-dashcam-$VERSION-sources.tar\` is the corresponding source of the GPL and LGPL software in the camera image (busybox, mtd-utils, U-Boot tools, libnl, the GCC runtime, Linux headers), with the licence texts, the Buildroot configuration and \`SOURCES.md\` on how to rebuild; \`dtt-dashcam-$VERSION-legal-manifest.csv\` lists every package and licence. Our own code is this repository at \`$TAG\`."
             echo "- \`release.json\` is the machine-readable index the app reads; \`SHA256SUMS\` lists every asset."
           } > notes.md
           cat notes.md
@@ -458,4 +458,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
-            --title "DTT OS $VERSION" --notes-file notes.md dist/*
+            --title "DTT Dashcam $VERSION" --notes-file notes.md dist/*

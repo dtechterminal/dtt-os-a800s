@@ -63,7 +63,7 @@ data class GitHubRelease(val tag: String, val draft: Boolean, val prerelease: Bo
  * {"format":1,"tag":"v1.2.0","version":"1.2.0","published_at":"…",
  *  "app":[{"flavor":"full","package":"dtt.a800s","version_code":10200,"version_name":"1.2.0",
  *          "asset":"dtt-a800s-full-1.2.0.apk","sha256":"<64 hex>","size":123,"cert_sha256":"<64 hex>"}, …],
- *  "camera":{"version":"1.2.0","counter":42,"min_counter":40,"asset":"dtt-os-1.2.0.dttpkg",
+ *  "camera":{"version":"1.2.0","counter":42,"min_counter":40,"asset":"dtt-dashcam-1.2.0.dttpkg",
  *            "sha256":"<64 hex>","size":123,"release_key_id":"<16 hex>","scope":"reboot"}}
  * ```
  *

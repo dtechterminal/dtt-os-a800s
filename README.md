@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="docs/images/icon.svg" width="96" height="96" alt="DTT app icon">
+<img src="docs/images/icon.svg" width="96" height="96" alt="DTT Dashcam icon">
 
-# DTT OS
+# DTT Dashcam
 
 **Open firmware and an Android app for the 70mai A800S dash cam: no account, no cloud, no telemetry.**
 
@@ -20,14 +20,15 @@
 </div>
 
 > [!WARNING]
-> **Unofficial firmware, use at your own risk.** DTT OS is an independent project. It is not made,
+> **Unofficial firmware, use at your own risk.** DTT Dashcam is an independent project. It is not made,
 > endorsed or supported by 70mai or SigmaStar, and installing it may void your warranty. It never writes the
 > camera's bootloader, so the stock SD-card update can always [put the original firmware
 > back](#going-back-to-stock), but you are responsible for your camera and for anything it records.
 
-DTT OS replaces everything on the camera above the bootloader with our own system, written in Rust,
-and pairs it with a Material 3 Expressive Android app that talks only to the camera, over the camera's
-own Wi-Fi. Your clips stay on your SD card and your phone. Nothing is sent anywhere else.
+DTT Dashcam is the dash cam member of the DTT OS family. It replaces everything on the camera above
+the bootloader with our own system, written in Rust, and pairs it with a Material 3 Expressive
+Android app that talks only to the camera, over the camera's own Wi-Fi. Your clips stay on your SD
+card and your phone. Nothing is sent anywhere else.
 
 It runs on the **A800S-1** (front 4K camera with the rear camera) on stock firmware 2.2.31ww. It is
 early software: see [Status](#status) for what has run on a real camera and what has only run in
@@ -50,7 +51,7 @@ simulation.
 ## Why update from stock
 
 The A800S has a good sensor, GPS, a speaker, a screen and Wi-Fi. The stock software uses them to
-record, and little else. DTT OS keeps the 4K front and 1080p rear recording and puts the rest to work.
+record, and little else. DTT Dashcam keeps the 4K front and 1080p rear recording and puts the rest to work.
 
 **The short version**
 
@@ -64,10 +65,10 @@ record, and little else. DTT OS keeps the 4K front and 1080p rear recording and 
 - 🔒 **Yours alone.** No account, no cloud, no tracking. No telnet left running, and a password that
   can't be guessed.
 
-| | Stock (2.2.31ww) | DTT OS | |
+| | Stock (2.2.31ww) | DTT Dashcam | |
 |---|---|---|:-:|
 | **Recording** | 4K front, 1080p rear | The same; 1.0.0 uses the stock recorder, our own open one follows | 🟡 |
-| **Rear camera** | – | Nothing in DTT OS switches it off: not heat, not a full card, not parking | ✅ |
+| **Rear camera** | – | Nothing in DTT Dashcam switches it off: not heat, not a full card, not parking | ✅ |
 | **Proof of an event** | Event clips | Event clips hashed as they are written and signed by the camera, so an edit shows (needs our recorder: not in use in 1.0.0) | 🟡 |
 | **On your clips** | 70mai's logo above the date | The DTT OS mark or none; speed and place if you want them | ✅ |
 | **Camera screen** | The stock menus | Live, Speed, Clock or Off while driving; any key saves the moment | ✅ |
@@ -90,7 +91,7 @@ sign-in [70mai's own reply to users](https://dashcamtalk.com/forum/threads/70mai
 
 ### What you give up
 
-- **Driver assistance.** Stock warns about lane departure and forward collision. DTT OS doesn't.
+- **Driver assistance.** Stock warns about lane departure and forward collision. DTT Dashcam doesn't.
 - **Parking surveillance and time-lapse**, which stock offers with 70mai's hardwire kit. Our parking
   guard is written but has not run on a camera yet; there is no time-lapse.
 - **The 70mai app**, and with it iPhone support. Our app is for Android 10 and newer.
@@ -249,7 +250,7 @@ says how they are made.
 > recorder don't apply. Read [Status](#status) too: some parts have run only on our own camera, and
 > some only in simulation.
 
-Two parts: DTT OS goes onto the camera **by SD card**, and the app onto your phone. The app then keeps
+Two parts: DTT Dashcam goes onto the camera **by SD card**, and the app onto your phone. The app then keeps
 itself up to date from this repository's [GitHub Releases](https://github.com/dtechterminal/dtt-os-a800s/releases).
 
 > [!IMPORTANT]
@@ -260,15 +261,15 @@ itself up to date from this repository's [GitHub Releases](https://github.com/dt
 ### 1. First install, by SD card
 
 You need the camera on stock firmware **2.2.31ww**, a microSD card, and **your own copy of the official
-2.2.31ww update file** (`FW_DR2800.bin`, downloaded from 70mai). DTT OS never distributes 70mai files:
+2.2.31ww update file** (`FW_DR2800.bin`, downloaded from 70mai). DTT Dashcam never distributes 70mai files:
 the installer builds the SD image from your copy, keeping only the stock kernel and the media drivers
 our recorder still needs, and tells you whether your file is the supported stock image.
 
 ```sh
-# The slot image is a release asset: dtt-os-X.Y.Z-slot.img (see RELEASING.md for every asset).
+# The slot image is a release asset: dtt-dashcam-X.Y.Z-slot.img (see RELEASING.md for every asset).
 cargo run --release -p dtt-fwpack -- vendor FW_DR2800.stock.bin out/
 cargo run --release -p dtt-fwpack -- pack --stock FW_DR2800.stock.bin \
-    --slot dtt-os-X.Y.Z-slot.img --vendor out/vendor.sqfs \
+    --slot dtt-dashcam-X.Y.Z-slot.img --vendor out/vendor.sqfs \
     --boot-env stock --mma-heap 0x10000000 -o FW_DR2800.bin
 cargo run --release -p dtt-fwpack -- check FW_DR2800.bin
 ```
@@ -292,7 +293,7 @@ a browser build of the same packer.
 
 Install **both** APKs from the [latest release](https://github.com/dtechterminal/dtt-os-a800s/releases/latest)
 (Android 10 or newer): `dtt-a800s-full-X.Y.Z.apk` (the app) and `dtt-a800s-live-X.Y.Z.apk` (the
-Android Auto live view). Open **DTT**, scan the QR code the camera shows under *Menu › Phone › Pair a
+Android Auto live view). Open **DTT Dashcam**, scan the QR code the camera shows under *Menu › Phone › Pair a
 phone*, and press **Allow** on the camera.
 
 The apps are distributed on GitHub only, never on Google Play. In a real car, Android Auto lists
@@ -418,7 +419,7 @@ Bug reports, measurements from your own camera and pull requests are welcome.
 
 ## Licence
 
-DTT OS is dual-licensed under [MIT](LICENSE-MIT) **or** [Apache-2.0](LICENSE-APACHE), at your
+DTT Dashcam is dual-licensed under [MIT](LICENSE-MIT) **or** [Apache-2.0](LICENSE-APACHE), at your
 option. Unless you say otherwise, any contribution you submit is licensed the same way.
 
 Third-party material keeps its own licence:
@@ -429,7 +430,7 @@ Third-party material keeps its own licence:
 | Voice clips, rendered with Kokoro-82M | Apache-2.0 ([voice/README.md](voice/README.md)) |
 | Map styles (`@versatiles/style`) and map data | MIT with CC0 metadata; map data © OpenStreetMap contributors, ODbL |
 | Our kernel modules (`os/board/a800s/modules/`, lab images only) | GPL-2.0, text in each module's `COPYING` |
-| GPL and other open-source components of the firmware image (Buildroot userland) | Their own licences, listed per release in `dtt-os-X.Y.Z-legal-manifest.csv`; their source archives are to be attached to each release |
+| GPL and other open-source components of the firmware image (Buildroot userland) | Their own licences, listed per release in `dtt-dashcam-X.Y.Z-legal-manifest.csv`; their source archives are to be attached to each release |
 | Rust and Android dependencies | MIT, Apache-2.0 or BSD, with the exceptions in [docs/DECISIONS.md](docs/DECISIONS.md) (UniFFI, MPL-2.0) and [app/README.md › Licences](app/README.md#licences) |
 
 <!-- TODO(owner): release.yml publishes the legal manifest but not yet the sources
@@ -437,8 +438,8 @@ Third-party material keeps its own licence:
 
 ## Trademarks
 
-DTT OS is an independent project. It is not made, endorsed or supported by 70mai or SigmaStar.
-"70mai" and "A800S" are their owners' trademarks and are used here only to say which camera DTT OS
+DTT Dashcam is an independent project. It is not made, endorsed or supported by 70mai or SigmaStar.
+"70mai" and "A800S" are their owners' trademarks and are used here only to say which camera DTT Dashcam
 runs on. This repository holds no 70mai firmware images, binaries, logos or artwork; the first
 install is built from the camera owner's own 70mai firmware file. The camera pictures in the app
 and in these screenshots are our own 3D render.

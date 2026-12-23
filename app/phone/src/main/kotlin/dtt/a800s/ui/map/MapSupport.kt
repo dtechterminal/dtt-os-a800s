@@ -29,7 +29,7 @@ import org.maplibre.android.module.http.HttpRequestUtil
 object Maps {
     /** OSM tile usage policy: identify the app; no personal data. */
     val USER_AGENT: String =
-        "${BuildConfig.APPLICATION_ID}/${BuildConfig.VERSION_NAME} (DTT OS app for the A800S dash cam; Android) " +
+        "${BuildConfig.APPLICATION_ID}/${BuildConfig.VERSION_NAME} (DTT Dashcam app for the A800S dash cam; Android) " +
             "MapLibre-Android/${BuildConfig.MAPLIBRE_VERSION}"
 
     @Volatile private var started = false

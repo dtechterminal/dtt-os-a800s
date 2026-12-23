@@ -7,7 +7,7 @@
 //!  "app":[{"flavor":"full","package":"dtt.a800s","version_code":10200,"version_name":"1.2.0",
 //!          "asset":"dtt-a800s-full-1.2.0.apk","sha256":"…","size":123,"cert_sha256":"…"},
 //!         {"flavor":"live","package":"dtt.a800s.live",…}],
-//!  "camera":{"version":"1.2.0","counter":10200,"min_counter":10200,"asset":"dtt-os-1.2.0.dttpkg",
+//!  "camera":{"version":"1.2.0","counter":10200,"min_counter":10200,"asset":"dtt-dashcam-1.2.0.dttpkg",
 //!            "sha256":"…","size":123,"release_key_id":"b5b793aaa3814bcc","scope":"reboot"}}
 //! ```
 //!
