@@ -71,7 +71,7 @@ class UpdatesFlowTest {
         val gh = FakeGitHub().apply {
             releaseJson = FakeGitHub.releaseJson(apk.takeIf { withApk }, pkg.takeIf { withPkg }, counter = counter, minCounter = minCounter)
             if (withApk) assets["dtt-a800s-full-1.2.0.apk"] = apk
-            if (withPkg) assets["dtt-os-1.2.0.dttpkg"] = pkg
+            if (withPkg) assets["dtt-dashcam-1.2.0.dttpkg"] = pkg
         }
         val app = FakeAppSide()
         val notifier = FakeNotifier()
@@ -196,7 +196,7 @@ class UpdatesFlowTest {
         assertEquals("rolled_back", r.job?.code)
         assertEquals(41, r.cam.fake.updateStatus().currentCounter)
         assertEquals("result ROLLED_BACK rolled_back", r.notifier.calls.last())
-        assertTrue(UpdateWords.cameraResult(r.job!!).second.contains("DTT OS 1.1.0"))
+        assertTrue(UpdateWords.cameraResult(r.job!!).second.contains("DTT Dashcam 1.1.0"))
         r.cam.manager.release(Want.UI)
     }
 

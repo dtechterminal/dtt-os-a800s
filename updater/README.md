@@ -237,10 +237,10 @@ dtt-release prepare --out rel/ --version 1.2.0 --counter 10200 --min-counter 102
     --public-key <hex> --slot slot.img [--slot-base previous-slot.img]
 #   or: --service camweb=camweb,previous-camweb
 dtt-release sign --dir rel/ --public-key <hex> --key-file -   < dtt-release.key   # or a file, or --ssh-agent
-dtt-release pack --dir rel/ --out dtt-os-1.2.0.dttpkg       # prints the package SHA-256
-dtt-release verify --package dtt-os-1.2.0.dttpkg --public-key <hex>
+dtt-release pack --dir rel/ --out dtt-dashcam-1.2.0.dttpkg       # prints the package SHA-256
+dtt-release verify --package dtt-dashcam-1.2.0.dttpkg --public-key <hex>
 dtt-release release-index --tag v1.2.0 --published-at 2026-12-20T12:00:00Z --public-key <hex> \
-    --camera dtt-os-1.2.0.dttpkg \
+    --camera dtt-dashcam-1.2.0.dttpkg \
     --app flavor=full,package=dtt.a800s,version_code=10200,version_name=1.2.0,cert_sha256=<hex>,file=dtt-a800s-full-1.2.0.apk \
     --app flavor=live,package=dtt.a800s.live,version_code=10200,version_name=1.2.0,cert_sha256=<hex>,file=dtt-a800s-live-1.2.0.apk \
     --out release.json

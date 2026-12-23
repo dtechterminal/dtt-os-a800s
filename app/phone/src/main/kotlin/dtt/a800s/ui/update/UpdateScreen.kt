@@ -178,8 +178,8 @@ fun UpdateScreen(vm: UpdateViewModel, onBack: () -> Unit) {
                         r.cameraVersion != null -> "Camera up to date"
                         else -> "Camera update"
                     }
-                    CameraJob.Stage.DOWNLOADING -> "Downloading DTT OS $v"
-                    CameraJob.Stage.DOWNLOADED -> if (tooOld != null) "Update the camera another way" else "DTT OS $v is ready"
+                    CameraJob.Stage.DOWNLOADING -> "Downloading DTT Dashcam $v"
+                    CameraJob.Stage.DOWNLOADED -> if (tooOld != null) "Update the camera another way" else "DTT Dashcam $v is ready"
                     CameraJob.Stage.UPLOADING -> "Sending to camera"
                     CameraJob.Stage.READY -> "Ready to install"
                     CameraJob.Stage.INSTALLING -> "Installing"
@@ -208,7 +208,7 @@ fun UpdateScreen(vm: UpdateViewModel, onBack: () -> Unit) {
                 else -> Unit
             }
             if (job != null && step > 0 && !failed) Steps(step, job)
-            val current = r.cameraVersion?.let { "On the camera: DTT OS $it" + (r.cameraCounter?.let { c -> " · counter $c" } ?: "") }
+            val current = r.cameraVersion?.let { "On the camera: DTT Dashcam $it" + (r.cameraCounter?.let { c -> " · counter $c" } ?: "") }
             current?.let { Txt(it, style = BoardText.rowSub, color = s.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()) }
         }
         AppSection(ui, vm, onAllow = { context.startActivity(AndroidAppSide.unknownSourcesIntent(context)) })
@@ -301,7 +301,7 @@ private fun Progress(frac: Float?, size: Long?, v: String?, note: String?) {
             amplitude = { 0.6f },
             wavelength = 30.dp,
         )
-        Txt(listOfNotNull(v?.let { "DTT OS $it" }, note).joinToString(" · "), style = BoardText.rowSub, color = s.onSurfaceVariant)
+        Txt(listOfNotNull(v?.let { "DTT Dashcam $it" }, note).joinToString(" · "), style = BoardText.rowSub, color = s.onSurfaceVariant)
     }
 }
 
@@ -313,7 +313,7 @@ private fun Steps(current: Int, job: CameraJob) {
     val c = job.release
     data class Step(val title: String, val sub: String?, val subStyle: androidx.compose.ui.text.TextStyle? = null)
     val steps = listOf(
-        Step("Downloaded on your phone", "DTT OS ${c.version} · ${Format.bytes(c.size)} · SHA-256 checked"),
+        Step("Downloaded on your phone", "DTT Dashcam ${c.version} · ${Format.bytes(c.size)} · SHA-256 checked"),
         Step(
             "Sent to the camera",
             "the camera checks the signature · key ${c.releaseKeyId.take(4)}…${c.releaseKeyId.takeLast(4)} · counter ${c.counter}",

@@ -671,7 +671,7 @@ private fun DetailRow(icon: ImageVector, label: String, value: String) {
 }
 
 /**
- * The accent card (tertiary container, 24 dp corners): "DTT OS 0.3.0 is ready", what happens next,
+ * The accent card (tertiary container, 24 dp corners): "DTT Dashcam 0.3.0 is ready", what happens next,
  * and "Install now" when the camera's update waits for the user's tap.
  */
 @Composable

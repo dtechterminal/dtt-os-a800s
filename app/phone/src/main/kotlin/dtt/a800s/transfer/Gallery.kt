@@ -5,7 +5,6 @@ import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
-import dtt.a800s.R
 import dtt.a800s.camera.FileKind
 import dtt.a800s.ui.common.SavedFiles
 import kotlinx.coroutines.Dispatchers
@@ -57,7 +56,7 @@ data class GalleryItem(
 
         /**
          * [name] is the camera's file name (`NO20261219-120833-082750F.mp4`); [kind] says clip or
-         * photo; [folder] is the app's folder name (the app name, "DTT").
+         * photo; [folder] is the app's folder name, "DTT".
          */
         fun of(name: String, kind: FileKind, takenAt: Instant?, folder: String): GalleryItem {
             val known = SavedFiles.mime(name)
@@ -137,10 +136,10 @@ class AndroidMediaRows(private val resolver: ContentResolver) : MediaRows<Uri> {
     }
 }
 
-/** The app's gallery folder, Movies/DTT and Pictures/DTT (the app's name). */
+/** The app's gallery folder, Movies/DTT and Pictures/DTT (shorter than the app's name). */
 class MediaStoreGallery(context: Context) : GalleryExport {
     private val app = context.applicationContext
-    val folder: String = app.getString(R.string.app_name)
+    val folder: String = "DTT"
     private val saver = GallerySaver(AndroidMediaRows(app.contentResolver))
 
     override suspend fun export(file: File, item: GalleryItem): String = withContext(Dispatchers.IO) {

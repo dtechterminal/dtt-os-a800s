@@ -298,7 +298,7 @@ Non-copyleft:
 | dropbear (lab images only, `DTT_DEBUG_LAB=1`; never in a release image) | MIT, BSD-2-Clause and others |
 | our binaries | MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`) |
 
-Every release carries the corresponding source as `dtt-os-X.Y.Z-sources.tar` (about 250 MB, uncompressed tar of compressed archives). `board/a800s/legal-sources.py` writes it in the build container right after `make legal-info`, from `output/legal-info`:
+Every release carries the corresponding source as `dtt-dashcam-X.Y.Z-sources.tar` (about 250 MB, uncompressed tar of compressed archives). `board/a800s/legal-sources.py` writes it in the build container right after `make legal-info`, from `output/legal-info`:
 
 | In the tar | What |
 |---|---|

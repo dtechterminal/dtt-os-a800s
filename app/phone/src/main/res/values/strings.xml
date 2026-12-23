@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">DTT</string>
+    <string name="app_name">DTT Dashcam</string>
     <string name="camera_model">A800S</string>
     <string name="channel_link">Camera connection</string>
     <string name="channel_link_desc">Shown while the app holds the app-only Wi-Fi link to the camera.</string>

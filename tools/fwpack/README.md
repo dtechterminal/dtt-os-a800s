@@ -1,6 +1,6 @@
 # dtt-fwpack
 
-Builds a DTT OS SD update image (`FW_DR2800.bin`) on top of a stock 70mai A800S
+Builds a DTT Dashcam SD update image (`FW_DR2800.bin`) on top of a stock 70mai A800S
 image, and the vendor image (`/customer`) it needs. A host tool and a library;
 the library also builds for `wasm32-unknown-unknown`, so the owner site builds
 the same image in the browser (`web/`, below). Rust only: no squashfs-tools, no C.
@@ -57,7 +57,7 @@ The stock tree is cut down the same way (`src/vendor.rs`, `strip_customer` and
 
 | left out | why |
 |---|---|
-| `UI` | the stock screen UI (zkgui). The DTT OS shell draws the screen |
+| `UI` | the stock screen UI (zkgui). The DTT Dashcam shell draws the screen |
 | `audio`, `audios`, `bootconfig/bin/Power_On.wav`, `scan.wav` | stock sounds. cardv plays none without the stock UI: its volume stays off ("ApkAddSound … but volume off" in every boot log) |
 | `ssh`, `htop`, `i2c_read_write`, `riux32_r`, `riux32_w`, `gadget`, `bootconfig/terminfo`, `bootconfig/bin/riu_r`, `bootconfig/bin/wait_rec.sh` | stock debug tools and scripts nothing runs |
 | the rest of `wifi` | the stock hotspot (hostapd, wpa_supplicant, iw, goahead and its web server with a TLS key shared by every unit, scripts, libnl). netd runs the hotspot with our own programs |

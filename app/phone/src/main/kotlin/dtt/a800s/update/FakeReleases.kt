@@ -6,7 +6,7 @@ import java.security.MessageDigest
 
 /**
  * The simulated build's GitHub (`-Pdtt.camera=fake`): a release `v0.3.0` whose camera package
- * (DTT OS 0.3.0, counter 3, from counter 1) goes to the simulated camera (0.2.4, counter 2), and
+ * (DTT Dashcam 0.3.0, counter 3, from counter 1) goes to the simulated camera (0.2.4, counter 2), and
  * whose APK entries are never newer than the installed app, so nothing is installed. The package
  * is [size] filler bytes, served in ranges with a little delay so the progress shows. Nothing
  * leaves the phone.
@@ -19,7 +19,7 @@ class FakeReleases(
     var noReleases: Boolean = false,
 ) : UpdateHttp {
     private val base = "https://simulated.invalid/$slug/releases/download/v0.3.0"
-    private val pkgName = "dtt-os-0.3.0.dttpkg"
+    private val pkgName = "dtt-dashcam-0.3.0.dttpkg"
     val sha256: String by lazy {
         val md = MessageDigest.getInstance("SHA-256")
         stream(0).use { s -> val b = ByteArray(64 * 1024); while (true) { val n = s.read(b); if (n < 0) break; md.update(b, 0, n) } }

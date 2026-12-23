@@ -11,7 +11,7 @@
 #
 # Steps: check-slot.py (release image, identity) → prepare (full zstd slot payload, no delta:
 # it installs on any camera) → sign → pack → verify against the public key. Writes
-# OUT/dtt-os-VERSION.dttpkg and prints `package=`, `sha256=`, `public_key=`, `key_id=` lines.
+# OUT/dtt-dashcam-VERSION.dttpkg and prints `package=`, `sha256=`, `public_key=`, `key_id=` lines.
 # SOURCE_DATE_EPOCH (the workflow: the commit time) makes the manifest reproducible.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -51,7 +51,7 @@ fi
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$OUT"
-PKG="$OUT/dtt-os-$VERSION.dttpkg"
+PKG="$OUT/dtt-dashcam-$VERSION.dttpkg"
 "$DTT_RELEASE" prepare --out "$WORK/rel" --version "$VERSION" --counter "$COUNTER" --min-counter "$MIN" \
 	--public-key "$PK" --slot "$SLOT" >/dev/null
 printf '%s\n' "$DTT_RELEASE_KEY" | "$DTT_RELEASE" sign --dir "$WORK/rel" --public-key "$PK" --key-file - >/dev/null
