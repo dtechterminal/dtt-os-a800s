@@ -306,8 +306,10 @@ that every screen of both simulator scripts, in every language, has all its char
 nothing and lays no text over another. See one with
 `shell-sim SCRIPT OUTDIR --settings '{"language":"ru"}'`; a few are in [`screens/languages/`](screens/languages/).
 
-**Characters.** build.rs renders for each style just the characters its texts need, plus the whole
-Polish, Turkish and Russian alphabets in the styles that show names (`build_i18n.rs`). So a value
+**Characters.** build.rs renders for each style just the characters its texts need, plus whole
+alphabets in the styles that show names (`build_i18n.rs`): the Latin ones (Latin-1, Polish and
+Turkish letters) in every language, the Russian one only while the language is Russian; in another
+language a Cyrillic letter in a phone's name shows as `?`. So a value
 that is not an example's kind (letters where the example has digits) needs its own place line.
 Hindi and Persian are shaped at build time, each syllable or letter form as one glyph under a
 private-use character; the camera draws them like any other character. Persian lines are put in drawing order as they
@@ -315,11 +317,28 @@ are drawn (`i18n::visual`) and sit at the right edge of their place; the keys an
 their places, because the keys under them do. Digits are Latin in every language, and speed and
 size units stay km/h and GB except in Russian.
 
-**Costs** (24 Dec 2026, the camera's release build with powerd, before and after): the binary grows
-from 1,770,628 to 2,926,300 bytes, 1,155,672 more in RAM (the root file system is a ramfs), and by
-468,642 bytes gzipped in the slot. Of the added bitmaps Hindi takes about 400 KB, Persian 220 KB,
-Russian 180 KB, the Latin languages 80 KB. The heap and the work per frame do not change with the
-language: a text is one hash and one binary search over about 440 keys.
+**Packs.** Only what English needs is in the binary as it is drawn, with the letters of names and of
+the languages' own names. What each other language needs beside that (glyphs, kerning) and its
+texts are deflated, two zlib streams a language. `i18n::set` drops the glyphs in use and inflates
+the new ones to the heap (`src/pack.rs`); a stream that does not inflate, or does not hold what it
+should, means English and a line in the log. The texts of a language stay on the heap until the
+shell restarts, because `tr` gives out `&'static str`: 8 to 16 KB for each language used since. A
+message on the screen closes when the language changes, as its words are the old language's.
+
+**Costs** (24 Dec 2026, the camera's release `dtt` binary, before the languages and after): 4,707,524
+to 5,263,300 bytes, 555,776 more, which is RAM for everybody (the root file system is a ramfs); gzip
+-9 2,465,402 to 2,963,522 bytes, 498,120 more in the slot. The packs are 463 KB of it, the letters of
+names and the other characters that are always there 50 KB. On top, the heap of the one language in
+use (`shell bench 600 --settings FILE`, on the host):
+
+| | en | hi | es | pt | ru | tr | pl | fa |
+|---|---|---|---|---|---|---|---|---|
+| Heap in use, KiB | 0 | 433 | 31 | 35 | 218 | 58 | 61 | 256 |
+| While it is inflated, KiB | 0 | 481 | 72 | 76 | 253 | 98 | 101 | 299 |
+
+The time to inflate one on the camera is not measured; it happens at the start and at a change only.
+Drawing does the same work in every language, but for a second binary search for the characters that
+come from a pack; a text is one hash and one binary search over about 440 keys.
 
 ## S10: hold to forget all
 
@@ -393,7 +412,7 @@ Budget: 8 MB (PLAN §7). Expected on the camera: heap about 1.8 MiB plus the tou
   (ring even-odd, letters clipped by the clip circle).
 - Crates (versions checked on crates.io 18 Dec 2026): `tiny-skia` 0.12.0 (BSD-3-Clause; no PNG
   feature), `qrcodegen` 1.8.0 (MIT), `serde` 1.0.230 and `serde_json` 1.0.157, `libc` 0.2.191,
-  `png` 0.18.1 (simulator only); build time: `ab_glyph` 0.2.33 (Apache-2.0), `svgtypes` 0.16.2,
+  `png` 0.18.1 (simulator only), `flate2` 1.1.11 with miniz_oxide (the packs; at build time too); build time: `ab_glyph` 0.2.33 (Apache-2.0), `svgtypes` 0.16.2,
   `rustybuzz` 0.20.1 (MIT; advances and kerning of the Google Sans Flex instances),
   `ab_glyph_rasterizer` 0.1.10 (Apache-2.0; glyph coverage), checked 19 Dec 2026.
 - No 70mai UI assets, fonts or sounds.

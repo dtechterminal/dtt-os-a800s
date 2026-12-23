@@ -1,6 +1,6 @@
 // The translated texts (part of build.rs, README "Languages"): reads `i18n/*.txt`, writes the
-// tables `src/i18n.rs` includes (`$OUT_DIR/texts.rs`), and says which characters every text
-// style needs for them.
+// tables `src/i18n.rs` includes (`$OUT_DIR/texts.rs`, and each language's texts deflated), and
+// says which characters every text style needs for each language.
 //
 // Hindi and Persian are shaped here, word by word: every syllable or letter form that comes out
 // gets one character of the private-use area, and one glyph per style it shows in. Their widths
@@ -24,7 +24,8 @@ const FA_WORDS: u32 = 0xec00;
 const END_WORDS: u32 = 0xf900;
 
 /// Styles that show names from outside the camera (phones, networks; `views::name` and the
-/// sanitised texts): they get the whole alphabets, not just the texts' letters.
+/// sanitised texts): they get whole alphabets, not just the texts' letters: the Latin ones in
+/// every language, the Russian one in Russian.
 const NAME_STYLES: &[&str] = &["Lead40", "Line26", "Line23"];
 /// Polish and Turkish letters outside Latin-1.
 const LATIN_EXT: &str = "ĄąĆćĘęĞğİıŁłŃńŚśŞşŹźŻż";
@@ -91,10 +92,26 @@ pub struct Built {
     /// The parts of Hindi (true) and Persian words by what they look like, and an example of each.
     parts: BTreeMap<(bool, Look), char>,
     sources: BTreeMap<char, Source>,
-    /// Per style: the characters its texts need, and the pairs that stand beside each other.
-    need: BTreeMap<&'static str, BTreeSet<char>>,
-    pairs: BTreeMap<&'static str, BTreeSet<(char, char)>>,
+    /// Per language (its index in `LANGUAGES`) and style: the characters its texts need, and the
+    /// pairs that stand beside each other. English's are there in every language.
+    need: BTreeMap<(usize, &'static str), BTreeSet<char>>,
+    pairs: BTreeMap<(usize, &'static str), BTreeSet<(char, char)>>,
     advances: HashMap<(&'static str, Source), f32>,
+}
+
+/// Writes `head` and `body` deflated as one zlib stream (its checksum guards them) into
+/// `out`/`file`, and returns the `Packed` item for it (`src/pack.rs`).
+pub fn packed(out: &Path, file: &str, head: &[u8], body: &[u8]) -> String {
+    use std::io::Write as _;
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    z.write_all(head).unwrap();
+    z.write_all(body).unwrap();
+    std::fs::write(out.join(file), z.finish().unwrap()).unwrap();
+    format!(
+        "    Packed {{ z: include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{file}\")), head: {}, body: {} }},\n",
+        head.len(),
+        body.len()
+    )
 }
 
 fn is_word(c: char) -> bool {
@@ -211,7 +228,7 @@ impl Built {
     /// and notes the characters that style needs.
     fn plan(&mut self) {
         let texts = self.texts.clone();
-        let mut seen: Vec<(&parse::Place, String, bool)> = Vec::new();
+        let mut seen: Vec<(usize, &parse::Place, String, bool)> = Vec::new();
         for (lang, (code, _)) in LANGUAGES.iter().enumerate() {
             for t in &texts.texts {
                 if lang > 0 && t.to[lang - 1].is_none() {
@@ -221,58 +238,50 @@ impl Built {
                 let mut args = t.places.iter().flat_map(|p| &p.1);
                 let digits = args.any(|a| a.contains(|c: char| c.is_ascii_digit() || c == '~'));
                 for (place, s) in texts.shown(t, lang, &mut |s| self.encode(s)) {
-                    seen.push((place, s, digits));
+                    seen.push((lang, place, s, digits));
                 }
             }
         }
-        for (place, s, digits) in seen {
+        for (lang, place, s, digits) in seen {
             let fits = place
                 .fonts
                 .iter()
                 .find(|f| place.lines > 1 || self.width(f, &s).round() as i32 <= place.room);
             let last = place.fonts.last().expect("a style");
             let style = self.style(fits.unwrap_or(last)).name;
-            let need = self.need.entry(style).or_default();
+            let need = self.need.entry((lang, style)).or_default();
             need.extend(s.chars());
             if digits {
                 need.extend('0'..='9');
             }
-            let pairs = self.pairs.entry(style).or_default();
+            let pairs = self.pairs.entry((lang, style)).or_default();
             pairs.extend(s.chars().zip(s.chars().skip(1)));
         }
-        let mut names: BTreeSet<char> = ('А'..='я').chain("Ёё".chars()).collect();
-        names.extend(LATIN_EXT.chars());
-        names.extend(
-            (0xa1..=0xff)
-                .filter(|c| *c != 0xad)
-                .filter_map(char::from_u32),
-        );
+        let ru = LANGUAGES.iter().position(|l| l.0 == "ru").expect("ru");
+        let mut names: BTreeSet<char> = LATIN_EXT.chars().collect();
+        names.extend(('À'..='ÿ').filter(|c| c.is_alphabetic()));
         for s in NAME_STYLES {
             let style = self.style(s).name;
-            self.need.entry(style).or_default().extend(&names);
+            self.need.entry((0, style)).or_default().extend(&names);
+            let cyrillic = self.need.entry((ru, style)).or_default();
+            cyrillic.extend(('А'..='я').chain("Ёё".chars()));
         }
         let style = self.style(LANGUAGE_STYLE).name;
         for (_, name) in LANGUAGES {
             let n = self.encode(name);
-            self.need.entry(style).or_default().extend(n.chars());
+            self.need.entry((0, style)).or_default().extend(n.chars());
+            let pairs = self.pairs.entry((0, style)).or_default();
+            pairs.extend(n.chars().zip(n.chars().skip(1)));
         }
     }
 
-    /// The ASCII characters style `name` needs.
-    pub fn ascii(&self, name: &str) -> Vec<char> {
-        let need = self.need.get(name).into_iter().flatten();
-        need.copied().filter(char::is_ascii).collect()
+    /// The characters style `name` needs for language `lang`.
+    pub fn needs(&self, lang: usize, name: &'static str) -> BTreeSet<char> {
+        self.need.get(&(lang, name)).cloned().unwrap_or_default()
     }
 
-    /// The other characters style `name` needs, each with what stands for it in the font.
-    pub fn others(&self, name: &str) -> Vec<(char, Source)> {
-        let need = self.need.get(name).into_iter().flatten();
-        need.filter(|c| !c.is_ascii())
-            .map(|c| (*c, self.source(*c)))
-            .collect()
-    }
-
-    fn source(&self, c: char) -> Source {
+    /// What character `c` stands for in the font.
+    pub fn source(&self, c: char) -> Source {
         let part = self.sources.get(&c).cloned();
         part.unwrap_or_else(|| (c.to_string(), None))
     }
@@ -417,12 +426,12 @@ impl Built {
         x
     }
 
-    /// Kerning of the pairs the texts have in style `name`, beyond printable ASCII and `°` `·`
-    /// (build.rs has those).
-    pub fn kerns(&mut self, name: &str) -> Vec<(char, char, f32)> {
+    /// Kerning of the pairs language `lang`'s texts have in style `name`, beyond printable ASCII
+    /// and `°` `·` (build.rs has those).
+    pub fn kerns(&mut self, lang: usize, name: &str) -> Vec<(char, char, f32)> {
         let name = self.style(name).name;
         let near = |c: char| c.is_ascii() || matches!(c, '°' | '·');
-        let pairs = self.pairs.get(name).cloned().unwrap_or_default();
+        let pairs = self.pairs.get(&(lang, name)).cloned().unwrap_or_default();
         pairs
             .into_iter()
             .filter(|(a, b)| !(near(*a) && near(*b)))
@@ -431,8 +440,9 @@ impl Built {
             .collect()
     }
 
-    /// `$OUT_DIR/texts.rs`: what `src/i18n.rs` includes.
-    pub fn tables(&mut self) -> String {
+    /// `$OUT_DIR/texts.rs`: what `src/i18n.rs` includes; the texts themselves go into `out` as
+    /// `<code>.texts`, deflated: where each text ends (`u16`, little endian), then the texts.
+    pub fn tables(&mut self, out: &Path) -> String {
         let mut keys: BTreeMap<u32, usize> = BTreeMap::new();
         for (i, t) in self.texts.texts.iter().enumerate() {
             let h = t.key.bytes().fold(0x811c_9dc5u32, |h, b| {
@@ -451,21 +461,18 @@ impl Built {
             keys.keys()
         )
         .unwrap();
-        rs.push_str("static TABLES: [Table; 7] = [\n");
+        rs.push_str("static TEXTS: [Packed; 7] = [\n");
         for (lang, (code, _)) in LANGUAGES[1..].iter().enumerate() {
             let mut text = String::new();
-            let mut at = vec![0];
+            let mut at: Vec<u8> = Vec::new();
             for i in keys.values() {
                 if let Some(s) = self.texts.texts[*i].to[lang].clone() {
                     text += &self.encode(&s);
                 }
-                at.push(u16::try_from(text.len()).expect("i18n: over 64 KiB of text"));
+                let end = u16::try_from(text.len()).expect("i18n: over 64 KiB of text");
+                at.extend(end.to_le_bytes());
             }
-            writeln!(
-                rs,
-                "    // {code}\n    Table {{ text: {text:?}, at: &{at:?} }},"
-            )
-            .unwrap();
+            rs += &packed(out, &format!("{code}.texts"), &at, text.as_bytes());
         }
         rs.push_str("];\n");
         let codes: Vec<&str> = LANGUAGES.iter().map(|l| l.0).collect();

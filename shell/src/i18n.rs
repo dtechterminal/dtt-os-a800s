@@ -2,9 +2,11 @@
 //!
 //! The English text in the code is the key: `tr("PHOTO")`, `trf("Card {0}%", &[&62])`,
 //! `trn(n, "{0} try left", "{0} tries left", &[])`. The translations, and where on the screen
-//! each text goes, are in `i18n/*.txt`; build.rs turns them into the tables here and
-//! pre-renders just the characters each style needs. A text without a translation stays
-//! English.
+//! each text goes, are in `i18n/*.txt`; build.rs turns them into tables and pre-renders just
+//! the characters each style needs. A text without a translation stays English.
+//!
+//! Only English is in the binary as it is used. [`set`] inflates the chosen language's texts and
+//! glyphs ([`crate::pack`]); if that fails the screens are in English.
 //!
 //! Hindi and Persian need shaping, which the camera cannot do: build.rs shapes their words and
 //! stores each syllable or letter form that comes out as one glyph under a private-use character,
@@ -15,10 +17,15 @@
 //! The language is per thread: the shell has one thread, and tests do not disturb each other.
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt::{Display, Write as _};
+use std::rc::Rc;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::assets::PACKS;
+use crate::pack::{Pack, Packed};
 
 /// A language of the camera's screens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -35,11 +42,39 @@ pub enum Lang {
     Fa,
 }
 
-/// One language's texts, in the order of `KEYS`: text `i` is `text[at[i]..at[i + 1]]`, empty
-/// when there is no translation.
+/// One language's texts, in the order of `KEYS`: text `i` ends at `ends[i]`, where the next one
+/// starts; it is empty when there is no translation.
 struct Table {
-    text: &'static str,
-    at: &'static [u16],
+    text: String,
+    ends: Vec<u16>,
+}
+
+impl Table {
+    /// Inflates and checks a language's texts; `None` when anything in them is wrong.
+    fn load(packed: &Packed) -> Option<Table> {
+        let (ends, text) = packed.inflate()?;
+        let (ends, _) = ends.as_chunks();
+        let t = Table {
+            text: String::from_utf8(text).ok()?,
+            ends: ends.iter().map(|e| u16::from_le_bytes(*e)).collect(),
+        };
+        let ok = t.ends.len() == KEYS.len() && (0..KEYS.len()).all(|i| t.get(i).is_some());
+        ok.then_some(t)
+    }
+
+    fn get(&self, i: usize) -> Option<&str> {
+        let from = i.checked_sub(1).map_or(0, |i| self.ends[i]);
+        self.text.get(from.into()..self.ends[i].into())
+    }
+}
+
+/// The texts of the languages used since the start (8 to 16 KB each). They stay: a `&'static
+/// str` from [`tr`] may be anywhere on the screen.
+static TABLES: [OnceLock<Option<Table>>; 7] = [const { OnceLock::new() }; 7];
+
+fn table(lang: Lang) -> Option<&'static Table> {
+    let i = (lang as usize).checked_sub(1)?;
+    TABLES[i].get_or_init(|| Table::load(&TEXTS[i])).as_ref()
 }
 
 /// How much room a text has at a place on the screen, and the styles to try there, the wanted
@@ -101,11 +136,37 @@ impl<'de> Deserialize<'de> for Lang {
 
 thread_local! {
     static LANG: Cell<Lang> = const { Cell::new(Lang::En) };
+    static PACK: RefCell<Option<Rc<Pack>>> = const { RefCell::new(None) };
 }
 
-/// Sets the language of the texts from now on.
-pub fn set(lang: Lang) {
-    LANG.set(lang);
+/// Sets the language of the texts from now on. Returns whether it is in use: when its data does
+/// not inflate, the texts are English.
+pub fn set(lang: Lang) -> bool {
+    if lang == self::lang() {
+        return true;
+    }
+    switch(lang, || Pack::load(&PACKS[(lang as usize).checked_sub(1)?]))
+}
+
+fn switch(lang: Lang, load: impl FnOnce() -> Option<Pack>) -> bool {
+    // The old glyphs go first: the heap never holds two languages'.
+    LANG.set(Lang::En);
+    PACK.set(None);
+    if lang == Lang::En {
+        return true;
+    }
+    let pack = table(lang).and_then(|_| load());
+    let ok = pack.is_some();
+    if ok {
+        PACK.set(pack.map(Rc::new));
+        LANG.set(lang);
+    }
+    ok
+}
+
+/// The glyphs of the language in use (`None` for English).
+pub fn pack() -> Option<Rc<Pack>> {
+    PACK.with_borrow(Clone::clone)
 }
 
 /// The language of the texts.
@@ -129,10 +190,9 @@ fn hash(parts: &[&str]) -> u32 {
 }
 
 fn lookup(h: u32) -> Option<&'static str> {
-    let t = &TABLES[(lang() as usize).checked_sub(1)?];
+    let t = table(lang())?;
     let i = KEYS.binary_search(&h).ok()?;
-    let s = &t.text[usize::from(t.at[i])..usize::from(t.at[i + 1])];
-    (!s.is_empty()).then_some(s)
+    t.get(i).filter(|s| !s.is_empty())
 }
 
 /// `text` in the user's language. Where one English word needs two translations, the key says

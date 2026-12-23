@@ -32,6 +32,9 @@ stockbridge = ["dep:stockbridge"]
 powerd = ["dep:powerd"]
 
 [dependencies]
+# Unpacks the chosen language's glyphs and texts (README "Languages"). Pure Rust backend, as in
+# camweb, which brings it into the camera's binary anyway.
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 libc = "0.2.191"
 # PNG writer for the simulator only.
 png = { version = "0.18.1", optional = true }
@@ -49,6 +52,8 @@ tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "
 ab_glyph = "0.2.33"
 # Coverage from the varied outlines (`build.rs` `raster_glyph`).
 ab_glyph_rasterizer = "0.1.10"
+# Packs the languages' glyphs and texts.
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 # Advances and GPOS kerning of the Google Sans Flex instances (Two dots styles).
 rustybuzz = "0.20.1"
 svgtypes = "0.16.2"

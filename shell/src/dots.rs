@@ -94,7 +94,7 @@ pub fn width(font: Font, s: &str) -> i32 {
 
 /// Fractional width (layouts that chain several runs, as the browser does).
 pub fn width_f(font: Font, s: &str) -> f32 {
-    let d = font.data();
+    let d = font.face();
     let mut x = 0.0;
     let mut prev = None;
     for ch in s.chars() {
@@ -190,7 +190,7 @@ pub fn fit(font: Font, s: &str, max_w: i32) -> String {
 /// Untrusted text (a phone's name) made safe for `font`: characters it cannot draw become `?`,
 /// no control or direction-override characters, at most `max` characters.
 pub fn sanitize(font: Font, s: &str, max: usize) -> String {
-    let d = font.data();
+    let d = font.face();
     let out: String = s
         .chars()
         .filter(|c| !c.is_control())

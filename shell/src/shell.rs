@@ -538,8 +538,7 @@ impl Shell {
         settings: Settings,
         settings_path: Option<PathBuf>,
     ) -> Shell {
-        i18n::set(settings.language);
-        Shell {
+        let mut shell = Shell {
             status: Status::default(),
             df: DisplayFile::default(),
             settings,
@@ -600,6 +599,20 @@ impl Shell {
             utc_offset_s: 0,
             boot: None,
             log: Vec::new(),
+        };
+        shell.use_language();
+        shell
+    }
+
+    /// Puts the texts into the language of the settings.
+    fn use_language(&mut self) {
+        let lang = self.settings.language;
+        if i18n::lang() != lang {
+            // A message keeps the words it was made with, and their glyphs go with the language.
+            self.stack.retain(|s| !matches!(s, Screen::Message { .. }));
+        }
+        if !i18n::set(lang) {
+            self.note(format!("language {}: damaged, using English", lang.code()));
         }
     }
 
@@ -2161,7 +2174,7 @@ impl Shell {
             Act::CycleLanguage => {
                 let all = Lang::ALL;
                 self.settings.language = all[(self.settings.language as usize + 1) % all.len()];
-                i18n::set(self.settings.language);
+                self.use_language();
                 self.save_settings();
             }
             Act::CycleScreenOff => {

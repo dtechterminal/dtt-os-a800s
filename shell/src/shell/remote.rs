@@ -13,7 +13,7 @@
 use serde_json::{Value, json};
 
 use super::{Now, Shell};
-use crate::i18n::{self, Lang};
+use crate::i18n::Lang;
 use crate::model::{DrivingKeys, DrivingView};
 
 fn error(code: &str, message: &str) -> Value {
@@ -81,7 +81,7 @@ impl Shell {
             return Err(error("internal", "the setting could not be saved"));
         }
         self.settings = next;
-        i18n::set(self.settings.language);
+        self.use_language();
         self.note(format!("socket: setting {id} {value}"));
         self.render();
         Ok(())

@@ -22,13 +22,14 @@
 //! coverage, concatenated) and `$OUT_DIR/assets.rs` (glyph, kerning and icon tables pointing into
 //! the blob, plus the `Font` and `Icon` enums).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use ab_glyph::{Font as _, FontRef, PxScale, ScaleFont as _, VariableFont as _};
 
 mod build_i18n;
+use build_i18n::parse::LANGUAGES;
 
 /// Latin-1 printable plus the punctuation the UI text uses.
 fn full_charset() -> Vec<char> {
@@ -383,11 +384,13 @@ fn main() {
         })
     });
     let mut texts = build_i18n::Built::new(&dir, styles.collect());
-    std::fs::write(out.join("texts.rs"), texts.tables()).unwrap();
+    std::fs::write(out.join("texts.rs"), texts.tables(&out)).unwrap();
 
     // ------------------------------------------------------------------ fonts
     let mut font_names = Vec::new();
     let mut font_items = String::new();
+    // Each other language's glyphs and kerning beyond English's, over all styles: tables, bitmaps.
+    let mut packs = vec![(Vec::<u8>::new(), Vec::<u8>::new()); LANGUAGES.len() - 1];
     for spec in FONTS {
         let bytes = std::fs::read(dir.join("assets/fonts").join(spec.file)).expect("font file");
         let mut font = FontRef::try_from_slice(&bytes).expect("font parse");
@@ -455,98 +458,129 @@ fn main() {
         } else {
             chars
         };
-        let mut sorted = chars.clone();
-        sorted.extend(texts.ascii(spec.name));
-        sorted.sort_unstable();
-        sorted.dedup();
-        // By character: the texts' other letters and words come last and may sort in between.
-        let mut glyphs: BTreeMap<char, String> = BTreeMap::new();
-        let mut advs: BTreeMap<char, f32> = BTreeMap::new();
+        // What the style always has: the interface's own set, and what the English texts need.
+        let mut base: BTreeSet<char> = chars.iter().copied().collect();
+        base.extend(texts.needs(0, spec.name));
         // Two dots styles: edge coverage lifted a little (γ 0.75), which brings the
         // pre-rendered text to the weight the boards show (measured against WebKit renders
         // of the Dots boards: smallest difference).
         let gamma = if spec.var.is_some() { 0.75 } else { 1.0 };
-        let mut entry = |ch: char, adv: f32, raster: Option<Raster>| {
-            let (x0, y0, w, hh, off, len) = match raster {
-                Some((x0, y0, w, hh, cov)) => {
-                    let buf: Vec<u8> = cov
-                        .iter()
-                        .map(|c| (c.clamp(0.0, 1.0).powf(gamma) * 255.0 + 0.5) as u8)
-                        .collect();
-                    let rle = rle_encode(&buf, w as usize);
-                    let off = blob.len();
-                    blob.extend_from_slice(&rle);
-                    (x0, y0, w, hh, off, rle.len())
-                }
-                None => (0, 0, 0, 0, 0, 0),
-            };
-            let line = format!(
-                "        Glyph {{ ch: {ch:?}, adv: {adv:.3}, x0: {x0}, y0: {y0}, w: {w}, h: {hh}, off: {off}, len: {len} }},\n",
-            );
-            glyphs.insert(ch, line);
-        };
-        for &ch in &sorted {
-            let (gid, adv) = if spec.var.is_some() {
-                let g = shape(&ch.to_string());
-                assert_eq!(
-                    g.len(),
-                    1,
-                    "{}: {:?} shapes to {} glyphs",
-                    spec.name,
-                    ch,
-                    g.len()
-                );
-                (ab_glyph::GlyphId(g[0].0), g[0].1)
-            } else {
-                let gid = font.glyph_id(ch);
-                (gid, sf.h_advance(gid))
-            };
-            if gid.0 == 0 && ch != ' ' {
-                panic!("font {} has no glyph for {:?}", spec.file, ch);
-            }
-            advs.insert(ch, adv);
-            let raster = raster_glyph(&font, gid, sf.h_scale_factor(), sf.v_scale_factor());
-            entry(ch, adv, raster);
-        }
-        for (ch, source) in texts.others(spec.name) {
-            if sorted.binary_search(&ch).is_err() {
-                let (adv, curves) = texts.shape(spec.name, &source);
-                entry(ch, adv, raster_curves(&curves));
-            }
-        }
-        // Kerning among printable ASCII and `°` `·` (the UI's own strings), sorted for binary
-        // search; one byte per character, 1/64 px.
-        let mut kerns: BTreeMap<(u32, u32), i16> = BTreeMap::new();
-        let ascii: Vec<char> = sorted
-            .iter()
-            .copied()
-            .filter(|c| c.is_ascii_graphic() || *c == ' ' || matches!(c, '°' | '·'))
-            .collect();
-        for &a in &ascii {
-            for &b in &ascii {
-                let k = if spec.var.is_some() {
-                    // No kerning across a space: WebKit shapes word by word.
-                    if a == ' ' || b == ' ' {
-                        continue;
-                    }
-                    let g = shape(&format!("{a}{b}"));
-                    if g.len() == 2 { g[0].1 - advs[&a] } else { 0.0 }
+        let own = |ch: char| ch.is_ascii() || chars.contains(&ch);
+        let glyph = |texts: &build_i18n::Built, ch: char| {
+            let (adv, raster) = if own(ch) {
+                let (gid, adv) = if spec.var.is_some() {
+                    let g = shape(&ch.to_string());
+                    let n = g.len();
+                    assert_eq!(n, 1, "{}: {ch:?} shapes to {n} glyphs", spec.name);
+                    (ab_glyph::GlyphId(g[0].0), g[0].1)
                 } else {
-                    sf.kern(font.glyph_id(a), font.glyph_id(b))
+                    let gid = font.glyph_id(ch);
+                    (gid, sf.h_advance(gid))
                 };
-                if k.abs() >= 0.5 {
-                    kerns.insert((a as u32, b as u32), (k * 64.0).round() as i16);
+                if gid.0 == 0 && ch != ' ' {
+                    panic!("font {} has no glyph for {:?}", spec.file, ch);
                 }
-            }
+                let (h, v) = (sf.h_scale_factor(), sf.v_scale_factor());
+                (adv, raster_glyph(&font, gid, h, v))
+            } else {
+                let (adv, curves) = texts.shape(spec.name, &texts.source(ch));
+                (adv, raster_curves(&curves))
+            };
+            // As it is written below, so a pack has the same number.
+            let adv: f32 = format!("{adv:.3}").parse().unwrap();
+            let (x0, y0, w, h, cov) = raster.unwrap_or_default();
+            let buf: Vec<u8> = cov
+                .iter()
+                .map(|c| (c.clamp(0.0, 1.0).powf(gamma) * 255.0 + 0.5) as u8)
+                .collect();
+            let rle = match w {
+                0 => Vec::new(),
+                w => rle_encode(&buf, w as usize),
+            };
+            (adv, [x0, y0, w as i32, h as i32], rle)
+        };
+        let mut glyphs = String::new();
+        for &ch in &base {
+            let (adv, [x0, y0, w, h], rle) = glyph(&texts, ch);
+            let (off, len) = (blob.len(), rle.len());
+            writeln!(
+                glyphs,
+                "        Glyph {{ ch: {ch:?}, adv: {adv:.3}, x0: {x0}, y0: {y0}, w: {w}, h: {h}, off: {off}, len: {len} }},",
+            )
+            .unwrap();
+            blob.extend_from_slice(&rle);
         }
-        if spec.var.is_some() {
-            for (a, b, k) in texts.kerns(spec.name) {
-                kerns.insert((a as u32, b as u32), (k * 64.0).round() as i16);
+        // Kerning in 1/64 px among printable ASCII and `°` `·` (the UI's own strings), for the
+        // pairs with a character of `new` in them; and the texts' other pairs.
+        let near = |c: &char| c.is_ascii_graphic() || *c == ' ' || matches!(c, '°' | '·');
+        let kerns =
+            |texts: &mut build_i18n::Built, lang, set: &BTreeSet<char>, new: &BTreeSet<char>| {
+                let mut kerns: BTreeMap<(u32, u32), i16> = BTreeMap::new();
+                let ascii: Vec<char> = set.iter().copied().filter(near).collect();
+                let adv: BTreeMap<char, f32> = match spec.var {
+                    Some(_) => ascii
+                        .iter()
+                        .map(|c| (*c, shape(&c.to_string())[0].1))
+                        .collect(),
+                    None => BTreeMap::new(),
+                };
+                for &a in &ascii {
+                    for &b in &ascii {
+                        if !new.contains(&a) && !new.contains(&b) {
+                            continue;
+                        }
+                        let k = if spec.var.is_some() {
+                            // No kerning across a space: WebKit shapes word by word.
+                            if a == ' ' || b == ' ' {
+                                continue;
+                            }
+                            let g = shape(&format!("{a}{b}"));
+                            if g.len() == 2 { g[0].1 - adv[&a] } else { 0.0 }
+                        } else {
+                            sf.kern(font.glyph_id(a), font.glyph_id(b))
+                        };
+                        if k.abs() >= 0.5 {
+                            kerns.insert((a as u32, b as u32), (k * 64.0).round() as i16);
+                        }
+                    }
+                }
+                if spec.var.is_some() {
+                    for (a, b, k) in texts.kerns(lang, spec.name) {
+                        kerns.insert((a as u32, b as u32), (k * 64.0).round() as i16);
+                    }
+                }
+                kerns
+            };
+        let always = kerns(&mut texts, 0, &base, &base);
+        // What each language needs beside that, into its pack (`src/pack.rs` reads it).
+        for (i, pack) in packs.iter_mut().enumerate() {
+            let need = texts.needs(i + 1, spec.name);
+            let more: BTreeSet<char> = need.difference(&base).copied().collect();
+            let mut pairs = kerns(&mut texts, i + 1, &(&base | &more), &more);
+            pairs.retain(|pair, _| !always.contains_key(pair));
+            let u16_of = |n: usize| u16::try_from(n).expect("a pack's numbers have 16 bits");
+            let head = &mut pack.0;
+            head.extend(u16_of(more.len()).to_le_bytes());
+            head.extend(u16_of(pairs.len()).to_le_bytes());
+            for &ch in &more {
+                let (adv, place, rle) = glyph(&texts, ch);
+                head.extend(u16_of(ch as usize).to_le_bytes());
+                head.extend(adv.to_le_bytes());
+                for n in place {
+                    head.extend(i16::try_from(n).unwrap().to_le_bytes());
+                }
+                head.extend(u16_of(rle.len()).to_le_bytes());
+                pack.1.extend(rle);
+            }
+            for ((a, b), k) in pairs {
+                head.extend(u16_of(a as usize).to_le_bytes());
+                head.extend(u16_of(b as usize).to_le_bytes());
+                head.extend(k.to_le_bytes());
             }
         }
         let table = |far: bool| {
             let ty = if far { "FarKern" } else { "Kern" };
-            kerns
+            always
                 .iter()
                 .filter(|((a, b), _)| (*a > 0xff || *b > 0xff) == far)
                 .map(|((a, b), k)| format!("        {ty} {{ a: {a}, b: {b}, k: {k} }},\n"))
@@ -559,7 +593,7 @@ fn main() {
             sf.ascent(),
             sf.descent(),
             track,
-            glyphs.into_values().collect::<String>(),
+            glyphs,
             table(false),
             table(true)
         )
@@ -574,6 +608,15 @@ fn main() {
     rs.push_str("}\n\n");
     rs.push_str("/// Font tables, in `Font` order.\npub static FONT_DATA: &[FontData] = &[\n");
     rs.push_str(&font_items);
+    rs.push_str("];\n\n");
+
+    rs.push_str(
+        "/// What the other languages need beside that, in `Lang::ALL` order from the second.\n",
+    );
+    rs.push_str("pub static PACKS: [Packed; 7] = [\n");
+    for ((code, _), (head, bits)) in LANGUAGES[1..].iter().zip(&packs) {
+        rs += &build_i18n::packed(&out, &format!("{code}.glyphs"), head, bits);
+    }
     rs.push_str("];\n\n");
 
     // ------------------------------------------------------------------ icons

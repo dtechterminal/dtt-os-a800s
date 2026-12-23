@@ -215,6 +215,40 @@ fn every_text_fits_its_places_in_every_language() {
     );
 }
 
+/// The characters only one language's pack has go with it, and the menu draws every language's
+/// name in all of them.
+#[test]
+fn one_language_is_loaded_at_a_time() {
+    use crate::assets::Font;
+    let has = |s: &str| text::covers(Font::Lead40, s);
+    let mut last = std::rc::Weak::new();
+    for l in Lang::ALL.into_iter().chain([Lang::Ru, Lang::En]) {
+        assert!(set(l), "{l:?}");
+        assert_eq!(lang(), l);
+        assert_eq!(last.strong_count(), 0, "{l:?}: the pack before is dropped");
+        assert_eq!(pack().is_some(), l != Lang::En);
+        last = pack().map_or_else(std::rc::Weak::new, |p| std::rc::Rc::downgrade(&p));
+        assert_eq!(has("Телефон Анны"), l == Lang::Ru, "{l:?}");
+        assert!(has("José, Łukasz, Işıl"), "{l:?}");
+        for n in Lang::ALL {
+            assert!(text::covers(Font::Line23, n.name()), "{l:?}: {n:?}");
+        }
+    }
+}
+
+#[test]
+fn a_language_that_does_not_inflate_is_english() {
+    set(Lang::Ru);
+    let bad = Packed {
+        z: &[0x78, 0xda, 1, 2, 3],
+        ..PACKS[0]
+    };
+    assert!(!switch(Lang::Hi, || Pack::load(&bad)));
+    assert_eq!((lang(), tr("PHOTO")), (Lang::En, "PHOTO"));
+    assert!(pack().is_none() && Table::load(&bad).is_none());
+    assert!(set(Lang::Hi) && tr("PHOTO") != "PHOTO");
+}
+
 #[test]
 fn plurals() {
     let f = |l, n| plural(l, n);

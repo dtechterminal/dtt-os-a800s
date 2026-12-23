@@ -721,8 +721,8 @@ pub struct BenchResult {
 
 /// Drives for `seconds` with GPS at 5 Hz (the shell samples it once a second), the recorder
 /// recording, a heat step change every 5 minutes and one menu visit a minute.
-pub fn bench(seconds: u64, format: PixelFormat) -> BenchResult {
-    let mut sim = Sim::new(format, Settings::default());
+pub fn bench(seconds: u64, format: PixelFormat, settings: Settings) -> BenchResult {
+    let mut sim = Sim::new(format, settings);
     let base = json!({
         "recording": {"state": "recording", "mode": "normal", "audio": true, "since": "2026-12-18T08:58:37Z"},
         "cameras": {"front": {"state": "ok", "resolution": "2160p"}, "rear": {"state": "ok", "resolution": "1080p"}},
@@ -1377,7 +1377,7 @@ mod tests {
 
     #[test]
     fn driving_redraws_once_a_second_at_most() {
-        let r = bench(120, PixelFormat::Argb4444);
+        let r = bench(120, PixelFormat::Argb4444, Settings::default());
         // Status at 5 Hz, but the overlay changes at most once a second, plus the key presses.
         assert!(r.updates >= 600);
         assert!(r.frames <= 120 + 2 * 6 + 10, "{r:?}");
