@@ -77,6 +77,8 @@ android {
         sourceCompatibility = v
         targetCompatibility = v
     }
+    // The language can be chosen in the app: a bundle must carry all of them.
+    bundle { language { enableSplit = false } }
     buildFeatures {
         compose = true
         buildConfig = true
