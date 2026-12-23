@@ -136,8 +136,9 @@ If you depend on one of these today, stay on stock for now.
 ### 🚨 Speed-camera alerts in English and Hindi
 - The camera speaks through its own speaker, early enough to slow down gently, then at 200, 100 and
   10 m, and shows the distance on screen. Your music and your car's audio are never touched.
-- The phone keeps the list current (India: [netbus.in](https://netbus.in) plus OpenStreetMap) and
-  sends it to the camera only when it changes ([speedcam/README.md](speedcam/README.md),
+- Warns when you are over a camera's limit, and reminds you to take a break if you want it to.
+- Pick your countries: India from [netbus.in](https://netbus.in), the others from OpenStreetMap
+  ([tools/speedcamgen](tools/speedcamgen/README.md)). The phone keeps the list current and sends it to the camera only when it changes ([speedcam/README.md](speedcam/README.md),
   [voice/README.md](voice/README.md)).
 
 ### 🎞️ A library that finds the clip

@@ -2,7 +2,7 @@
 
 `speedcamd` tells the driver about speed cameras ahead, through the camera's own speaker, early
 enough to slow down gently, and again at 200, 100 and 10 metres. The paired phone fetches the
-camera list (for India from netbus.in, plus OSM), converts it and pushes it to camweb whenever it
+camera list (India from netbus.in, other countries from OpenStreetMap, tools/speedcamgen/README.md), converts it and pushes it to camweb whenever it
 changes (API.md §18); speedcamd reads what camweb stored. The screen shows the distance
 (shell/README.md, "Speed camera ahead").
 
@@ -47,9 +47,16 @@ Source: `src/engine.rs` (pure, tested with synthetic tracks), `src/index.rs`, `s
 - **Ahead.** A camera counts when, for two fixes in a row: it is in front (bearing to it within
   30° of the course, or any bearing inside 60 m), within a lateral corridor of 30 m + 5° of the
   distance, closing at least half the speed over the last 0.9 s or more, and, when the list gives
-  a bearing and it is not bidirectional, enforcing traffic heading within 45° of our course.
+  a bearing, enforcing traffic heading within 45° of our course (for a bidirectional camera,
+  the bearing or its opposite: a camera on the road we cross is not ours) and not on a road beside
+  ours (next point).
   It is dropped after 3 misses. Only the nearest such camera is announced; cameras within 60 m of
   it share its callouts (pairs on one pole, both carriageways).
+- **On our road** (`off_road_m`), when the list gives a bearing. A road that leaves the car at its
+  course and passes the camera at the camera's bearing shows the camera between those two angles; what
+  is outside them is a sideways offset. Smoothed over the fixes, more than 28 m + 2% of the distance
+  is another road. So a parallel road is told from a bend, which the course alone cannot. Within 60 m
+  of the camera it is not asked.
 - **Passed.** Distance more than 50 m above the closest seen, growing by 15 m for two fixes, or
   behind us beyond 15 m. A passed camera is ignored until it is more than 300 m away or the car
   turns round (over 135°) with it ahead again.
@@ -65,6 +72,17 @@ Source: `src/engine.rs` (pure, tested with synthetic tracks), `src/index.rs`, `s
 - **Callouts**: 200 m (if more than 140 m are left), 100 m (if more than 60 m), 10 m (if not yet
   5 m past), once each per pass. When one is due, larger ones not yet said are skipped. They wait
   for a previous sound to end only briefly (1.5 s, 0.3 s for 10 m), else they are skipped.
+- **Too fast** (`speedcam_overspeed`, on by default). From where the early warning is due (at
+  least 200 m) until the camera is passed, when the list has its limit: two fixes above the limit
+  plus the tolerance (`speedcam_overspeed_tolerance`, default 5 km/h) turn the screen's badge red
+  with the limit; 2 km/h below ends it. Said once per pass, after the 200 or 100 m callout, or alone
+  when nothing else is due. The speed is the GPS speed, not the speedometer's (which reads a little
+  high). It is about cameras only: the limits of other roads are not known here.
+- **Rest reminder** (`src/rest.rs`, `speedcam_rest_reminder`, off by default). After 90, 120 or 180
+  minutes of driving: "take a break", 60 s on the screen, again every 30 minutes. A pause up to 2
+  minutes counts as driving; 15 minutes without driving start the count again. It waits while a camera
+  is ahead. It needs no list and works with alerts off. The count is in memory only: a camera that
+  loses power with the ignition starts from zero, also after a short stop.
 - **GPS.** No fix, a void fix or a missing position: nothing is announced; 10 s without a valid fix
   forgets everything. Time is the process's monotonic clock, so an unset or jumping wall clock
   does not matter. The mux connection is dropped while there is nothing to do.
@@ -72,12 +90,15 @@ Source: `src/engine.rs` (pure, tested with synthetic tracks), `src/index.rs`, `s
 ### Trade-offs
 
 - **Parallel roads, service roads.** A camera watching the other direction is never announced
-  when the list gives its bearing. One beside a parallel road in the same direction is the weak
-  case: the corridor widens with distance (so a camera ahead on our own road is not lost to GPS
-  error far out), so a camera on a road 40 m to the side is inside it beyond about 115 m. Its early
-  warning and 200 m callout can be said; closer in it leaves the corridor and the 100 and 10 m
-  callouts are not. A narrower far corridor would miss real cameras on curving approaches; the
-  owner can turn off types that cause this most (`speedcam_types`).
+  when the list gives its bearing, and one beside a parallel road 45 m away or more is not either
+  (`tests/drives.rs`, with 3 m of GPS noise). A road nearer than about 30 m (a service road, the
+  local lanes of a motorway) cannot be told apart. A camera without a bearing (4 of 91 in Estonia, 19 of 284 in
+  Slovenia, most of India's government records) has only the old corridor, which widens with distance: on a road 40 m to the side it is
+  inside beyond about 115 m, so its early warning and 200 m callout can be said and the 100 and 10 m
+  ones are not. The owner can turn off types that cause this most (`speedcam_types`).
+- **Section control.** Each end (or each camera the map has) is announced as an average-speed camera with
+  its limit. The average over the section is not measured, and nothing is said inside it.
+- **Red-light cameras** are announced like the others, also at a green light: the camera cannot see it.
 - **Flyovers and underpasses.** GPS has no usable height here, so a camera on the road below or
   above, in the same direction, is announced. Asking for a bearing in the list is the main defence;
   the alternative (map matching) needs a road map on the camera.
@@ -213,7 +234,8 @@ The early warning's parts are joined in the pack's `order` (`speech::clips_in`):
 "Speed camera ahead" "in 450 metres." "Speed limit 60."; Hindi, distance first, "साढ़े चार सौ
 मीटर आगे" "स्पीड कैमरा।" "स्पीड लिमिट साठ।".
 Without a pack, a chime: two tones for the early warning and 200/100 m, three short beeps for
-10 m.
+10 m. A pack without `sc_over_limit` or `sc_rest` (the two optional clips) gives high-low-high-low for
+too fast and three falling tones for the rest reminder.
 
 ## Files, settings, feed
 
@@ -231,7 +253,7 @@ problem report), plus the first failure of each kind. Nothing goes to the activi
 recorderd's signed evidence log, and an alert is not evidence of anything recorded. Nothing goes
 to the card.
 
-**Idle.** No helper processes. Two threads: main and GPS. With no list or alerts off it holds no
+**Idle.** No helper processes. Two threads: main and GPS. With no list or alerts off, and no rest reminder, it holds no
 GPS connection, the GPS thread is parked, the voice pack is not loaded, and the main thread
 sleeps in `poll` until the 5 s file check or a feed client. With a list but no fix it is
 connected to the mux and the GPS thread reads its lines; the main thread is woken only by the
@@ -242,7 +264,11 @@ first fix. While driving: one fix every 0.4 to 0.5 s (2 Hz with cardv; of record
 limit, 25 KB for the 1,244 netbus.in cameras of today. Plus the voice pack while alerts are on
 (about 0.55 MB) and a few hundred KB for one sentence.
 
-Measured 20 Dec 2026 under qemu-system-arm (Cortex-A7, the emulator kernel, the release `dtt`
+The matching, the too-fast warning and the rest reminder add 16 bytes per tracked camera (a handful at a
+time), under 100 bytes for the clock, and a few comparisons per fix. With the rest reminder on and
+no list, the GPS connection and the voice pack (0.55 MB) are held too.
+
+Measured 20 Dec 2026, before those, under qemu-system-arm (Cortex-A7, the emulator kernel, the release `dtt`
 multicall binary from the slot's ramfs; `/proc/PID/status`):
 
 | State | VmSize (VSZ) | VmRSS | RssAnon | CPU |
@@ -301,11 +327,12 @@ Expected log (host run with the English pack; times ±0.5 s):
 speedcamd: bench run: 103 fixes over 51.0 s, 1 track camera(s) through cardv, lowest volume (lab)
 speedcamd: voice pack English · Kokoro Heart (1ec32ff5…)
 speedcamd: sim 26.5 s: say "speed_fixed ahead, in 350 m, limit 60" at 364 m, 100 km/h, 4.5 s of speech: played (-33 dB)
+speedcamd: sim 31.0 s: say "over the limit" at 241 m, 91 km/h, 0.4 s of speech: played (-33 dB)
 speedcamd: sim 32.5 s: say "200 m" at 205 m, 85 km/h, 1.7 s of speech: played (-33 dB)
 speedcamd: sim 37.0 s: say "100 m" at 111 m, 65 km/h, 1.8 s of speech: played (-33 dB)
 speedcamd: sim 42.5 s: say "10 m" at 18 m, 60 km/h, 0.8 s of speech: played (-33 dB)
 speedcamd: sim 44.5 s: passed a speed_fixed camera (closest 1 m)
-speedcamd: bench run done: 4 announcement(s) played
+speedcamd: bench run done: 5 announcement(s) played
 ```
 
 Without a voice pack the early warning is the chime at about 300 m (sim 28 s). Without

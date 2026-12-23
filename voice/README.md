@@ -31,6 +31,10 @@ A separate clip set for speedcamd (speedcam/README.md): `speedcam/catalog.toml` 
 app carries both and pushes the one the owner picks (*Settings › Speed cameras › Alert voice*) with
 `PUT /api/v1/speedcams/voice` (API.md §18.2). Every voicegen command takes `--set speedcam`:
 
+`sc_over_limit` and `sc_rest` are `optional = true` in the catalogue: a pack without them still
+works (the camera chimes instead), and `render`, `check` and `pack` skip them where a language has no
+text or clip. The packs here do not have them yet.
+
 ```sh
 cargo run -p voicegen -- render --set speedcam --import DIR --label kokoro-82m:af_heart:speed1 --lang en
 cargo run -p voicegen -- render --set speedcam --import DIR --label kokoro-82m:hf_alpha:speed1.1 --lang hi

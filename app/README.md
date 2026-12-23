@@ -776,7 +776,23 @@ along the polyline with 3–5 m of smooth noise (unit test: every fix within 5 m
 `phone/src/main/kotlin/dtt/a800s/speedcam/`. The camera speaks speed-camera alerts from a list
 the phone gives it (contract `dtt-speedcams` v1, `PUT /api/v1/speedcams`, feature `speedcams`).
 
-**Source.** netbus.in has no API; it links static files under
+**Countries** (`WorldSpeedcams`, `CountryLists`, `ui/settings/SpeedcamCountries.kt`). Settings › Speed
+cameras › Countries: any number of countries, the first pick being the SIM's country, else the network's,
+else the language's region (never the position; a phone that already had netbus's list keeps India).
+India comes from netbus.in as below, and alone it is sent exactly as before. Every other country is a
+file made from OpenStreetMap by `tools/speedcamgen` on the branch `speedcam-data` of
+`BuildConfig.UPDATE_REPO`, read from `raw.githubusercontent.com`: `index.json` conditionally, on the same
+schedule and backoff as netbus.in, then the `<CC>.json` of the chosen countries whose `sha256` changed.
+GitHub learns the country codes, nothing else. Until the owner publishes that branch the page says that
+the lists are not published yet. With India not chosen nothing is asked of netbus.in.
+
+The lists of all chosen countries become one document (`files/speedcams/world/`). The camera holds 50,000
+cameras (about 1.2 MB gzipped, under its 2 MB): the phone's own country goes first, whole, then the
+countries whose cameras lie nearest to it, and of the first that does not fit the cameras nearest to
+home; the page says which country is sent in part or left out. OpenStreetMap had 79,918 speed cameras in
+the whole world on 23 Dec 2026, so only several large countries together can reach the limit.
+
+**netbus.in** has no API; it links static files under
 `https://netbus.in/drive-data/enforcement/`: `attribution.json` (dates, per-layer licences and
 counts, and `runtime_suppression.osm_ids_superseded_by_govt`), `cameras_govt_verified.json` and
 `cameras_osm.json` (header plus `records`: `id, lat, lon, type, speed_limit_kmh, bearing,
@@ -830,7 +846,8 @@ then says to update the camera, and the camera keeps its pack. Passing errors ar
 10 min; a refused list is shown, not retried.
 
 **Settings.** Settings › Speed cameras shows the camera's `speedcam_*` settings from its schema
-(alerts, volume as a stepped slider, *Speak alerts with the speaker off*, which cameras), the phone's *Other cameras* switch, *Alert
+(alerts, volume as a stepped slider, *Speak alerts with the speaker off*, which cameras, *Warn when too
+fast* and its tolerance, *Break reminder*), the phone's *Other cameras* switch, *Alert
 voice* (English or हिन्दी, the pack's label, then what the camera has: "On the camera: English ·
 Kokoro Heart"), the netbus list (count, date, last check, *Check now*), what the camera holds, and the credits. Changing those settings goes through S9's
 check like every camera setting; `SettingGate.HARMLESS_GATED` in `ui/common/UserGate.kt` is the

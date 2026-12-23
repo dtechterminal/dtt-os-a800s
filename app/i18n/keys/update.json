@@ -14,8 +14,6 @@
  "Camera update ready: DTT Dashcam {0}": "UpdateNotifications.kt",
  "Camera update rolled back": "UpdateNotifications.kt",
  "Camera updated": "UpdateNotifications.kt",
- "Checked {0}": "UpdateCards.kt",
- "Checking…": "UpdateCards.kt",
  "Clips are being saved to the phone": "UpdateRules.kt",
  "Couldn't reach GitHub": "UpdateCards.kt",
  "Couldn't reach GitHub · last seen {0}": "UpdateCards.kt",

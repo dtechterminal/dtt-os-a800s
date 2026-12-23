@@ -2,6 +2,7 @@
 //! Values with no source are left out, never made up (README "Two dots", "Hidden for now").
 
 use crate::assets::Font;
+use crate::badges::Badge;
 use crate::dots::{
     self, Band, BandGround, Body, Cam, Cams, Column, Keys, Lead, Page, Right, Tone, key, key_tone,
 };
@@ -412,12 +413,12 @@ impl Shell {
                 // Stopped near a camera (a red light before it, a jam): the badge stays. Live
                 // view: bottom left above the tape band, clear of the rear picture (x 586 on).
                 // Trip board: top right, beside THIS TRIP and above the tape's labels.
-                if let Some(d) = self.speedcam_distance() {
+                if let Some(b) = self.badge() {
                     if live {
-                        dots::speedcam_badge(&mut out, dots::MARGIN, STOPPED_BADGE_Y, d);
+                        b.draw(&mut out, dots::MARGIN, STOPPED_BADGE_Y);
                     } else {
-                        let x = crate::gfx::W - dots::MARGIN - dots::speedcam_badge_w(d);
-                        dots::speedcam_badge(&mut out, x, STOPPED_TRIP_BADGE_Y, d);
+                        let x = crate::gfx::W - dots::MARGIN - b.w();
+                        b.draw(&mut out, x, STOPPED_TRIP_BADGE_Y);
                     }
                 }
                 (out, bg)
@@ -541,7 +542,7 @@ impl Shell {
     }
 
     fn moving_view(&self) -> (Vec<Widget>, Rgba) {
-        let cam = self.speedcam_distance();
+        let cam = self.badge();
         // Clock and Speed: a camera ahead takes the note's place and, when shown, the key row's
         // (both views are full above it; the keys keep saving).
         let keys = if cam.is_some() {
@@ -567,13 +568,13 @@ impl Shell {
                 let mut out = dots::live_view(&v);
                 // Bottom left, clear of the rear picture in the corner; above the key row
                 // when it shows (the rear picture is then above it on the right).
-                if let Some(d) = cam {
+                if let Some(b) = cam {
                     let y = if over_keys {
                         dots::BADGE_OVER_KEYS_Y
                     } else {
                         dots::KEYS_Y
                     };
-                    dots::speedcam_badge(&mut out, dots::MARGIN, y, d);
+                    b.draw(&mut out, dots::MARGIN, y);
                 }
                 (out, Rgba::CLEAR)
             }
@@ -590,8 +591,8 @@ impl Shell {
                     },
                     keys,
                 });
-                if let Some(d) = cam {
-                    centred_badge(&mut out, d);
+                if let Some(b) = cam {
+                    centred_badge(&mut out, b);
                 }
                 (out, dots::GROUND)
             }
@@ -613,8 +614,8 @@ impl Shell {
                     keys,
                 };
                 let mut out = dots::speed_view(&v);
-                if let Some(d) = cam {
-                    centred_badge(&mut out, d);
+                if let Some(b) = cam {
+                    centred_badge(&mut out, b);
                 }
                 (out, dots::GROUND)
             }
@@ -622,11 +623,10 @@ impl Shell {
         }
     }
 
-    /// Distance to the speed camera ahead, metres, while speedcamd reports one (its feed only
-    /// does within 1 km and while alerts are on).
-    fn speedcam_distance(&self) -> Option<u32> {
-        let s = self.status.speedcam.as_ref().filter(|s| s.enabled)?;
-        s.alert.as_ref().map(|a| a.distance_m)
+    /// The speed camera ahead (speedcamd's feed only has one within 1 km and while alerts are
+    /// on), or its rest reminder.
+    fn badge(&self) -> Option<Badge> {
+        Badge::of(self.status.speedcam.as_ref()?, self.settings.speed_unit)
     }
 
     // -------------------------------------------------------------- signals
@@ -1781,12 +1781,11 @@ const STOPPED_BADGE_Y: i32 = 340 - 12 - dots::BADGE_H;
 /// it ends at 184, above the tape's SAVED label (about 196).
 const STOPPED_TRIP_BADGE_Y: i32 = 72 + 16;
 
-/// The speed-camera badge centred near the bottom (Clock and Speed views), 12 pixels up:
+/// The badge centred near the bottom (Clock and Speed views), 12 pixels up:
 /// below the Speed view's digits, which reach down to about 395.
-fn centred_badge(out: &mut Vec<Widget>, distance_m: u32) {
-    let w = dots::speedcam_badge_w(distance_m);
+fn centred_badge(out: &mut Vec<Widget>, b: Badge) {
     let y = crate::gfx::H - 12 - dots::BADGE_H;
-    dots::speedcam_badge(out, (crate::gfx::W - w) / 2, y, distance_m);
+    b.draw(out, (crate::gfx::W - b.w()) / 2, y);
 }
 
 #[cfg(test)]

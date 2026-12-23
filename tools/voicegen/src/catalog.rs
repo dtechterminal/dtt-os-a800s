@@ -59,6 +59,16 @@ impl Set {
             Set::Speedcam => dtt_core::speedcams::VOICE_CLIPS,
         }
     }
+
+    /// Clips the camera plays when a pack has them and does without (a chime) when not: marked
+    /// `optional = true` in the catalogue.
+    #[cfg(test)]
+    pub fn optional(self) -> &'static [&'static str] {
+        match self {
+            Set::Main => &[],
+            Set::Speedcam => dtt_core::speedcams::OPTIONAL_VOICE_CLIPS,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -100,7 +110,12 @@ pub struct Clip {
     pub group: String,
     pub level: String,
     pub en: String,
+    #[serde(default)]
     pub hi: String,
+    /// The camera takes a pack without it: a language may have no text for it yet, and a clip
+    /// that is not rendered is left out of the pack.
+    #[serde(default)]
+    pub optional: bool,
 }
 
 impl Clip {
@@ -193,6 +208,9 @@ impl Catalog {
             }
             for lang in LANGS {
                 let t = c.text(lang);
+                if c.optional && t.is_empty() {
+                    continue;
+                }
                 if t.trim().is_empty() || t.trim() != t {
                     return Err(format!(
                         "{}: {lang} text is empty or has outer spaces",
@@ -274,9 +292,13 @@ mod tests {
     #[test]
     fn speedcam_catalogue_is_the_speedcam_required_clips() {
         let c = Catalog::parse_set(SPEEDCAM, Set::Speedcam).unwrap();
-        let ours: BTreeSet<&str> = c.clips.iter().map(|x| x.id.as_str()).collect();
-        let camera: BTreeSet<&str> = Set::Speedcam.required().iter().copied().collect();
-        assert_eq!(ours, camera);
+        let ids = |optional: bool| -> BTreeSet<&str> {
+            let of = c.clips.iter().filter(|x| x.optional == optional);
+            of.map(|x| x.id.as_str()).collect()
+        };
+        let camera = |l: &'static [&'static str]| l.iter().copied().collect::<BTreeSet<&str>>();
+        assert_eq!(ids(false), camera(Set::Speedcam.required()));
+        assert_eq!(ids(true), camera(Set::Speedcam.optional()));
         assert!(c.clips.iter().all(|x| x.group == "speedcam"));
         // The two sets do not mix.
         assert!(Catalog::parse_set(SPEEDCAM, Set::Main).is_err());

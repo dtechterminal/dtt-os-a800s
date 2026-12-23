@@ -169,6 +169,9 @@ pub struct SpeedcamAlert {
     /// The limit there, when the list has one.
     #[serde(default)]
     pub limit_kmh: Option<u32>,
+    /// The car is over that limit by more than the set tolerance.
+    #[serde(default)]
+    pub over: bool,
 }
 
 /// `speedcam` section (speedcamd, `/tmp/speedcam.sock`).
@@ -179,6 +182,8 @@ pub struct Speedcam {
     pub enabled: bool,
     /// The nearest camera ahead within 1 km, while one is.
     pub alert: Option<SpeedcamAlert>,
+    /// Minutes driven, while the rest reminder is to be shown.
+    pub rest_min: Option<u32>,
 }
 
 /// Every status section the display uses.

@@ -33,6 +33,10 @@ fun LicencesScreen(speedcams: NetbusRefresher, onBack: () -> Unit) {
             sources.map { it.name.removePrefix("netbus.in ").replaceFirstChar { c -> c.uppercase() } to credit(it) },
         )
         Group(
+            tr("Speed cameras outside India"), null,
+            listOf("OpenStreetMap" to tr("© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.")),
+        )
+        Group(
             tr("Maps"),
             null,
             listOf(

@@ -173,6 +173,9 @@ fn render(root: &Path, o: &Opts) -> Result<(), String> {
             if o.only.as_ref().is_some_and(|ids| !ids.contains(&c.id)) {
                 continue;
             }
+            if c.optional && c.text(lang).is_empty() {
+                continue;
+            }
             let key = key_of(&source, lang, rate, c.text(lang));
             if man
                 .clips
@@ -291,6 +294,7 @@ fn save(root: &Path, set: Set, man: &Manifest) -> Result<(), String> {
 fn check(root: &Path, set: Set, langs: &[String], allow_missing: bool) -> Result<(), String> {
     let (cat, man) = load(root, set)?;
     let (mut missing, mut problems) = (Vec::new(), Vec::new());
+    let mut optional = 0;
     if !man.clips.is_empty() && man.format != FORMAT {
         problems.push(format!("manifest format {} is not {FORMAT}", man.format));
     }
@@ -298,6 +302,10 @@ fn check(root: &Path, set: Set, langs: &[String], allow_missing: bool) -> Result
         let lang = lang.as_str();
         for c in &cat.clips {
             let Some(e) = man.clips.get(lang).and_then(|m| m.get(&c.id)) else {
+                if c.optional {
+                    optional += 1;
+                    continue;
+                }
                 missing.push(format!("{lang}/{}", c.id));
                 continue;
             };
@@ -338,7 +346,10 @@ fn check(root: &Path, set: Set, langs: &[String], allow_missing: bool) -> Result
             }
         }
     }
-    let total = cat.clips.len() * langs.len();
+    if optional > 0 {
+        eprintln!("{optional} optional clips not rendered (the camera chimes instead)");
+    }
+    let total = cat.clips.len() * langs.len() - optional;
     eprintln!(
         "{} of {total} clips present, {} missing, {} problems",
         total - missing.len(),
@@ -384,7 +395,10 @@ fn pack(root: &Path, set: Set, langs: &[String]) -> Result<(), String> {
         let entries = &man.clips[lang.as_str()];
         let mut clips = Vec::with_capacity(cat.clips.len());
         for c in &cat.clips {
-            let e = &entries[&c.id];
+            let Some(e) = entries.get(&c.id) else {
+                // Only an optional clip can be missing here (`check` above).
+                continue;
+            };
             let wav = std::fs::read(root.join(set.clips_dir()).join(&e.file))
                 .map_err(|e| e.to_string())?;
             clips.push((c.id.clone(), wav));

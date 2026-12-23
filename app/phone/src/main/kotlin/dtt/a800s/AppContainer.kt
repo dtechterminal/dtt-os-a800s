@@ -47,10 +47,12 @@ import dtt.a800s.update.FileUpdateStore
 import dtt.a800s.update.OkHttpUpdateHttp
 import dtt.a800s.update.UpdateNotifications
 import dtt.a800s.update.Updates
+import dtt.a800s.speedcam.CountryLists
 import dtt.a800s.speedcam.NetbusRefresher
 import dtt.a800s.speedcam.OkHttpNetbus
 import dtt.a800s.speedcam.SpeedcamPush
 import dtt.a800s.speedcam.SpeedcamStore
+import dtt.a800s.speedcam.WorldSpeedcams
 import dtt.a800s.voice.CarriedVoices
 import dtt.a800s.voice.VoiceSource
 import dtt.a800s.voice.VoiceSync
@@ -111,9 +113,15 @@ class AppContainer(context: Context) {
     val voices: VoiceSource = CarriedVoices(app.assets)
     val voice = VoiceSync(repository, connection, prefs, voices, scope) { VoiceSync.appLanguage(app) }
 
-    /** Speed cameras: netbus.in's list on the phone (daily check), and the camera kept in step with it. */
-    private val speedcamStore = SpeedcamStore(java.io.File(app.filesDir, "speedcams"))
-    val speedcams = NetbusRefresher(OkHttpNetbus("DTT-A800S-app/${BuildConfig.VERSION_NAME}"), speedcamStore)
+    /** Speed cameras: the lists of the owner's countries on the phone (daily check), and the camera kept in step with them. */
+    private val speedcamDir = java.io.File(app.filesDir, "speedcams")
+    private val speedcamStore = SpeedcamStore(speedcamDir)
+    private val speedcamHttp = OkHttpNetbus("DTT-A800S-app/${BuildConfig.VERSION_NAME}")
+    val speedcams = WorldSpeedcams(
+        NetbusRefresher(speedcamHttp, speedcamStore),
+        CountryLists(speedcamHttp, java.io.File(speedcamDir, "countries"), CountryLists.base(BuildConfig.UPDATE_REPO)),
+        java.io.File(speedcamDir, "world"), region = { WorldSpeedcams.region(app) }, scope,
+    )
     val speedcamPush = SpeedcamPush(repository, connection, speedcams, CarriedVoices(app.assets, CarriedVoices.SPEEDCAM), speedcamStore, scope)
 
     val trips = TripsRepository(repository, connection, scope, fakeCamera?.data?.places ?: emptyList())

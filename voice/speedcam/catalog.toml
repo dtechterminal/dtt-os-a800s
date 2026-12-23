@@ -358,3 +358,24 @@ group = "speedcam"
 level = "important"
 en = "Ten metres."
 hi = "दस मीटर।"
+
+# ---- Newer than the first packs: optional ----
+# The camera takes a pack without these and plays a chime instead
+# (dtt_core::speedcams::OPTIONAL_VOICE_CLIPS). A language without a text here is not rendered.
+
+# Over the camera's limit (speedcam_overspeed): alone, or right after "Camera in two hundred
+# metres.", so it has to be short (under 1.5 s).
+[[clip]]
+id = "sc_over_limit"
+group = "speedcam"
+level = "important"
+optional = true
+en = "You are over the limit."
+
+# The rest reminder (speedcam_rest_reminder), after 90, 120 or 180 minutes of driving.
+[[clip]]
+id = "sc_rest"
+group = "speedcam"
+level = "important"
+optional = true
+en = "You have been driving for a long time. Please take a break."
