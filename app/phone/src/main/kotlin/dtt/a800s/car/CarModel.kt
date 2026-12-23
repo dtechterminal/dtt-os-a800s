@@ -44,7 +44,7 @@ enum class LinkView { CONNECTED, CONNECTING, NOT_REACHABLE, NOT_PAIRED, PAIR_AGA
 object CarModel {
     val NOT_CONNECTED: String get() = tr("Camera not connected")
     val NOT_AVAILABLE: String get() = tr("Not available on this camera yet")
-    val PAIR_ON_PHONE: String get() = tr("Pair the camera in the DTT app on your phone when it's safe to do so.")
+    val PAIR_ON_PHONE: String get() = tr("Pair the camera in the DTT Dashcam app on your phone when it's safe to do so.")
 
     fun linkView(c: ConnectionState): LinkView = when (c) {
         is ConnectionState.Connected -> LinkView.CONNECTED

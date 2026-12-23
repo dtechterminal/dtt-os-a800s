@@ -2,8 +2,8 @@ package dtt.a800s.ui.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import dtt.a800s.camera.ApplyMode
 import dtt.a800s.camera.ActionResult
+import dtt.a800s.camera.ApplyMode
 import dtt.a800s.camera.CameraAction
 import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraRepository
@@ -15,20 +15,21 @@ import dtt.a800s.camera.logic.OnTheVideo
 import dtt.a800s.camera.logic.PairingRules
 import dtt.a800s.connection.AssociationTarget
 import dtt.a800s.connection.CameraLink
-import dtt.a800s.connection.CdmAssociations
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.CarPresence
-import dtt.a800s.connection.NoCarPresence
+import dtt.a800s.connection.CdmAssociations
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.connection.LinkException
+import dtt.a800s.connection.NoCarPresence
 import dtt.a800s.connection.Offline
 import dtt.a800s.connection.OfflineNote
-import dtt.a800s.connection.LinkException
 import dtt.a800s.data.CarDevice
 import dtt.a800s.data.PairedCamera
 import dtt.a800s.data.PairingStore
 import dtt.a800s.data.Prefs
 import dtt.a800s.diag.AppLog
 import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trError
 import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.pair.PendingAssociationUi
 import kotlinx.coroutines.CancellationException
@@ -177,7 +178,7 @@ class SettingsViewModel(
                 _ui.update { it.copy(pending = it.pending - id, message = if (nextStart) OnTheVideo.NEXT_START else null) }
             } catch (e: CameraApiException) {
                 // Only this setting goes back: others may have been changed meanwhile.
-                show { it.copy(doc = it.doc?.with(id, before[id]), pending = it.pending - id, message = e.message ?: tr("Not saved ({0})", e.code)) }
+                show { it.copy(doc = it.doc?.with(id, before[id]), pending = it.pending - id, message = e.message?.let(::trError) ?: tr("Not saved ({0})", e.code)) }
                 _outcomes.tryEmit(HapticEvent.Error)
                 return@launch
             }
@@ -336,7 +337,7 @@ class SettingsViewModel(
                 when (e.reason) {
                     LinkException.Reason.CANCELLED -> tr("No car chosen.")
                     LinkException.Reason.NOT_FOUND -> tr("No Bluetooth device found. Turn Bluetooth and the car on, then try again.")
-                    else -> e.message ?: e.reason.name
+                    else -> e.message?.let(::trError) ?: e.reason.name
                 }
             } catch (e: Exception) {
                 _outcomes.tryEmit(HapticEvent.Error)
@@ -388,7 +389,7 @@ class SettingsViewModel(
                 when (e.reason) {
                     LinkException.Reason.CANCELLED -> tr("Not allowed. Try again when you're ready.")
                     LinkException.Reason.NOT_FOUND -> tr("Camera not found. Turn it on, stay near it and try again.")
-                    else -> e.message ?: e.reason.name
+                    else -> e.message?.let(::trError) ?: e.reason.name
                 }
             } catch (e: Exception) {
                 _outcomes.tryEmit(HapticEvent.Error)

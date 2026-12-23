@@ -1,0 +1,21 @@
+{
+ "A permission changed": "ExitReasons.kt",
+ "A process it needs ended": "ExitReasons.kt",
+ "Crashed": "ExitReasons.kt",
+ "Crashed (native code)": "ExitReasons.kt",
+ "Ended by the system": "ExitReasons.kt",
+ "Ended while frozen": "ExitReasons.kt",
+ "Failed to start": "ExitReasons.kt",
+ "Not responding (ANR)": "ExitReasons.kt",
+ "Over Android's memory limit for the app": "ExitReasons.kt",
+ "Reason {0}": "ExitReasons.kt",
+ "Stopped by a signal": "ExitReasons.kt",
+ "Stopped by you (Force stop)": "ExitReasons.kt",
+ "Stopped by you (task manager)": "ExitReasons.kt",
+ "The app closed itself": "ExitReasons.kt",
+ "The app was disabled": "ExitReasons.kt",
+ "The app was updated": "ExitReasons.kt",
+ "The phone ran low on memory": "ExitReasons.kt",
+ "The system saw unusual resource use": "ExitReasons.kt",
+ "Used too much of the phone's resources": "ExitReasons.kt"
+}

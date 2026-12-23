@@ -5,7 +5,4 @@
     <string name="camera_model" translatable="false">A800S</string>
     <string name="tile_label" translatable="false">A800S</string>
     <!-- Picture-in-picture live view (the Live screen). -->
-    <string name="pip_title" translatable="false">A800S live</string>
-    <string name="pip_lock_clip" translatable="false">Lock clip</string>
-    <string name="pip_switch_camera" translatable="false">Switch camera</string>
 </resources>

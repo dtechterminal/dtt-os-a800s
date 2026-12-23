@@ -253,7 +253,7 @@ private fun Intro(s: PairStep.Intro, fake: FakeCameraRepository?, lanDenied: Boo
                 leading = { BlobIcon(BoardIcons.Monitor, BlobShapes.Cookie, BlobTone.Primary) },
             )
             BoardRow(
-                tr("Android asks once"), groupShape(1, 3), subtitle = tr("Allow DTT to manage the camera"),
+                tr("Android asks once"), groupShape(1, 3), subtitle = tr("Allow DTT Dashcam to manage the camera"),
                 leading = { BlobIcon(BoardIcons.Shield, BlobShapes.Clover, BlobTone.Secondary) },
             )
             BoardRow(
@@ -264,7 +264,7 @@ private fun Intro(s: PairStep.Intro, fake: FakeCameraRepository?, lanDenied: Boo
         }
         s.note?.let { Note(it, error = true) }
         WifiSharingWords.note(keepsOtherWifi)?.let { Note(it) }
-        if (lanDenied) Note(tr("To talk to the camera over its Wi-Fi, allow DTT to find and connect to nearby devices."), error = true)
+        if (lanDenied) Note(tr("To talk to the camera over its Wi-Fi, allow DTT Dashcam to find and connect to nearby devices."), error = true)
         if (fake != null) {
             val d by fake.display.collectAsStateWithLifecycle()
             SimulatedHint(if (d.pairingOpen) "The simulated camera is in pairing mode." else "The simulated camera isn't in pairing mode.")

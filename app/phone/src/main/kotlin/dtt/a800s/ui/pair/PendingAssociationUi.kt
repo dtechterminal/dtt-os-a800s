@@ -121,9 +121,9 @@ private fun SimulatedChooser(name: String, answer: (Boolean) -> Unit) {
                     androidx.compose.ui.Modifier.size(56.dp).clip(androidx.compose.foundation.shape.CircleShape).background(s.primaryContainer),
                     contentAlignment = androidx.compose.ui.Alignment.Center,
                 ) { Icon(BoardIcons.Videocam, contentDescription = null, tint = s.onPrimaryContainer, modifier = androidx.compose.ui.Modifier.size(28.dp)) }
-                Txt(tr("Allow DTT to manage {0}?", name), Dt.style(24f, 500, lineHeight = 1.2f), color = s.onSurface, textAlign = TextAlign.Center)
+                Txt(tr("Allow DTT Dashcam to manage {0}?", name), Dt.style(24f, 500, lineHeight = 1.2f), color = s.onSurface, textAlign = TextAlign.Center)
                 Txt(
-                    tr("DTT will be able to connect to this camera over Wi-Fi without asking again. Your phone's own Wi-Fi and internet stay as they are."),
+                    tr("DTT Dashcam will be able to connect to this camera over Wi-Fi without asking again. Your phone's own Wi-Fi and internet stay as they are."),
                     Dt.style(14.5f), color = s.onSurfaceVariant, textAlign = TextAlign.Center,
                 )
                 androidx.compose.foundation.layout.Column(

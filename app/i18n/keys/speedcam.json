@@ -1,0 +1,18 @@
+{
+ "Couldn't reach netbus.in ({0})": "NetbusRefresher.kt",
+ "Couldn't send to the camera ({0})": "SpeedcamPush.kt",
+ "English": "SpeedcamVoices.kt",
+ "Hindi": "SpeedcamVoices.kt",
+ "Lost the camera while sending": "SpeedcamPush.kt",
+ "The camera is busy; trying again shortly": "SpeedcamPush.kt",
+ "The camera refused the alert voice ({0})": "SpeedcamPush.kt",
+ "The camera refused the list ({0})": "SpeedcamPush.kt",
+ "The camera's software is too old for this alert voice; update the camera": "SpeedcamPush.kt",
+ "The list is too large for the camera": "SpeedcamPush.kt",
+ "attribution.json names no known layer": "NetbusRefresher.kt",
+ "netbus.in answered {0}": "NetbusRefresher.kt",
+ "netbus.in answered {0} for {1}": "NetbusRefresher.kt",
+ "netbus.in sent a file this app can't read": "NetbusRefresher.kt",
+ "netbus.in's files have no usable cameras": "NetbusRefresher.kt",
+ "netbus.in's {0} is over {1} MB": "NetbusRefresher.kt"
+}

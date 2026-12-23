@@ -108,7 +108,7 @@ fun SystemScreen(fake: FakeCameraRepository?, simulatedLink: SimulatedCameraLink
                     // Android 16 QPR1+: the link notification asks to be a Live Update (status-bar chip).
                     ActionRow(
                         BoardIcons.Link, BlobShapes.Pent, tr("Live Update in the status bar"),
-                        if (allowed) tr("On: the link shows as a chip, e.g. REC") else tr("Off for DTT in Android's settings"),
+                        if (allowed) tr("On: the link shows as a chip, e.g. REC") else tr("Off for DTT Dashcam in Android's settings"),
                         tr("Settings"), 1, 2,
                     ) { note = openPromotionSettings(context) }
                 }
@@ -155,7 +155,7 @@ private fun openPromotionSettings(context: Context): String {
                 .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
-        tr("Turn Live Updates on or off for DTT")
+        tr("Turn Live Updates on or off for DTT Dashcam")
     } catch (_: ActivityNotFoundException) {
         tr("This phone has no Live Update setting")
     }
@@ -176,7 +176,7 @@ private fun addTile(context: Context): String {
 
 private fun pinWidget(context: Context): String {
     val awm = AppWidgetManager.getInstance(context)
-    if (!awm.isRequestPinAppWidgetSupported) return tr("Long-press the home screen and pick the DTT widget")
+    if (!awm.isRequestPinAppWidgetSupported) return tr("Long-press the home screen and pick the DTT Dashcam widget")
     awm.requestPinAppWidget(ComponentName(context, CameraWidgetReceiver::class.java), null, null)
     return tr("Confirm on the system prompt")
 }

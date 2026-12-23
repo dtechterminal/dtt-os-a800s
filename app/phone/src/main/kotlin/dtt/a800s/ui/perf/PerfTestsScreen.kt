@@ -26,6 +26,7 @@ import dtt.a800s.camera.perf.SpeedUnit
 import dtt.a800s.camera.perf.TestSetup
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trOf
 import dtt.a800s.ui.common.BigButton
 import dtt.a800s.ui.common.BoardGroup
 import dtt.a800s.ui.common.BoardIcons
@@ -120,7 +121,7 @@ class PerfTestsViewModel(
                 _done.tryEmit(Unit)
             } catch (e: CameraApiException) {
                 _outcomes.tryEmit(HapticEvent.Error)
-                _messages.tryEmit(e.message?.substringAfter(": ")?.takeIf { e.code == "invalid_value" } ?: PerfMath.errorText(e.code))
+                _messages.tryEmit(e.message?.substringAfter(": ")?.let(::trOf)?.takeIf { e.code == "invalid_value" } ?: PerfMath.errorText(e.code))
             } finally {
                 busy.value = false
             }

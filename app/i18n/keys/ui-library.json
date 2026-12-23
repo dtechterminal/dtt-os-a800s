@@ -1,5 +1,4 @@
 {
- "All": "LibraryViewModel.kt",
  "Back to Library": "ViewerScreen.kt",
  "Building the Incident pack": "ViewerViewModel.kt",
  "Change the place": "LibraryScreen.kt",
@@ -19,10 +18,7 @@
  "Delete failed ({0})": "LibraryViewModel.kt",
  "Delete from camera": "LibraryScreen.kt",
  "Delete {0} from the camera||Delete {0} from the camera": "LibraryScreen.kt",
- "Done": "LibraryScreen.kt",
  "Download failed ({0})": "LibraryViewModel.kt",
- "Drive": "LibraryScreen.kt",
- "Events": "LibraryViewModel.kt",
  "Find clips near a place": "LibraryScreen.kt",
  "Front camera video": "ViewerScreen.kt",
  "Front camera video, preview quality": "ViewerScreen.kt",
@@ -36,7 +32,6 @@
  "Getting the full-quality front from the camera…": "ViewerScreen.kt",
  "Getting the rear from the camera…": "ViewerScreen.kt",
  "Hide the controls": "ClipVideo.kt",
- "Impact": "LibraryScreen.kt",
  "Impact here": "ViewerScreen.kt",
  "Incident pack": "ViewerScreen.kt",
  "Incident pack failed ({0})": "ViewerViewModel.kt",
@@ -44,7 +39,6 @@
  "Incident pack verified on this phone": "ViewerScreen.kt",
  "Loading the clip…": "ViewerScreen.kt",
  "Lock": "ViewerScreen.kt",
- "Locked by you": "LibraryScreen.kt, ViewerScreen.kt",
  "Locked event": "ViewerScreen.kt",
  "Locking this clip, front and rear": "ViewerViewModel.kt",
  "Looking…": "PlacePick.kt",
@@ -60,7 +54,6 @@
  "No recording · {0}": "TimelineView.kt",
  "Not an event: unlock and move back to normal clips": "ViewerScreen.kt",
  "Nothing in this filter yet.": "LibraryScreen.kt",
- "OK": "ViewerScreen.kt",
  "Open": "LibraryScreen.kt, TimelineView.kt",
  "Parked here": "ViewerScreen.kt",
  "Parking event": "LibraryScreen.kt, ViewerScreen.kt",
@@ -138,6 +131,5 @@
  "{0} file||{0} files": "LibraryScreen.kt, ViewerScreen.kt",
  "{0} item||{0} items": "LibraryViewModel.kt",
  "{0} locked or in-use clip was kept||{0} locked or in-use clips were kept": "LibraryViewModel.kt",
- "{0} of {1}": "ClipVideo.kt",
  "{0} selected||{0} selected": "LibraryScreen.kt"
 }

@@ -1,5 +1,4 @@
 {
- "Average": "TripScreen.kt",
  "Couldn't read GPS logs ({0})": "TripScreen.kt, TripsScreen.kt",
  "Driven": "TripScreen.kt",
  "From {0} km/h": "TripScreen.kt",
@@ -19,7 +18,6 @@
  "Trip": "TripScreen.kt",
  "Week": "TripsScreen.kt",
  "Worked out on this phone from the camera's GPS logs. The ring marks the start, the filled dot the end.": "TripScreen.kt",
- "Year": "TripsScreen.kt",
  "from the GPS logs": "TripsScreen.kt",
  "{0} hard brake||{0} hard brakes": "TripsScreen.kt",
  "{0} trip||{0} trips": "TripsScreen.kt"

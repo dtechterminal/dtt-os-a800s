@@ -66,7 +66,7 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
     val care = listOf(
         Item.Nav(BoardIcons.Chip, tr("Device health"), tr("Heat, SD card, power, GPS"), nav.health),
         // The app's own updates are there too, so the row shows with any camera.
-        Item.Nav(BoardIcons.PhoneUpdate, tr("Software update"), tr("This app and the camera, from DTT's releases"), nav.update),
+        Item.Nav(BoardIcons.PhoneUpdate, tr("Software update"), tr("This app and the camera, from DTT's releases on GitHub"), nav.update),
         Item.Nav(DttIcons.Info, tr("System"), tr("Notification, tile and widget, report a problem"), nav.system),
         page(SettingsPage.ERASE),
     )

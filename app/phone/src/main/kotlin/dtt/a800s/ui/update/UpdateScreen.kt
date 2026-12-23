@@ -1,5 +1,11 @@
 package dtt.a800s.ui.update
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -11,18 +17,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearWavyProgressIndicator
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,8 +27,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -45,11 +46,16 @@ import dtt.a800s.camera.Feature
 import dtt.a800s.camera.UpdateState
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.i18n.I18n
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.common.BigButton
 import dtt.a800s.ui.common.BlobShapes
 import dtt.a800s.ui.common.BoardIcons
+import dtt.a800s.ui.common.BoardRow
+import dtt.a800s.ui.common.BoardSwitch
 import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.common.Format
+import dtt.a800s.ui.common.SectionTitle
 import dtt.a800s.ui.common.SubScreen
 import dtt.a800s.ui.haptics.HapticChanges
 import dtt.a800s.ui.haptics.HapticEvent
@@ -58,12 +64,6 @@ import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.home.meterStroke
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.Txt
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.platform.LocalContext
-import dtt.a800s.i18n.tr
-import dtt.a800s.ui.common.BoardRow
-import dtt.a800s.ui.common.BoardSwitch
-import dtt.a800s.ui.common.SectionTitle
 import dtt.a800s.update.AndroidAppSide
 import dtt.a800s.update.AppJob
 import dtt.a800s.update.AppTarget
@@ -285,7 +285,7 @@ private fun Progress(frac: Float?, size: Long?, v: String?, note: String?) {
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val big = if (size != null) String.format(LocalConfiguration.current.locales[0], "%.1f", frac * size / 1_000_000.0) else "${(frac * 100).toInt()}"
+            val big = if (size != null) String.format(I18n.locale, "%.1f", frac * size / 1_000_000.0) else "${(frac * 100).toInt()}"
             val small = if (size != null) tr("of {0}", Format.bytes(size)) else "%"
             Txt(big, style = Dt.style(56f, 750, width = 122, lineHeight = 1f, tracking = -0.01f, tabular = true), modifier = Modifier.alignByBaseline())
             Txt(small, style = Dt.style(16f, 600), color = s.onSurfaceVariant, modifier = Modifier.alignByBaseline())

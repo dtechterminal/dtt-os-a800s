@@ -1,0 +1,18 @@
+{
+ "Clip downloads": "TransferNotifications.kt",
+ "Not saved: the connection to the camera dropped": "TransferNotifications.kt",
+ "Paused while the camera records": "TransferNotifications.kt",
+ "Progress while clips are saved from the camera, and the result.": "TransferNotifications.kt",
+ "Save cancelled": "TransferNotifications.kt",
+ "Save failed ({0})": "TransferNotifications.kt",
+ "Saved {0} file to the gallery||Saved {0} files to the gallery": "TransferNotifications.kt",
+ "Saved {0} file to the phone||Saved {0} files to the phone": "TransferNotifications.kt",
+ "Saving clips": "TransferNotifications.kt",
+ "Saving front": "TransferNotifications.kt",
+ "Saving in the background. You can leave the app: the notification shows the progress.": "TransferNotifications.kt",
+ "Saving rear": "TransferNotifications.kt",
+ "Saving to the gallery": "TransferNotifications.kt",
+ "Saving to the phone": "TransferNotifications.kt",
+ "Starting…": "TransferNotifications.kt",
+ "Waiting for the camera to come back": "TransferNotifications.kt"
+}

@@ -12,6 +12,7 @@ import dtt.a800s.connection.ConnectionState
 import dtt.a800s.data.PairingStore
 import dtt.a800s.diag.AppLog
 import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trError
 import dtt.a800s.i18n.trn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -123,7 +124,7 @@ class PairedPhonesViewModel(
                 "$removed $wifi"
             } catch (e: CameraApiException) {
                 _outcomes.tryEmit(PhonesOutcome.FAILED)
-                tr("Forget all stopped: {0}", e.message ?: e.code)
+                tr("Forget all stopped: {0}", e.message?.let(::trError) ?: e.code)
             }
             _ui.update { it.copy(forgettingAll = false, message = message) }
             load()

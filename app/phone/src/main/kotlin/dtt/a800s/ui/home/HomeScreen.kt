@@ -509,8 +509,8 @@ private fun LocalNetworkPrompt(onGranted: () -> Unit) {
     val lan = rememberLocalNetworkGate { denied = true }
     if (granted) return
     NotConnected(
-        if (denied) tr("DTT can't reach the camera without the Nearby devices permission. Allow it in Android's settings for DTT.")
-        else tr("Android asks before DTT may reach the camera over its Wi-Fi."),
+        if (denied) tr("DTT Dashcam can't reach the camera without the Nearby devices permission. Allow it in Android's settings for DTT Dashcam.")
+        else tr("Android asks before DTT Dashcam may reach the camera over its Wi-Fi."),
         tr("Allow"),
     ) { lan { granted = true; onGranted() } }
 }

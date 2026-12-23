@@ -104,7 +104,7 @@ interface AssociationUi {
     /** Launch the system chooser [sender] and return its activity result. */
     suspend fun launchSystemChooser(sender: IntentSender): ChooserResult
 
-    /** The simulated link's stand-in for the system sheet ("Allow DTT to manage …?"). True = Allow. */
+    /** The simulated link's stand-in for the system sheet ("Allow DTT Dashcam to manage …?"). True = Allow. */
     suspend fun confirmSimulated(deviceName: String): Boolean
 }
 
