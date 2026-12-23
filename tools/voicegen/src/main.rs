@@ -3,10 +3,10 @@
 //! the speed-camera alerts: voice/speedcam/catalog.toml, voice/speedcam/clips/, and packs
 //! voice/packs/speedcam-<lang>.dttvoice.
 //!
-//!   voicegen render [--set main|speedcam] [--lang en|hi] [--only ID[,ID..]] [--dry-run] [--gap-ms N]
+//!   voicegen render [--set main|speedcam] [--lang LANG] [--only ID[,ID..]] [--dry-run] [--gap-ms N]
 //!   voicegen render --import DIR --label NAME [--set ..] [--lang ..] [--only ..]
-//!   voicegen check [--set ..] [--lang en|hi] [--allow-missing]
-//!   voicegen pack [--set ..] [--lang en|hi]  (after check passes for those languages: one DTTVOX01 pack each)
+//!   voicegen check [--set ..] [--lang LANG] [--allow-missing]
+//!   voicegen pack [--set ..] [--lang LANG]  (after check passes for those languages: one DTTVOX01 pack each)
 //!   voicegen decode IN.wav OUT.wav
 
 mod audio;
@@ -213,6 +213,14 @@ fn render(root: &Path, o: &Opts) -> Result<(), String> {
     } else {
         None
     };
+    if o.import.is_none()
+        && let Some((l, ..)) = todo
+            .iter()
+            .find(|(l, ..)| cat.engine.voices[l.as_str()].speaker.is_empty())
+    {
+        return Err(format!("{l} has no Sarvam speaker; use --import"));
+    }
+
     let mut first = true;
     for (lang, c, source, key) in &todo {
         let raw_path = cache.join(format!("{key}.wav"));
@@ -548,7 +556,7 @@ mod tests {
             (pe.header.language.as_str(), ph.header.language.as_str()),
             ("en", "hi")
         );
-        assert_eq!(ph.header.label, "हिन्दी · Ritu");
+        assert_eq!(ph.header.label, "हिन्दी · Kokoro Alpha");
         assert_eq!(ph.header.source, "import:test");
         assert!(!root.join("voice/packs/hi.dttvoice").exists());
 
@@ -652,6 +660,15 @@ mod tests {
         assert_eq!(en.header.order(), ["type", "distance", "limit"]);
         assert_eq!(hi.header.order(), ["distance", "type", "limit"]);
         assert!(hi.header.label.starts_with("हिन्दी · "));
+        for lang in ["ru", "tr", "pl", "fa"] {
+            assert_eq!(read(lang).header.order(), ["distance", "type", "limit"]);
+        }
+        for lang in LANGS {
+            let p = read(lang);
+            for id in dtt_core::voicepack::DRIVING_EXTRA_CLIPS {
+                assert!(p.header.clips.iter().any(|c| c.id == *id), "{lang} {id}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

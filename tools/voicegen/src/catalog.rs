@@ -5,8 +5,8 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Languages the camera speaks. The app's language picks one (UI-13).
-pub const LANGS: [&str; 2] = ["en", "hi"];
-pub const GROUPS: [&str; 7] = [
+pub const LANGS: [&str; 8] = ["en", "hi", "es", "pt", "ru", "tr", "pl", "fa"];
+pub const GROUPS: [&str; 9] = [
     "recording",
     "confirm",
     "security",
@@ -14,7 +14,11 @@ pub const GROUPS: [&str; 7] = [
     "digits",
     "system",
     "speedcam",
+    "warning",
+    "nav",
 ];
+/// The groups of the driving set (`voice/speedcam/catalog.toml`); the rest are the prompts'.
+const DRIVING_GROUPS: [&str; 3] = ["speedcam", "warning", "nav"];
 pub const LEVELS: [&str; 2] = ["important", "all"];
 /// Longest line we accept: the driver hears it once, at speed.
 pub const MAX_CHARS: usize = 120;
@@ -24,7 +28,8 @@ pub const MAX_CHARS: usize = 120;
 pub enum Set {
     /// The voice prompts (UI-13): `voice/catalog.toml`.
     Main,
-    /// The speed-camera alerts (speedcam/README.md): `voice/speedcam/catalog.toml`.
+    /// The driving pack: speed-camera alerts (speedcam/README.md), the overspeed and rest
+    /// warnings and guidance: `voice/speedcam/catalog.toml`.
     Speedcam,
 }
 
@@ -52,11 +57,19 @@ impl Set {
         }
     }
 
-    /// What the camera refuses a pack without (its catalogue must be exactly this set).
+    /// What the camera refuses a pack without (the catalogue must be this set and [`Set::extra`]).
     pub fn required(self) -> &'static [&'static str] {
         match self {
             Set::Main => dtt_core::voicepack::REQUIRED_CLIPS,
             Set::Speedcam => dtt_core::speedcams::VOICE_CLIPS,
+        }
+    }
+
+    /// Ids of the catalogue the camera does not require, so older firmware and older packs work.
+    pub fn extra(self) -> &'static [&'static str] {
+        match self {
+            Set::Main => &[],
+            Set::Speedcam => dtt_core::voicepack::DRIVING_EXTRA_CLIPS,
         }
     }
 }
@@ -82,9 +95,13 @@ pub struct Engine {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Voice {
+    /// The Sarvam renderer's settings. Left out for a language that is only imported.
+    #[serde(default)]
     pub language_code: String,
+    #[serde(default)]
     pub speaker: String,
     pub label: String,
+    #[serde(default = "pace_default")]
     pub pace: f64,
     /// Speed-camera set only: the order of the early warning's parts when this language needs
     /// another than `type, distance, limit` (Hindi puts the distance first). Written into the
@@ -93,23 +110,26 @@ pub struct Voice {
     pub order: Option<Vec<String>>,
 }
 
+fn pace_default() -> f64 {
+    1.0
+}
+
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Clip {
     pub id: String,
     pub group: String,
     pub level: String,
-    pub en: String,
-    pub hi: String,
+    /// The line in each of [`LANGS`], by language ([`Catalog::validate`] checks they are all
+    /// there and nothing else is).
+    #[serde(flatten)]
+    pub lines: BTreeMap<String, String>,
 }
 
 impl Clip {
     pub fn text(&self, lang: &str) -> &str {
-        match lang {
-            "en" => &self.en,
-            "hi" => &self.hi,
-            other => panic!("unknown language {other}"),
-        }
+        self.lines
+            .get(lang)
+            .unwrap_or_else(|| panic!("{}: no {lang} text", self.id))
     }
 }
 
@@ -136,9 +156,12 @@ impl Catalog {
                 .voices
                 .get(lang)
                 .ok_or(format!("engine.voices.{lang} missing"))?;
-            if v.speaker.trim().is_empty() || !(0.5..=2.0).contains(&v.pace) {
+            if v.speaker.trim().is_empty() != v.language_code.trim().is_empty()
+                || !(0.5..=2.0).contains(&v.pace)
+            {
                 return Err(format!(
-                    "engine.voices.{lang}: speaker empty or pace outside 0.5..2"
+                    "engine.voices.{lang}: speaker without language_code (or the other way \
+                     round), or pace outside 0.5..2"
                 ));
             }
         }
@@ -184,15 +207,20 @@ impl Catalog {
                 return Err(format!("clip id {} appears twice", c.id));
             }
             if !GROUPS.contains(&c.group.as_str())
-                || (c.group == "speedcam") != (set == Set::Speedcam)
+                || DRIVING_GROUPS.contains(&c.group.as_str()) != (set == Set::Speedcam)
             {
                 return Err(format!("{}: unknown group {}", c.id, c.group));
             }
             if !LEVELS.contains(&c.level.as_str()) {
                 return Err(format!("{}: unknown level {}", c.id, c.level));
             }
+            if let Some(k) = c.lines.keys().find(|k| !LANGS.contains(&k.as_str())) {
+                return Err(format!("{}: unknown field {k}", c.id));
+            }
             for lang in LANGS {
-                let t = c.text(lang);
+                let Some(t) = c.lines.get(lang) else {
+                    return Err(format!("{}: no {lang} text", c.id));
+                };
                 if t.trim().is_empty() || t.trim() != t {
                     return Err(format!(
                         "{}: {lang} text is empty or has outer spaces",
@@ -275,9 +303,15 @@ mod tests {
     fn speedcam_catalogue_is_the_speedcam_required_clips() {
         let c = Catalog::parse_set(SPEEDCAM, Set::Speedcam).unwrap();
         let ours: BTreeSet<&str> = c.clips.iter().map(|x| x.id.as_str()).collect();
-        let camera: BTreeSet<&str> = Set::Speedcam.required().iter().copied().collect();
+        let set = Set::Speedcam;
+        let camera: BTreeSet<&str> = set.required().iter().chain(set.extra()).copied().collect();
         assert_eq!(ours, camera);
-        assert!(c.clips.iter().all(|x| x.group == "speedcam"));
+        assert_eq!(c.clips.len(), camera.len());
+        assert!(
+            c.clips
+                .iter()
+                .all(|x| set.required().contains(&x.id.as_str()) == (x.group == "speedcam"))
+        );
         // The two sets do not mix.
         assert!(Catalog::parse_set(SPEEDCAM, Set::Main).is_err());
         assert!(Catalog::parse_set(REAL, Set::Speedcam).is_err());
@@ -293,7 +327,14 @@ mod tests {
             c.engine.voices["hi"].order.as_deref(),
             Some(&["distance".to_string(), "type".into(), "limit".into()][..])
         );
-        let hi = |id: &str| c.clips.iter().find(|x| x.id == id).unwrap().hi.clone();
+        let hi = |id: &str| {
+            c.clips
+                .iter()
+                .find(|x| x.id == id)
+                .unwrap()
+                .text("hi")
+                .to_string()
+        };
         // Distance clips end in "आगे" (ahead) and the type follows it, so no "आगे" twice.
         for d in dtt_core::speedcams::EARLY_DISTANCES_M {
             assert!(hi(&format!("sc_in_{d}")).ends_with("मीटर आगे"), "{d}");
