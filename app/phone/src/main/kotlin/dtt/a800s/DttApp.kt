@@ -68,6 +68,7 @@ class DttApp : Application() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         container.voice.languageChanged()
+        container.speedcamPush.languageChanged()
     }
 
     override fun onTrimMemory(level: Int) {

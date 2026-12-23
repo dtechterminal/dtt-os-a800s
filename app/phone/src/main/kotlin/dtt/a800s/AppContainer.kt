@@ -114,7 +114,7 @@ class AppContainer(context: Context) {
     /** Speed cameras: netbus.in's list on the phone (daily check), and the camera kept in step with it. */
     private val speedcamStore = SpeedcamStore(java.io.File(app.filesDir, "speedcams"))
     val speedcams = NetbusRefresher(OkHttpNetbus("DTT-A800S-app/${BuildConfig.VERSION_NAME}"), speedcamStore)
-    val speedcamPush = SpeedcamPush(repository, connection, speedcams, CarriedVoices(app.assets, CarriedVoices.SPEEDCAM), speedcamStore, scope)
+    val speedcamPush = SpeedcamPush(repository, connection, speedcams, CarriedVoices(app.assets, CarriedVoices.SPEEDCAM), speedcamStore, scope, appLanguage = { VoiceSync.appLanguage(app) })
 
     val trips = TripsRepository(repository, connection, scope, fakeCamera?.data?.places ?: emptyList())
 

@@ -766,9 +766,9 @@ zeros). On 20 Dec 2026: 1,244 cameras by default (2026-12-15-b70ead586583, 27 kB
 /speedcams`, and `PUT` the gzipped document only when the versions differ; then the alert voice
 (`PUT /speedcams/voice`) when the camera has none or another one, also while the phone has no list
 yet. The voice is the carried pack in the language the owner picked (*Alert voice*, kept in
-`files/speedcams/voice.json`; English until then, and English when the app no longer carries the
-picked language). The `speedcamVoiceAssets` task
-copies `voice/packs/speedcam-*.dttvoice` (English and Hindi) into the full flavour's
+`files/speedcams/voice.json`); until then it follows the app's language, and it is English when
+the app has no voice for the language. The `speedcamVoiceAssets` task
+copies `voice/packs/speedcam-*.dttvoice` (eight languages) into the full flavour's
 `assets/speedcam/` (not `assets/voice/`, which holds the camera's language voices), read by
 `CarriedVoices(assets, CarriedVoices.SPEEDCAM)`; without them the app sends no voice and the
 camera chimes. Firmware from before the Hindi pack's `order` header field refuses it; the app
@@ -777,7 +777,7 @@ then says to update the camera, and the camera keeps its pack. Passing errors ar
 
 **Settings.** Settings › Speed cameras shows the camera's `speedcam_*` settings from its schema
 (alerts, volume as a stepped slider, *Speak alerts with the speaker off*, which cameras), the phone's *Other cameras* switch, *Alert
-voice* (English or हिन्दी, the pack's label, then what the camera has: "On the camera: English ·
+voice* (each language by its own name, the pack's label, then what the camera has: "On the camera: English ·
 Kokoro Heart"), the netbus list (count, date, last check, *Check now*), what the camera holds, and the credits. Changing those settings goes through S9's
 check like every camera setting; `SettingGate.HARMLESS_GATED` in `ui/common/UserGate.kt` is the
 one switch if the owner decides harmless settings should not ask. *Speak alerts with the speaker

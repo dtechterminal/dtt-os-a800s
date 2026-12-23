@@ -148,5 +148,9 @@ class SpeedcamUiTest {
         assertEquals(en, SpeedcamVoices.pick(listOf(hi, en), "fr"))
         assertEquals(hi, SpeedcamVoices.pick(listOf(hi), "en"))
         assertEquals(null, SpeedcamVoices.pick(emptyList(), "en"))
+        val fa = VoicePackRef("f", "fa", "فارسی · Ava")
+        val es = VoicePackRef("s", "es", "Español · Kokoro Dora")
+        assertEquals("Persian · Ava", SpeedcamVoices.englishLabel(fa))
+        assertEquals(listOf(en, hi, es, fa), SpeedcamVoices.ordered(listOf(fa, es, hi, en)))
     }
 }

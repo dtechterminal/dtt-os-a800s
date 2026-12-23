@@ -11,6 +11,7 @@ import dtt.a800s.camera.logic.VoicePackRef
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.data.Prefs
+import dtt.a800s.speedcam.SpeedcamVoices
 import dtt.a800s.voice.VoiceSource
 import dtt.a800s.voice.VoiceSync
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -66,7 +67,7 @@ class CameraVoiceViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CameraVoiceUi())
 
     init {
-        viewModelScope.launch { carried.value = voices.packs() }
+        viewModelScope.launch { carried.value = SpeedcamVoices.ordered(voices.packs()) }
     }
 
     /** Pick a voice by hand: a carried pack's id, or [VoiceChoice.BUILTIN]. */
