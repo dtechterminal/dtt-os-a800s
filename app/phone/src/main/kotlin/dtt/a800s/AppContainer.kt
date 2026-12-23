@@ -126,7 +126,7 @@ class AppContainer(context: Context) {
         CountryLists(speedcamHttp, java.io.File(speedcamDir, "countries"), CountryLists.base(BuildConfig.UPDATE_REPO)),
         java.io.File(speedcamDir, "world"), region = { WorldSpeedcams.region(app) }, scope,
     )
-    val speedcamPush = SpeedcamPush(repository, connection, speedcams, CarriedVoices(app.assets, CarriedVoices.SPEEDCAM), speedcamStore, scope)
+    val speedcamPush = SpeedcamPush(repository, connection, speedcams, CarriedVoices(app.assets, CarriedVoices.SPEEDCAM), speedcamStore, scope, appLanguage = { VoiceSync.appLanguage(app) })
 
     /**
      * Navigation: the map packs on this phone (searched and routed on by dtt-core), the one being

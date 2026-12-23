@@ -6,14 +6,16 @@
 #     ("साढ़े चार सौ मीटर आगे" "स्पीड कैमरा।" "स्पीड लिमिट साठ।"), so its distance lines end in
 #     "आगे" and its type lines do not have it.
 #   fixed callouts: sc_at_200, sc_at_100, sc_at_10
-# The ids must be exactly dtt_core::speedcams::VOICE_CLIPS (a voicegen test checks it): the
-# camera refuses a pack without every one. `voicegen --set speedcam` renders this file into
+# The ids must be exactly dtt_core::speedcams::VOICE_CLIPS (a voicegen test checks it): the camera
+# refuses a pack without every one. Those marked `optional = true` are OPTIONAL_VOICE_CLIPS there and
+# dtt_core::voicepack::GUIDANCE_CLIPS: every pack made here has them, no camera requires them.
+# `voicegen --set speedcam` renders this file into
 # voice/speedcam/clips/<lang>/<id>.wav and packs voice/packs/speedcam-<lang>.dttvoice, which the
 # app pushes (PUT /api/v1/speedcams/voice). Nothing here is in the firmware.
 #
 # Kept short: the early warning has to end before the 200 m mark (engine EARLY_SPEECH_S, 4.5 s)
 # and "Ten metres." is said with well under a second to go at town speeds.
-# Both languages are Kokoro-82M, imported (voice/README.md "Speed-camera alerts").
+# Every language is imported (voice/README.md "Voices and licences").
 
 [engine]
 name = "sarvam"
@@ -35,6 +37,29 @@ label = "हिन्दी · Kokoro Alpha"
 pace = 1.0
 order = ["distance", "type", "limit"]
 
+# The languages below are imported only (voice/README.md "Voices and licences").
+[engine.voices.es]
+label = "Español · Kokoro Dora"
+
+[engine.voices.pt]
+label = "Português · Kokoro Dora"
+
+[engine.voices.ru]
+label = "Русский · Piper Natasha"
+order = ["distance", "type", "limit"]
+
+[engine.voices.tr]
+label = "Türkçe · Piper Antalia"
+order = ["distance", "type", "limit"]
+
+[engine.voices.pl]
+label = "Polski · Piper MC"
+order = ["distance", "type", "limit"]
+
+[engine.voices.fa]
+label = "فارسی · Ava"
+order = ["distance", "type", "limit"]
+
 # ---- What is ahead (the type from the list) ----
 
 [[clip]]
@@ -43,6 +68,12 @@ group = "speedcam"
 level = "important"
 en = "Speed camera ahead"
 hi = "स्पीड कैमरा।"
+es = "Radar de velocidad"
+pt = "Radar de velocidade"
+ru = "камера скорости."
+tr = "hız kamerası."
+pl = "fotoradar."
+fa = "دوربین کنترل سرعت."
 
 [[clip]]
 id = "sc_ahead_red_light"
@@ -50,6 +81,12 @@ group = "speedcam"
 level = "important"
 en = "Red light camera ahead"
 hi = "रेड लाइट कैमरा।"
+es = "Cámara de semáforo"
+pt = "Câmera de semáforo"
+ru = "камера на светофоре."
+tr = "kırmızı ışık kamerası."
+pl = "kamera na światłach."
+fa = "دوربین چراغ قرمز."
 
 [[clip]]
 id = "sc_ahead_average"
@@ -57,6 +94,12 @@ group = "speedcam"
 level = "important"
 en = "Average speed camera ahead"
 hi = "एवरेज स्पीड कैमरा।"
+es = "Radar de tramo"
+pt = "Radar de velocidade média"
+ru = "камера средней скорости."
+tr = "ortalama hız kamerası."
+pl = "odcinkowy pomiar prędkości."
+fa = "دوربین سرعت متوسط."
 
 [[clip]]
 id = "sc_ahead_mobile"
@@ -64,6 +107,12 @@ group = "speedcam"
 level = "important"
 en = "Mobile speed camera ahead"
 hi = "मोबाइल स्पीड कैमरा।"
+es = "Radar móvil"
+pt = "Radar móvel"
+ru = "мобильная камера."
+tr = "mobil hız kamerası."
+pl = "mobilny fotoradar."
+fa = "دوربین سیار."
 
 [[clip]]
 id = "sc_ahead_other"
@@ -71,9 +120,16 @@ group = "speedcam"
 level = "important"
 en = "Traffic camera ahead"
 hi = "ट्रैफ़िक कैमरा।"
+es = "Cámara de tráfico"
+pt = "Câmera de trânsito"
+ru = "дорожная камера."
+tr = "trafik kamerası."
+pl = "kamera drogowa."
+fa = "دوربین راهنمایی."
 
 # ---- How far: the early-warning distance, 250 m to 1 km in 50 m steps ----
-# English follows the type ("… ahead, in N metres"); Hindi comes first ("N मीटर आगे …").
+# After the type in English, Spanish and Portuguese ("… ahead, in N metres"); before it in the
+# languages with an `order` ("N मीटर आगे …").
 
 [[clip]]
 id = "sc_in_250"
@@ -81,6 +137,12 @@ group = "speedcam"
 level = "important"
 en = "in two hundred and fifty metres."
 hi = "ढाई सौ मीटर आगे"
+es = "a doscientos cincuenta metros."
+pt = "a duzentos e cinquenta metros."
+ru = "Через двести пятьдесят метров"
+tr = "İki yüz elli metre sonra"
+pl = "Za dwieście pięćdziesiąt metrów"
+fa = "دویست و پنجاه متر جلوتر"
 
 [[clip]]
 id = "sc_in_300"
@@ -88,6 +150,12 @@ group = "speedcam"
 level = "important"
 en = "in three hundred metres."
 hi = "तीन सौ मीटर आगे"
+es = "a trescientos metros."
+pt = "a trezentos metros."
+ru = "Через триста метров"
+tr = "Üç yüz metre sonra"
+pl = "Za trzysta metrów"
+fa = "سیصد متر جلوتر"
 
 [[clip]]
 id = "sc_in_350"
@@ -95,6 +163,12 @@ group = "speedcam"
 level = "important"
 en = "in three hundred and fifty metres."
 hi = "साढ़े तीन सौ मीटर आगे"
+es = "a trescientos cincuenta metros."
+pt = "a trezentos e cinquenta metros."
+ru = "Через триста пятьдесят метров"
+tr = "Üç yüz elli metre sonra"
+pl = "Za trzysta pięćdziesiąt metrów"
+fa = "سیصد و پنجاه متر جلوتر"
 
 [[clip]]
 id = "sc_in_400"
@@ -102,6 +176,12 @@ group = "speedcam"
 level = "important"
 en = "in four hundred metres."
 hi = "चार सौ मीटर आगे"
+es = "a cuatrocientos metros."
+pt = "a quatrocentos metros."
+ru = "Через четыреста метров"
+tr = "Dört yüz metre sonra"
+pl = "Za czterysta metrów"
+fa = "چهارصد متر جلوتر"
 
 [[clip]]
 id = "sc_in_450"
@@ -109,6 +189,12 @@ group = "speedcam"
 level = "important"
 en = "in four hundred and fifty metres."
 hi = "साढ़े चार सौ मीटर आगे"
+es = "a cuatrocientos cincuenta metros."
+pt = "a quatrocentos e cinquenta metros."
+ru = "Через четыреста пятьдесят метров"
+tr = "Dört yüz elli metre sonra"
+pl = "Za czterysta pięćdziesiąt metrów"
+fa = "چهارصد و پنجاه متر جلوتر"
 
 [[clip]]
 id = "sc_in_500"
@@ -116,6 +202,12 @@ group = "speedcam"
 level = "important"
 en = "in five hundred metres."
 hi = "पाँच सौ मीटर आगे"
+es = "a quinientos metros."
+pt = "a quinhentos metros."
+ru = "Через пятьсот метров"
+tr = "Beş yüz metre sonra"
+pl = "Za pięćset metrów"
+fa = "پانصد متر جلوتر"
 
 [[clip]]
 id = "sc_in_550"
@@ -123,6 +215,12 @@ group = "speedcam"
 level = "important"
 en = "in five hundred and fifty metres."
 hi = "साढ़े पाँच सौ मीटर आगे"
+es = "a quinientos cincuenta metros."
+pt = "a quinhentos e cinquenta metros."
+ru = "Через пятьсот пятьдесят метров"
+tr = "Beş yüz elli metre sonra"
+pl = "Za pięćset pięćdziesiąt metrów"
+fa = "پانصد و پنجاه متر جلوتر"
 
 [[clip]]
 id = "sc_in_600"
@@ -130,6 +228,12 @@ group = "speedcam"
 level = "important"
 en = "in six hundred metres."
 hi = "छह सौ मीटर आगे"
+es = "a seiscientos metros."
+pt = "a seiscentos metros."
+ru = "Через шестьсот метров"
+tr = "Altı yüz metre sonra"
+pl = "Za sześćset metrów"
+fa = "ششصد متر جلوتر"
 
 [[clip]]
 id = "sc_in_650"
@@ -137,6 +241,12 @@ group = "speedcam"
 level = "important"
 en = "in six hundred and fifty metres."
 hi = "साढ़े छह सौ मीटर आगे"
+es = "a seiscientos cincuenta metros."
+pt = "a seiscentos e cinquenta metros."
+ru = "Через шестьсот пятьдесят метров"
+tr = "Altı yüz elli metre sonra"
+pl = "Za sześćset pięćdziesiąt metrów"
+fa = "ششصد و پنجاه متر جلوتر"
 
 [[clip]]
 id = "sc_in_700"
@@ -144,6 +254,12 @@ group = "speedcam"
 level = "important"
 en = "in seven hundred metres."
 hi = "सात सौ मीटर आगे"
+es = "a setecientos metros."
+pt = "a setecentos metros."
+ru = "Через семьсот метров"
+tr = "Yedi yüz metre sonra"
+pl = "Za siedemset metrów"
+fa = "هفتصد متر جلوتر"
 
 [[clip]]
 id = "sc_in_750"
@@ -151,6 +267,12 @@ group = "speedcam"
 level = "important"
 en = "in seven hundred and fifty metres."
 hi = "साढ़े सात सौ मीटर आगे"
+es = "a setecientos cincuenta metros."
+pt = "a setecentos e cinquenta metros."
+ru = "Через семьсот пятьдесят метров"
+tr = "Yedi yüz elli metre sonra"
+pl = "Za siedemset pięćdziesiąt metrów"
+fa = "هفتصد و پنجاه متر جلوتر"
 
 [[clip]]
 id = "sc_in_800"
@@ -158,6 +280,12 @@ group = "speedcam"
 level = "important"
 en = "in eight hundred metres."
 hi = "आठ सौ मीटर आगे"
+es = "a ochocientos metros."
+pt = "a oitocentos metros."
+ru = "Через восемьсот метров"
+tr = "Sekiz yüz metre sonra"
+pl = "Za osiemset metrów"
+fa = "هشتصد متر جلوتر"
 
 [[clip]]
 id = "sc_in_850"
@@ -165,6 +293,12 @@ group = "speedcam"
 level = "important"
 en = "in eight hundred and fifty metres."
 hi = "साढ़े आठ सौ मीटर आगे"
+es = "a ochocientos cincuenta metros."
+pt = "a oitocentos e cinquenta metros."
+ru = "Через восемьсот пятьдесят метров"
+tr = "Sekiz yüz elli metre sonra"
+pl = "Za osiemset pięćdziesiąt metrów"
+fa = "هشتصد و پنجاه متر جلوتر"
 
 [[clip]]
 id = "sc_in_900"
@@ -172,6 +306,12 @@ group = "speedcam"
 level = "important"
 en = "in nine hundred metres."
 hi = "नौ सौ मीटर आगे"
+es = "a novecientos metros."
+pt = "a novecentos metros."
+ru = "Через девятьсот метров"
+tr = "Dokuz yüz metre sonra"
+pl = "Za dziewięćset metrów"
+fa = "نهصد متر جلوتر"
 
 [[clip]]
 id = "sc_in_950"
@@ -179,6 +319,12 @@ group = "speedcam"
 level = "important"
 en = "in nine hundred and fifty metres."
 hi = "साढ़े नौ सौ मीटर आगे"
+es = "a novecientos cincuenta metros."
+pt = "a novecentos e cinquenta metros."
+ru = "Через девятьсот пятьдесят метров"
+tr = "Dokuz yüz elli metre sonra"
+pl = "Za dziewięćset pięćdziesiąt metrów"
+fa = "نهصد و پنجاه متر جلوتر"
 
 [[clip]]
 id = "sc_in_1000"
@@ -186,6 +332,12 @@ group = "speedcam"
 level = "important"
 en = "in one kilometre."
 hi = "एक किलोमीटर आगे"
+es = "a un kilómetro."
+pt = "a um quilômetro."
+ru = "Через один километр"
+tr = "Bir kilometre sonra"
+pl = "Za jeden kilometr"
+fa = "یک کیلومتر جلوتر"
 
 # ---- The limit, when the list has one (20 to 120 km/h in 5s) ----
 
@@ -195,6 +347,12 @@ group = "speedcam"
 level = "important"
 en = "Speed limit twenty."
 hi = "स्पीड लिमिट बीस।"
+es = "Límite veinte."
+pt = "Limite de vinte."
+ru = "Ограничение двадцать."
+tr = "Hız sınırı yirmi."
+pl = "Ograniczenie do dwudziestu."
+fa = "سرعت مجاز بیست."
 
 [[clip]]
 id = "sc_limit_25"
@@ -202,6 +360,12 @@ group = "speedcam"
 level = "important"
 en = "Speed limit twenty-five."
 hi = "स्पीड लिमिट पच्चीस।"
+es = "Límite veinticinco."
+pt = "Limite de vinte e cinco."
+ru = "Ограничение двадцать пять."
+tr = "Hız sınırı yirmi beş."
+pl = "Ograniczenie do dwudziestu pięciu."
+fa = "سرعت مجاز بیست و پنج."
 
 [[clip]]
 id = "sc_limit_30"
@@ -209,6 +373,12 @@ group = "speedcam"
 level = "important"
 en = "Speed limit thirty."
 hi = "स्पीड लिमिट तीस।"
+es = "Límite treinta."
+pt = "Limite de trinta."
+ru = "Ограничение тридцать."
+tr = "Hız sınırı otuz."
+pl = "Ograniczenie do trzydziestu."
+fa = "سرعت مجاز سی."
 
 [[clip]]
 id = "sc_limit_35"
@@ -216,6 +386,12 @@ group = "speedcam"
 level = "important"
 en = "Speed limit thirty-five."
 hi = "स्पीड लिमिट पैंतीस।"
+es = "Límite treinta y cinco."
+pt = "Limite de trinta e cinco."
+ru = "Ограничение тридцать пять."
+tr = "Hız sınırı otuz beş."
+pl = "Ograniczenie do trzydziestu pięciu."
+fa = "سرعت مجاز سی و پنج."
 
 [[clip]]
 id = "sc_limit_40"
@@ -223,6 +399,12 @@ group = "speedcam"
 level = "important"
 en = "Speed limit forty."
 hi = "स्पीड लिमिट चालीस।"
+es = "Límite cuarenta."
+pt = "Limite de quarenta."
+ru = "Ограничение сорок."
+tr = "Hız sınırı kırk."
+pl = "Ograniczenie do czterdziestu."
+fa = "سرعت مجاز چهل."
 
 [[clip]]
 id = "sc_limit_45"
@@ -230,6 +412,12 @@ group = "speedcam"
 level = "important"
 en = "Speed limit forty-five."
 hi = "स्पीड लिमिट पैंतालीस।"
+es = "Límite cuarenta y cinco."
+pt = "Limite de quarenta e cinco."
+ru = "Ограничение сорок пять."
+tr = "Hız sınırı kırk beş."
+pl = "Ograniczenie do czterdziestu pięciu."
+fa = "سرعت مجاز چهل و پنج."
 
 [[clip]]
 id = "sc_limit_50"
@@ -237,6 +425,12 @@ group = "speedcam"
 level = "important"
 en = "Speed limit fifty."
 hi = "स्पीड लिमिट पचास।"
+es = "Límite cincuenta."
+pt = "Limite de cinquenta."
+ru = "Ограничение пятьдесят."
+tr = "Hız sınırı elli."
+pl = "Ograniczenie do pięćdziesięciu."
+fa = "سرعت مجاز پنجاه."
 
 [[clip]]
 id = "sc_limit_55"
@@ -244,6 +438,12 @@ group = "speedcam"
 level = "important"
 en = "Speed limit fifty-five."
 hi = "स्पीड लिमिट पचपन।"
+es = "Límite cincuenta y cinco."
+pt = "Limite de cinquenta e cinco."
+ru = "Ограничение пятьдесят пять."
+tr = "Hız sınırı elli beş."
+pl = "Ograniczenie do pięćdziesięciu pięciu."
+fa = "سرعت مجاز پنجاه و پنج."
 
 [[clip]]
 id = "sc_limit_60"
@@ -251,6 +451,12 @@ group = "speedcam"
 level = "important"
 en = "Speed limit sixty."
 hi = "स्पीड लिमिट साठ।"
+es = "Límite sesenta."
+pt = "Limite de sessenta."
+ru = "Ограничение шестьдесят."
+tr = "Hız sınırı altmış."
+pl = "Ograniczenie do sześćdziesięciu."
+fa = "سرعت مجاز شصت."
 
 [[clip]]
 id = "sc_limit_65"
@@ -258,6 +464,12 @@ group = "speedcam"
 level = "important"
 en = "Speed limit sixty-five."
 hi = "स्पीड लिमिट पैंसठ।"
+es = "Límite sesenta y cinco."
+pt = "Limite de sessenta e cinco."
+ru = "Ограничение шестьдесят пять."
+tr = "Hız sınırı altmış beş."
+pl = "Ograniczenie do sześćdziesięciu pięciu."
+fa = "سرعت مجاز شصت و پنج."
 
 [[clip]]
 id = "sc_limit_70"
@@ -265,6 +477,12 @@ group = "speedcam"
 level = "important"
 en = "Speed limit seventy."
 hi = "स्पीड लिमिट सत्तर।"
+es = "Límite setenta."
+pt = "Limite de setenta."
+ru = "Ограничение семьдесят."
+tr = "Hız sınırı yetmiş."
+pl = "Ograniczenie do siedemdziesięciu."
+fa = "سرعت مجاز هفتاد."
 
 [[clip]]
 id = "sc_limit_75"
@@ -272,6 +490,12 @@ group = "speedcam"
 level = "important"
 en = "Speed limit seventy-five."
 hi = "स्पीड लिमिट पचहत्तर।"
+es = "Límite setenta y cinco."
+pt = "Limite de setenta e cinco."
+ru = "Ограничение семьдесят пять."
+tr = "Hız sınırı yetmiş beş."
+pl = "Ograniczenie do siedemdziesięciu pięciu."
+fa = "سرعت مجاز هفتاد و پنج."
 
 [[clip]]
 id = "sc_limit_80"
@@ -279,6 +503,12 @@ group = "speedcam"
 level = "important"
 en = "Speed limit eighty."
 hi = "स्पीड लिमिट अस्सी।"
+es = "Límite ochenta."
+pt = "Limite de oitenta."
+ru = "Ограничение восемьдесят."
+tr = "Hız sınırı seksen."
+pl = "Ograniczenie do osiemdziesięciu."
+fa = "سرعت مجاز هشتاد."
 
 [[clip]]
 id = "sc_limit_85"
@@ -286,6 +516,12 @@ group = "speedcam"
 level = "important"
 en = "Speed limit eighty-five."
 hi = "स्पीड लिमिट पचासी।"
+es = "Límite ochenta y cinco."
+pt = "Limite de oitenta e cinco."
+ru = "Ограничение восемьдесят пять."
+tr = "Hız sınırı seksen beş."
+pl = "Ograniczenie do osiemdziesięciu pięciu."
+fa = "سرعت مجاز هشتاد و پنج."
 
 [[clip]]
 id = "sc_limit_90"
@@ -293,6 +529,12 @@ group = "speedcam"
 level = "important"
 en = "Speed limit ninety."
 hi = "स्पीड लिमिट नब्बे।"
+es = "Límite noventa."
+pt = "Limite de noventa."
+ru = "Ограничение девяносто."
+tr = "Hız sınırı doksan."
+pl = "Ograniczenie do dziewięćdziesięciu."
+fa = "سرعت مجاز نود."
 
 [[clip]]
 id = "sc_limit_95"
@@ -300,6 +542,12 @@ group = "speedcam"
 level = "important"
 en = "Speed limit ninety-five."
 hi = "स्पीड लिमिट पचानवे।"
+es = "Límite noventa y cinco."
+pt = "Limite de noventa e cinco."
+ru = "Ограничение девяносто пять."
+tr = "Hız sınırı doksan beş."
+pl = "Ograniczenie do dziewięćdziesięciu pięciu."
+fa = "سرعت مجاز نود و پنج."
 
 [[clip]]
 id = "sc_limit_100"
@@ -307,6 +555,12 @@ group = "speedcam"
 level = "important"
 en = "Speed limit one hundred."
 hi = "स्पीड लिमिट सौ।"
+es = "Límite cien."
+pt = "Limite de cem."
+ru = "Ограничение сто."
+tr = "Hız sınırı yüz."
+pl = "Ograniczenie do stu."
+fa = "سرعت مجاز صد."
 
 [[clip]]
 id = "sc_limit_105"
@@ -314,6 +568,12 @@ group = "speedcam"
 level = "important"
 en = "Speed limit one hundred and five."
 hi = "स्पीड लिमिट एक सौ पाँच।"
+es = "Límite ciento cinco."
+pt = "Limite de cento e cinco."
+ru = "Ограничение сто пять."
+tr = "Hız sınırı yüz beş."
+pl = "Ograniczenie do stu pięciu."
+fa = "سرعت مجاز صد و پنج."
 
 [[clip]]
 id = "sc_limit_110"
@@ -321,6 +581,12 @@ group = "speedcam"
 level = "important"
 en = "Speed limit one hundred and ten."
 hi = "स्पीड लिमिट एक सौ दस।"
+es = "Límite ciento diez."
+pt = "Limite de cento e dez."
+ru = "Ограничение сто десять."
+tr = "Hız sınırı yüz on."
+pl = "Ograniczenie do stu dziesięciu."
+fa = "سرعت مجاز صد و ده."
 
 [[clip]]
 id = "sc_limit_115"
@@ -328,6 +594,12 @@ group = "speedcam"
 level = "important"
 en = "Speed limit one hundred and fifteen."
 hi = "स्पीड लिमिट एक सौ पंद्रह।"
+es = "Límite ciento quince."
+pt = "Limite de cento e quinze."
+ru = "Ограничение сто пятнадцать."
+tr = "Hız sınırı yüz on beş."
+pl = "Ograniczenie do stu piętnastu."
+fa = "سرعت مجاز صد و پانزده."
 
 [[clip]]
 id = "sc_limit_120"
@@ -335,6 +607,12 @@ group = "speedcam"
 level = "important"
 en = "Speed limit one hundred and twenty."
 hi = "स्पीड लिमिट एक सौ बीस।"
+es = "Límite ciento veinte."
+pt = "Limite de cento e vinte."
+ru = "Ограничение сто двадцать."
+tr = "Hız sınırı yüz yirmi."
+pl = "Ograniczenie do stu dwudziestu."
+fa = "سرعت مجاز صد و بیست."
 
 # ---- Fixed callouts, once per pass ----
 
@@ -344,6 +622,12 @@ group = "speedcam"
 level = "important"
 en = "Camera in two hundred metres."
 hi = "दो सौ मीटर आगे कैमरा।"
+es = "Cámara a doscientos metros."
+pt = "Radar a duzentos metros."
+ru = "Камера через двести метров."
+tr = "İki yüz metre sonra kamera."
+pl = "Kamera za dwieście metrów."
+fa = "دوربین در دویست متری."
 
 [[clip]]
 id = "sc_at_100"
@@ -351,6 +635,12 @@ group = "speedcam"
 level = "important"
 en = "Camera in one hundred metres."
 hi = "सौ मीटर आगे कैमरा।"
+es = "Cámara a cien metros."
+pt = "Radar a cem metros."
+ru = "Камера через сто метров."
+tr = "Yüz metre sonra kamera."
+pl = "Kamera za sto metrów."
+fa = "دوربین در صد متری."
 
 [[clip]]
 id = "sc_at_10"
@@ -358,6 +648,12 @@ group = "speedcam"
 level = "important"
 en = "Ten metres."
 hi = "दस मीटर।"
+es = "Diez metros."
+pt = "Dez metros."
+ru = "Десять метров."
+tr = "On metre."
+pl = "Dziesięć metrów."
+fa = "ده متر."
 
 # ---- Newer than the first packs: optional ----
 # The camera takes a pack without these and plays a chime instead
@@ -370,7 +666,14 @@ id = "sc_over_limit"
 group = "speedcam"
 level = "important"
 optional = true
-en = "You are over the limit."
+en = "Watch your speed."
+hi = "स्पीड पर ध्यान दें।"
+es = "Vigile su velocidad."
+pt = "Atenção à velocidade."
+ru = "Следите за скоростью."
+tr = "Hızınıza dikkat edin."
+pl = "Uważaj na prędkość."
+fa = "مراقب سرعت باشید."
 
 # The rest reminder (speedcam_rest_reminder), after 90, 120 or 180 minutes of driving.
 [[clip]]
@@ -379,3 +682,601 @@ group = "speedcam"
 level = "important"
 optional = true
 en = "You have been driving for a long time. Please take a break."
+hi = "आप काफ़ी देर से गाड़ी चला रहे हैं। कृपया थोड़ा आराम करें।"
+es = "Lleva mucho tiempo al volante. Haga una pausa."
+pt = "Você está dirigindo há muito tempo. Faça uma pausa."
+ru = "Вы долго за рулём. Сделайте перерыв."
+tr = "Uzun süredir araç kullanıyorsunuz. Lütfen mola verin."
+pl = "Prowadzisz już długo. Zrób przerwę."
+fa = "مدت زیادی است که رانندگی می‌کنید. لطفاً کمی استراحت کنید."
+
+# ---- Turn-by-turn guidance: optional (dtt_core::voicepack::GUIDANCE_CLIPS) ----
+# Joined as voice/README.md "Driving prompts" says, the same in every language.
+
+[[clip]]
+id = "nav_in_50"
+group = "nav"
+level = "important"
+optional = true
+en = "In fifty metres,"
+hi = "पचास मीटर आगे"
+es = "En cincuenta metros,"
+pt = "Em cinquenta metros,"
+ru = "Через пятьдесят метров"
+tr = "Elli metre sonra"
+pl = "Za pięćdziesiąt metrów"
+fa = "پنجاه متر جلوتر"
+
+[[clip]]
+id = "nav_in_100"
+group = "nav"
+level = "important"
+optional = true
+en = "In one hundred metres,"
+hi = "सौ मीटर आगे"
+es = "En cien metros,"
+pt = "Em cem metros,"
+ru = "Через сто метров"
+tr = "Yüz metre sonra"
+pl = "Za sto metrów"
+fa = "صد متر جلوتر"
+
+[[clip]]
+id = "nav_in_150"
+group = "nav"
+level = "important"
+optional = true
+en = "In one hundred and fifty metres,"
+hi = "डेढ़ सौ मीटर आगे"
+es = "En ciento cincuenta metros,"
+pt = "Em cento e cinquenta metros,"
+ru = "Через сто пятьдесят метров"
+tr = "Yüz elli metre sonra"
+pl = "Za sto pięćdziesiąt metrów"
+fa = "صد و پنجاه متر جلوتر"
+
+[[clip]]
+id = "nav_in_200"
+group = "nav"
+level = "important"
+optional = true
+en = "In two hundred metres,"
+hi = "दो सौ मीटर आगे"
+es = "En doscientos metros,"
+pt = "Em duzentos metros,"
+ru = "Через двести метров"
+tr = "İki yüz metre sonra"
+pl = "Za dwieście metrów"
+fa = "دویست متر جلوتر"
+
+[[clip]]
+id = "nav_in_250"
+group = "nav"
+level = "important"
+optional = true
+en = "In two hundred and fifty metres,"
+hi = "दो सौ पचास मीटर आगे"
+es = "En doscientos cincuenta metros,"
+pt = "Em duzentos e cinquenta metros,"
+ru = "Через двести пятьдесят метров"
+tr = "İki yüz elli metre sonra"
+pl = "Za dwieście pięćdziesiąt metrów"
+fa = "دویست و پنجاه متر جلوتر"
+
+[[clip]]
+id = "nav_in_300"
+group = "nav"
+level = "important"
+optional = true
+en = "In three hundred metres,"
+hi = "तीन सौ मीटर आगे"
+es = "En trescientos metros,"
+pt = "Em trezentos metros,"
+ru = "Через триста метров"
+tr = "Üç yüz metre sonra"
+pl = "Za trzysta metrów"
+fa = "سیصد متر جلوتر"
+
+[[clip]]
+id = "nav_in_400"
+group = "nav"
+level = "important"
+optional = true
+en = "In four hundred metres,"
+hi = "चार सौ मीटर आगे"
+es = "En cuatrocientos metros,"
+pt = "Em quatrocentos metros,"
+ru = "Через четыреста метров"
+tr = "Dört yüz metre sonra"
+pl = "Za czterysta metrów"
+fa = "چهارصد متر جلوتر"
+
+[[clip]]
+id = "nav_in_500"
+group = "nav"
+level = "important"
+optional = true
+en = "In five hundred metres,"
+hi = "पाँच सौ मीटर आगे"
+es = "En quinientos metros,"
+pt = "Em quinhentos metros,"
+ru = "Через пятьсот метров"
+tr = "Beş yüz metre sonra"
+pl = "Za pięćset metrów"
+fa = "پانصد متر جلوتر"
+
+[[clip]]
+id = "nav_in_600"
+group = "nav"
+level = "important"
+optional = true
+en = "In six hundred metres,"
+hi = "छह सौ मीटर आगे"
+es = "En seiscientos metros,"
+pt = "Em seiscentos metros,"
+ru = "Через шестьсот метров"
+tr = "Altı yüz metre sonra"
+pl = "Za sześćset metrów"
+fa = "ششصد متر جلوتر"
+
+[[clip]]
+id = "nav_in_700"
+group = "nav"
+level = "important"
+optional = true
+en = "In seven hundred metres,"
+hi = "सात सौ मीटर आगे"
+es = "En setecientos metros,"
+pt = "Em setecentos metros,"
+ru = "Через семьсот метров"
+tr = "Yedi yüz metre sonra"
+pl = "Za siedemset metrów"
+fa = "هفتصد متر جلوتر"
+
+[[clip]]
+id = "nav_in_800"
+group = "nav"
+level = "important"
+optional = true
+en = "In eight hundred metres,"
+hi = "आठ सौ मीटर आगे"
+es = "En ochocientos metros,"
+pt = "Em oitocentos metros,"
+ru = "Через восемьсот метров"
+tr = "Sekiz yüz metre sonra"
+pl = "Za osiemset metrów"
+fa = "هشتصد متر جلوتر"
+
+[[clip]]
+id = "nav_in_900"
+group = "nav"
+level = "important"
+optional = true
+en = "In nine hundred metres,"
+hi = "नौ सौ मीटर आगे"
+es = "En novecientos metros,"
+pt = "Em novecentos metros,"
+ru = "Через девятьсот метров"
+tr = "Dokuz yüz metre sonra"
+pl = "Za dziewięćset metrów"
+fa = "نهصد متر جلوتر"
+
+[[clip]]
+id = "nav_in_1000"
+group = "nav"
+level = "important"
+optional = true
+en = "In one kilometre,"
+hi = "एक किलोमीटर आगे"
+es = "En un kilómetro,"
+pt = "Em um quilômetro,"
+ru = "Через один километр"
+tr = "Bir kilometre sonra"
+pl = "Za jeden kilometr"
+fa = "یک کیلومتر جلوتر"
+
+[[clip]]
+id = "nav_in_1500"
+group = "nav"
+level = "important"
+optional = true
+en = "In one and a half kilometres,"
+hi = "डेढ़ किलोमीटर आगे"
+es = "En un kilómetro y medio,"
+pt = "Em um quilômetro e meio,"
+ru = "Через полтора километра"
+tr = "Bir buçuk kilometre sonra"
+pl = "Za półtora kilometra"
+fa = "یک و نیم کیلومتر جلوتر"
+
+[[clip]]
+id = "nav_in_2000"
+group = "nav"
+level = "important"
+optional = true
+en = "In two kilometres,"
+hi = "दो किलोमीटर आगे"
+es = "En dos kilómetros,"
+pt = "Em dois quilômetros,"
+ru = "Через два километра"
+tr = "İki kilometre sonra"
+pl = "Za dwa kilometry"
+fa = "دو کیلومتر جلوتر"
+
+[[clip]]
+id = "nav_in_3000"
+group = "nav"
+level = "important"
+optional = true
+en = "In three kilometres,"
+hi = "तीन किलोमीटर आगे"
+es = "En tres kilómetros,"
+pt = "Em três quilômetros,"
+ru = "Через три километра"
+tr = "Üç kilometre sonra"
+pl = "Za trzy kilometry"
+fa = "سه کیلومتر جلوتر"
+
+[[clip]]
+id = "nav_in_5000"
+group = "nav"
+level = "important"
+optional = true
+en = "In five kilometres,"
+hi = "पाँच किलोमीटर आगे"
+es = "En cinco kilómetros,"
+pt = "Em cinco quilômetros,"
+ru = "Через пять километров"
+tr = "Beş kilometre sonra"
+pl = "Za pięć kilometrów"
+fa = "پنج کیلومتر جلوتر"
+
+[[clip]]
+id = "nav_in_10000"
+group = "nav"
+level = "important"
+optional = true
+en = "In ten kilometres,"
+hi = "दस किलोमीटर आगे"
+es = "En diez kilómetros,"
+pt = "Em dez quilômetros,"
+ru = "Через десять километров"
+tr = "On kilometre sonra"
+pl = "Za dziesięć kilometrów"
+fa = "ده کیلومتر جلوتر"
+
+[[clip]]
+id = "nav_left"
+group = "nav"
+level = "important"
+optional = true
+en = "turn left."
+hi = "बाएँ मुड़ें।"
+es = "gire a la izquierda."
+pt = "vire à esquerda."
+ru = "поверните налево."
+tr = "sola dönün."
+pl = "skręć w lewo."
+fa = "به چپ بپیچید."
+
+[[clip]]
+id = "nav_right"
+group = "nav"
+level = "important"
+optional = true
+en = "turn right."
+hi = "दाएँ मुड़ें।"
+es = "gire a la derecha."
+pt = "vire à direita."
+ru = "поверните направо."
+tr = "sağa dönün."
+pl = "skręć w prawo."
+fa = "به راست بپیچید."
+
+[[clip]]
+id = "nav_slight_left"
+group = "nav"
+level = "important"
+optional = true
+en = "turn slightly left."
+hi = "हल्का बाएँ मुड़ें।"
+es = "gire ligeramente a la izquierda."
+pt = "vire levemente à esquerda."
+ru = "плавно поверните налево."
+tr = "hafif sola dönün."
+pl = "skręć lekko w lewo."
+fa = "کمی به چپ بپیچید."
+
+[[clip]]
+id = "nav_slight_right"
+group = "nav"
+level = "important"
+optional = true
+en = "turn slightly right."
+hi = "हल्का दाएँ मुड़ें।"
+es = "gire ligeramente a la derecha."
+pt = "vire levemente à direita."
+ru = "плавно поверните направо."
+tr = "hafif sağa dönün."
+pl = "skręć lekko w prawo."
+fa = "کمی به راست بپیچید."
+
+[[clip]]
+id = "nav_sharp_left"
+group = "nav"
+level = "important"
+optional = true
+en = "turn sharply left."
+hi = "तेज़ बाएँ मोड़ लें।"
+es = "haga un giro cerrado a la izquierda."
+pt = "faça uma curva fechada à esquerda."
+ru = "круто поверните налево."
+tr = "keskin sola dönün."
+pl = "skręć ostro w lewo."
+fa = "با زاویهٔ تند به چپ بپیچید."
+
+[[clip]]
+id = "nav_sharp_right"
+group = "nav"
+level = "important"
+optional = true
+en = "turn sharply right."
+hi = "तेज़ दाएँ मोड़ लें।"
+es = "haga un giro cerrado a la derecha."
+pt = "faça uma curva fechada à direita."
+ru = "круто поверните направо."
+tr = "keskin sağa dönün."
+pl = "skręć ostro w prawo."
+fa = "با زاویهٔ تند به راست بپیچید."
+
+[[clip]]
+id = "nav_keep_left"
+group = "nav"
+level = "important"
+optional = true
+en = "keep left."
+hi = "बाईं ओर रहें।"
+es = "manténgase a la izquierda."
+pt = "mantenha-se à esquerda."
+ru = "держитесь левее."
+tr = "solda kalın."
+pl = "trzymaj się lewej strony."
+fa = "از سمت چپ بروید."
+
+[[clip]]
+id = "nav_keep_right"
+group = "nav"
+level = "important"
+optional = true
+en = "keep right."
+hi = "दाईं ओर रहें।"
+es = "manténgase a la derecha."
+pt = "mantenha-se à direita."
+ru = "держитесь правее."
+tr = "sağda kalın."
+pl = "trzymaj się prawej strony."
+fa = "از سمت راست بروید."
+
+[[clip]]
+id = "nav_exit"
+group = "nav"
+level = "important"
+optional = true
+en = "take the exit."
+hi = "एग्ज़िट लें।"
+es = "tome la salida."
+pt = "pegue a saída."
+ru = "сверните на съезд."
+tr = "çıkışa girin."
+pl = "zjedź zjazdem."
+fa = "از خروجی خارج شوید."
+
+[[clip]]
+id = "nav_roundabout_1"
+group = "nav"
+level = "important"
+optional = true
+en = "at the roundabout, take the first exit."
+hi = "गोल चक्कर पर पहला एग्ज़िट लें।"
+es = "en la rotonda, tome la primera salida."
+pt = "na rotatória, pegue a primeira saída."
+ru = "на кольце первый съезд."
+tr = "dönel kavşakta birinci çıkıştan çıkın."
+pl = "na rondzie pierwszy zjazd."
+fa = "در میدان از خروجی اول خارج شوید."
+
+[[clip]]
+id = "nav_roundabout_2"
+group = "nav"
+level = "important"
+optional = true
+en = "at the roundabout, take the second exit."
+hi = "गोल चक्कर पर दूसरा एग्ज़िट लें।"
+es = "en la rotonda, tome la segunda salida."
+pt = "na rotatória, pegue a segunda saída."
+ru = "на кольце второй съезд."
+tr = "dönel kavşakta ikinci çıkıştan çıkın."
+pl = "na rondzie drugi zjazd."
+fa = "در میدان از خروجی دوم خارج شوید."
+
+[[clip]]
+id = "nav_roundabout_3"
+group = "nav"
+level = "important"
+optional = true
+en = "at the roundabout, take the third exit."
+hi = "गोल चक्कर पर तीसरा एग्ज़िट लें।"
+es = "en la rotonda, tome la tercera salida."
+pt = "na rotatória, pegue a terceira saída."
+ru = "на кольце третий съезд."
+tr = "dönel kavşakta üçüncü çıkıştan çıkın."
+pl = "na rondzie trzeci zjazd."
+fa = "در میدان از خروجی سوم خارج شوید."
+
+[[clip]]
+id = "nav_roundabout_4"
+group = "nav"
+level = "important"
+optional = true
+en = "at the roundabout, take the fourth exit."
+hi = "गोल चक्कर पर चौथा एग्ज़िट लें।"
+es = "en la rotonda, tome la cuarta salida."
+pt = "na rotatória, pegue a quarta saída."
+ru = "на кольце четвёртый съезд."
+tr = "dönel kavşakta dördüncü çıkıştan çıkın."
+pl = "na rondzie czwarty zjazd."
+fa = "در میدان از خروجی چهارم خارج شوید."
+
+[[clip]]
+id = "nav_roundabout_5"
+group = "nav"
+level = "important"
+optional = true
+en = "at the roundabout, take the fifth exit."
+hi = "गोल चक्कर पर पाँचवाँ एग्ज़िट लें।"
+es = "en la rotonda, tome la quinta salida."
+pt = "na rotatória, pegue a quinta saída."
+ru = "на кольце пятый съезд."
+tr = "dönel kavşakta beşinci çıkıştan çıkın."
+pl = "na rondzie piąty zjazd."
+fa = "در میدان از خروجی پنجم خارج شوید."
+
+[[clip]]
+id = "nav_roundabout_6"
+group = "nav"
+level = "important"
+optional = true
+en = "at the roundabout, take the sixth exit."
+hi = "गोल चक्कर पर छठा एग्ज़िट लें।"
+es = "en la rotonda, tome la sexta salida."
+pt = "na rotatória, pegue a sexta saída."
+ru = "на кольце шестой съезд."
+tr = "dönel kavşakta altıncı çıkıştan çıkın."
+pl = "na rondzie szósty zjazd."
+fa = "در میدان از خروجی ششم خارج شوید."
+
+[[clip]]
+id = "nav_roundabout_7"
+group = "nav"
+level = "important"
+optional = true
+en = "at the roundabout, take the seventh exit."
+hi = "गोल चक्कर पर सातवाँ एग्ज़िट लें।"
+es = "en la rotonda, tome la séptima salida."
+pt = "na rotatória, pegue a sétima saída."
+ru = "на кольце седьмой съезд."
+tr = "dönel kavşakta yedinci çıkıştan çıkın."
+pl = "na rondzie siódmy zjazd."
+fa = "در میدان از خروجی هفتم خارج شوید."
+
+[[clip]]
+id = "nav_roundabout_8"
+group = "nav"
+level = "important"
+optional = true
+en = "at the roundabout, take the eighth exit."
+hi = "गोल चक्कर पर आठवाँ एग्ज़िट लें।"
+es = "en la rotonda, tome la octava salida."
+pt = "na rotatória, pegue a oitava saída."
+ru = "на кольце восьмой съезд."
+tr = "dönel kavşakta sekizinci çıkıştan çıkın."
+pl = "na rondzie ósmy zjazd."
+fa = "در میدان از خروجی هشتم خارج شوید."
+
+[[clip]]
+id = "nav_roundabout"
+group = "nav"
+level = "important"
+optional = true
+en = "enter the roundabout."
+hi = "गोल चक्कर में जाएँ।"
+es = "entre en la rotonda."
+pt = "entre na rotatória."
+ru = "въезжайте на кольцо."
+tr = "dönel kavşakta ilerleyin."
+pl = "wjedź na rondo."
+fa = "وارد میدان شوید."
+
+[[clip]]
+id = "nav_uturn"
+group = "nav"
+level = "important"
+optional = true
+en = "make a U-turn."
+hi = "यू-टर्न लें।"
+es = "haga un giro en U."
+pt = "faça o retorno."
+ru = "развернитесь."
+tr = "U dönüşü yapın."
+pl = "zawróć."
+fa = "دور بزنید."
+
+[[clip]]
+id = "nav_continue"
+group = "nav"
+level = "important"
+optional = true
+en = "continue straight."
+hi = "सीधे चलते रहें।"
+es = "siga recto."
+pt = "siga em frente."
+ru = "продолжайте движение прямо."
+tr = "düz devam edin."
+pl = "jedź prosto."
+fa = "مستقیم بروید."
+
+[[clip]]
+id = "nav_arriving"
+group = "nav"
+level = "important"
+optional = true
+en = "you will reach your destination."
+hi = "आप अपनी मंज़िल पर पहुँच जाएँगे।"
+es = "llegará a su destino."
+pt = "você chegará ao seu destino."
+ru = "вы будете на месте."
+tr = "hedefinize ulaşacaksınız."
+pl = "dotrzesz do celu."
+fa = "به مقصد می‌رسید."
+
+[[clip]]
+id = "nav_arrive"
+group = "nav"
+level = "important"
+optional = true
+en = "You have arrived."
+hi = "आप अपनी मंज़िल पर पहुँच गए हैं।"
+es = "Ha llegado a su destino."
+pt = "Você chegou ao seu destino."
+ru = "Вы приехали."
+tr = "Hedefinize ulaştınız."
+pl = "Jesteś na miejscu."
+fa = "به مقصد رسیدید."
+
+[[clip]]
+id = "nav_rerouted"
+group = "nav"
+level = "important"
+optional = true
+en = "Route recalculated."
+hi = "नया रास्ता चुना गया है।"
+es = "Ruta recalculada."
+pt = "Rota recalculada."
+ru = "Маршрут перестроен."
+tr = "Rota yeniden hesaplandı."
+pl = "Trasa została przeliczona."
+fa = "مسیر دوباره محاسبه شد."
+
+[[clip]]
+id = "nav_then"
+group = "nav"
+level = "important"
+optional = true
+en = "then"
+hi = "फिर"
+es = "después"
+pt = "depois"
+ru = "затем"
+tr = "ardından"
+pl = "następnie"
+fa = "سپس"

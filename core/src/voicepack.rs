@@ -88,6 +88,56 @@ pub const REQUIRED_CLIPS: &[&str] = &[
     "more_than_nine",
 ];
 
+/// The clips a *driving pack* (the speed-camera pack, `voice/speedcam/catalog.toml`) has besides
+/// [`crate::speedcams::VOICE_CLIPS`] and its two optional ones, for turn-by-turn guidance
+/// (what each says and how they join: voice/README.md "Driving prompts"). The camera never
+/// requires them, so firmware from before them takes the pack, and a pack from before them still
+/// works: whoever speaks one asks [`Pack::clip`] first.
+pub const GUIDANCE_CLIPS: &[&str] = &[
+    "nav_in_50",
+    "nav_in_100",
+    "nav_in_150",
+    "nav_in_200",
+    "nav_in_250",
+    "nav_in_300",
+    "nav_in_400",
+    "nav_in_500",
+    "nav_in_600",
+    "nav_in_700",
+    "nav_in_800",
+    "nav_in_900",
+    "nav_in_1000",
+    "nav_in_1500",
+    "nav_in_2000",
+    "nav_in_3000",
+    "nav_in_5000",
+    "nav_in_10000",
+    "nav_left",
+    "nav_right",
+    "nav_slight_left",
+    "nav_slight_right",
+    "nav_sharp_left",
+    "nav_sharp_right",
+    "nav_keep_left",
+    "nav_keep_right",
+    "nav_exit",
+    "nav_roundabout_1",
+    "nav_roundabout_2",
+    "nav_roundabout_3",
+    "nav_roundabout_4",
+    "nav_roundabout_5",
+    "nav_roundabout_6",
+    "nav_roundabout_7",
+    "nav_roundabout_8",
+    "nav_roundabout",
+    "nav_uturn",
+    "nav_continue",
+    "nav_arriving",
+    "nav_arrive",
+    "nav_rerouted",
+    "nav_then",
+];
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Header {

@@ -29,7 +29,7 @@ import kotlinx.coroutines.sync.withLock
 
 /**
  * UI-13: keeps the camera speaking the voice the owner wants. By default that is the app's
- * language: English is the camera's built-in voice, Hindi the pack this app carries. A voice
+ * language: English is the camera's built-in voice, the others are packs this app carries. A voice
  * picked by hand on *Camera voice* stays until following is switched back on. Runs on every
  * connect, when the app's language changes, and when the choice changes.
  */

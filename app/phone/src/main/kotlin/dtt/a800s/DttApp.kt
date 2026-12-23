@@ -74,6 +74,7 @@ class DttApp : Application() {
         super.onConfigurationChanged(newConfig)
         updateLanguage(newConfig)
         container.voice.languageChanged()
+        container.speedcamPush.languageChanged()
     }
 
     /** Takes over a change of language from [config], and makes again what is shown outside the activities. The link's notification and Android Auto follow [AppLanguage.shown]. */

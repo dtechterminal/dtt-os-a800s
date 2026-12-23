@@ -132,9 +132,9 @@ pub const VOICE_CLIPS: &[&str] = &[
     "sc_at_10",
 ];
 
-/// Said over the limit near a camera (`speedcam_overspeed`): "You are over the limit."
+/// Said over the limit near a camera (`speedcam_overspeed`): "Watch your speed."
 pub const CLIP_OVER_LIMIT: &str = "sc_over_limit";
-/// The rest reminder (`speedcam_rest_reminder`): "Time for a break."
+/// The rest reminder (`speedcam_rest_reminder`): "You have been driving for a long time. Please take a break."
 pub const CLIP_REST: &str = "sc_rest";
 /// Clips newer than the first packs: a pack may lack them, and speedcamd then plays a chime in
 /// their place. (Making them required would refuse every pack made before them.)

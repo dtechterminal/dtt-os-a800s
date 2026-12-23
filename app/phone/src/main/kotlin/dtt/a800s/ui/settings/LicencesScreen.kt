@@ -45,6 +45,7 @@ fun LicencesScreen(speedcams: NetbusRefresher, onBack: () -> Unit) {
                 tr("Map library") to "MapLibre Native (BSD-2-Clause)",
             ),
         )
+        VoiceCredits()
         Group(
             tr("App"),
             null,
@@ -56,6 +57,20 @@ fun LicencesScreen(speedcams: NetbusRefresher, onBack: () -> Unit) {
         Spacer(Modifier.height(20.dp))
     }
 }
+
+/** The camera's voices (voice/README.md "Voices and licences"): their CC BY licences ask for these credits. */
+@Composable
+private fun VoiceCredits() = Group(
+    tr("Camera voices"),
+    tr("All of them are computer voices, not recordings of a person."),
+    listOf(
+        "English, हिन्दी, Español, Português" to "Kokoro-82M by hexgrad (Apache-2.0)",
+        "Русский" to "Piper, voice natasha: SOVA Dataset by Virtual Assistant, LLC (CC BY 4.0) and Hi-Fi TTS by Bakhturina et al. (CC BY 4.0)",
+        "Türkçe" to "Piper, voice antalia by ozgurguler: Antalia Turkish single-speaker scripted speech by Patientdesk.ai (CC BY 4.0)",
+        "Polski" to "Piper, voice mc_speech: The MC Speech Dataset (CC0)",
+        "فارسی" to "Ava-82M by Nimruz (Apache-2.0), made from Kokoro-82M and Mana-TTS (CC0)",
+    ),
+)
 
 private fun credit(s: SpeedcamSource): String =
     listOfNotNull(

@@ -81,11 +81,12 @@ class SpeedcamPushTest {
     private suspend fun TestScope.rig(
         local: Local, feature: Boolean = true, voice: ByteArray? = null, cameraList: dtt.a800s.camera.SpeedcamStatus? = dtt.a800s.camera.fake.FakeSpeedcams.OLDER,
         voices: List<ByteArray> = listOfNotNull(voice), store: SpeedcamStore = SpeedcamStore(Files.createTempDirectory("push").toFile()),
+        language: () -> String = { "en" },
     ): Pair<TestRig, SpeedcamPush> {
         val rig = TestRig(this, speedcams = cameraList)
         if (!feature) rig.fake.features = Feature.entries.toSet() - Feature.SPEEDCAMS
         rig.pairDirectly()
-        val push = SpeedcamPush(rig.fake, rig.manager, local, Packs(voices), store, backgroundScope, clock = { testScheduler.currentTime })
+        val push = SpeedcamPush(rig.fake, rig.manager, local, Packs(voices), store, backgroundScope, clock = { testScheduler.currentTime }, appLanguage = language)
         push.start()
         rig.manager.want(Want.UI)
         advanceTimeBy(200)
@@ -266,6 +267,31 @@ class SpeedcamPushTest {
         assertEquals(VoicePacks.sha256(english), rig.fake.speedcamVoice().active!!.id)
         assertEquals(listOf("en", "hi"), push.carriedVoices().map { it.language }.sorted())
         rig.manager.release(Want.UI)
+    }
+
+    @Test
+    fun theAlertVoiceFollowsTheAppUntilTheOwnerPicksOne() = runTest {
+        val local = Local(sources).apply { set(5) }
+        val polish = voicePack("Polski · Piper MC", "pl", order = true)
+        var app = "pl"
+        val (rig, push) = rig(local, voices = listOf(english, hindi, polish), language = { app })
+        assertEquals(VoicePacks.sha256(polish), rig.fake.speedcamVoice().active!!.id)
+        app = "hi"
+        push.languageChanged()
+        advanceTimeBy(200)
+        assertEquals(VoicePacks.sha256(hindi), rig.fake.speedcamVoice().active!!.id)
+        // Picking the voice that is on now keeps it when the app's language changes.
+        push.chooseVoice("hi")
+        app = "en"
+        push.languageChanged()
+        advanceTimeBy(200)
+        assertEquals("hi", push.voiceLanguage.value)
+        assertEquals(2, rig.fake.speedcamVoiceInstalls)
+        // A language without a voice: English.
+        val (other, _) = rig(local, voices = listOf(english, hindi), language = { "de" })
+        assertEquals(VoicePacks.sha256(english), other.fake.speedcamVoice().active!!.id)
+        rig.manager.release(Want.UI)
+        other.manager.release(Want.UI)
     }
 
     @Test
