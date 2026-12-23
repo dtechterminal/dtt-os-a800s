@@ -729,7 +729,7 @@ private fun Sections(ui: HomeUi, nav: HomeNav) {
                 }
                 if (guides) {
                     SectionTile(
-                        tr("Navigation"), tr("Routes on offline maps"), BoardIcons.Navigate, BlobShapes.Sunny,
+                        tr("Navigation"), tr("Turn-by-turn on offline maps"), BoardIcons.Navigate, BlobShapes.Sunny,
                         RoundedCornerShape(topStart = 8.dp, bottomStart = if (perf) 8.dp else 28.dp, topEnd = 8.dp, bottomEnd = 28.dp), nav.navigate,
                     )
                 }

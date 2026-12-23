@@ -255,6 +255,8 @@ pub struct Engine {
     /// Fixes in a row over the target's limit and the tolerance.
     over_fixes: u8,
     over: bool,
+    /// The map's limit where the car is ([`Engine::set_road_limit`]).
+    road_limit: Option<u8>,
 }
 
 impl Engine {
@@ -265,12 +267,13 @@ impl Engine {
         }
     }
 
-    /// Forgets everything (list reloaded, settings changed, GPS lost) but the speech lengths
-    /// and the tolerance.
+    /// Forgets everything (list reloaded, settings changed, GPS lost) but the speech lengths,
+    /// the tolerance and the road's limit.
     pub fn reset(&mut self) {
         *self = Engine {
             speech_len: self.speech_len.take(),
             tolerance_kmh: self.tolerance_kmh,
+            road_limit: self.road_limit,
             ..Engine::new()
         };
     }
@@ -278,6 +281,13 @@ impl Engine {
     /// Warn when over a camera's limit by more than `tolerance_kmh`; `None`: never.
     pub fn set_overspeed(&mut self, tolerance_kmh: Option<f64>) {
         self.tolerance_kmh = tolerance_kmh;
+    }
+
+    /// The limit of the road the car is on, from the map, for a camera whose entry has no
+    /// limit; `None` (the usual case): unknown, and such a camera has no too-fast warning.
+    /// Only for the warning: it is never shown or spoken as the camera's limit.
+    pub fn set_road_limit(&mut self, limit_kmh: Option<u8>) {
+        self.road_limit = limit_kmh;
     }
 
     /// How long each sentence is, so an early warning is only said when it ends before the
@@ -451,7 +461,7 @@ impl Engine {
         self.target = next;
         if let Some(n) = target {
             let c = idx.cameras[n.idx as usize];
-            self.update_over(n.dist_m, v, c.limit_kmh);
+            self.update_over(n.dist_m, v, c.limit_kmh.or(self.road_limit));
             out.target = Some(Target {
                 cam: n.idx,
                 distance_m: n.dist_m,

@@ -62,6 +62,11 @@ listed in the header with offset, length and CRC-32:
 mapping kills the process with SIGBUS; a failed `pread` is an error the screen can show. A small
 cache bounds RAM: in the shell 1 MiB of decoded tiles and 32 pages of 8 KiB.
 
+**Never held open** (`CardSource`): the shell and the follower open the pack for each block that is
+not in the cache, check that it is still the same file (length and time; vfat's inode numbers are
+not stable), and close it. A file left open would make the unmount before a card format fail
+(`EBUSY`), so a map on the screen or a route being driven would block the owner's format.
+
 **Never written while driving.** camweb stores a pack only while the car is stopped (GPS speed
 under 2 m/s, else `409 moving`; no fix counts as stopped). It arrives in signed chunks of 4 MiB
 under a temporary name, each on the card before the next is asked for, is read back whole, then
@@ -136,8 +141,11 @@ voice/README.md; the speaker's owner must ask the pack for each id and chime whe
 
 What the screen reads (`dtt_nav::session::section_json`), `null` without a route:
 `{"state":"on|off|arrived","route":N,"turn":"left|right|slight_left|…|roundabout|arrive","exit":2,
-"dist_m":300,"road":"<stored name>","left_m":12400,"left_s":840}`. `route` changes with every new
-route; the shell then reads `/tmp/nav/route.bin` again for the line.
+"dist_m":300,"road":"<stored name>","left_m":12400,"left_s":840}`, or `{"state":"lost","route":0}`
+when the follower had to give up (the card, the pack or a page of it is gone or damaged, or the
+route does not fit the pack); it stays so until the phone sends a route again or removes it.
+`route` changes with every new route and every way back after a wrong turn; the shell then reads
+the follower's `/tmp/nav-follow/route.bin` (the route as it is driven now) again for the line.
 
 Not handled: via-way restrictions, time-dependent restrictions and access, live traffic, lane
 guidance, house numbers in search, routes across two packs.
@@ -146,12 +154,19 @@ guidance, house numbers in search, routes across two packs.
 
 - `shell`: compass, map and guidance screens. Reads packs (renderer), the route's line and the
   `nav` section. **Built.**
-- The follower: **not built.** `dtt_nav::session::Navigator` is its whole logic (a fix in; state,
-  clip ids and the `nav` section out), host-tested. It belongs where the speaker is owned:
-  under cardv that is speedcamd (one process queues speech, so a camera alert and a turn never
-  talk over each other, and the guidance clips are in speedcamd's driving pack). Still to
-  write there: read `/tmp/nav/route.bin`, open the pack with that id, call `Navigator::fix` at
-  1–2 Hz from the GPS mux, say `Tick::say`, publish the section.
+- The follower: **built**, in speedcamd (`speedcam/src/guide.rs`, speedcam/README.md
+  "Guidance"), which owns the speaker under cardv and under recorderd alike, so one process
+  queues speed-camera alerts, turns and the rest reminder. With no route it costs one `stat` of
+  `/tmp/nav/route.bin` every 5 s and nothing else. With one, a worker thread opens the pack
+  with the route's id, runs `Navigator::fix` on the fixes speedcamd already gets (about 2 a
+  second) and hands back the `nav` section and the clip ids; every read of the card is on that
+  thread, never on the one that speaks. It writes two small files in RAM, `/tmp/nav-follow/`:
+  `route.bin` (the route as driven, for the shell's line) and `guidance.json` (the section, for
+  camweb's `guidance`: when it changes, at most once a second, and every 5 s). A camera callout
+  goes first: a turn waits while a callout is due or playing and is then said with its distance
+  as it is now, cut to the manoeuvre alone, or dropped; never after its junction. A clip the
+  voice pack lacks: a chime instead of the sentence. Host-tested as whole drives
+  (`speedcam/src/guide_tests.rs`); **never run on a camera**.
 - `camweb`: `/api/v1/nav/*` (packs, route, state), signed like other calls: API.md §20,
   feature `nav`. **Built**, host-tested (`camweb/tests/nav.rs`). A pack copied to the card's
   `.dtt-maps` folder with a computer works the same.
@@ -163,9 +178,13 @@ guidance, house numbers in search, routes across two packs.
   socket; the service entry, the `start:mapstore` rule and camweb's new group `gps` (to ask the
   mux whether the car moves) are in `services.toml` and `users.table` and pass the supervisor's
   checks of those files, but **have never run on a camera**.
-- Speed limit for the overspeed warning: `dtt_nav::matcher::road_at(pack, position, course,
-  previous edge)` gives the limit (if the map has one), the road's name and class, or nothing
-  when no road within 30 m runs the car's way.
+- Speed limit for the overspeed warning: only while a route is followed and the car is on it,
+  the limit of the route's edge under the car (if the map has one) stands in at a speed camera
+  whose list entry has no limit: the "too fast" warning then works there. It changes nothing
+  else: no warning away from cameras, none when the car is off the route, when the map has no
+  limit for the road, or when the list has its own limit. Without a route nothing looks at the
+  map (`dtt_nav::matcher::road_at` would do it; nobody calls it, so that no pack is open while
+  nothing is navigated).
 
 ## Hostile files
 
@@ -264,6 +283,10 @@ in each pack. A pair "without a way" (1 to 46 per pack) is one the Dijkstra cann
   tiles, 256 KiB of pages, the route's line (8 bytes a point): about 4.4 MiB. Leaving the map
   frees all of it. The compass costs nothing.
 - CPU when the map is not shown: none (the thread sleeps).
+- The follower in speedcamd: the `dtt` binary grows by 79,432 bytes (5,484,468 → 5,563,900;
+  46 KB gzipped). Without a route no memory and one `stat` in 5 s; with one, estimated from the
+  code (speedcam/README.md "Guidance"): about 0.5 MiB for a 100 km route, well under 0.1 % of
+  one core, and a search of 0.1 to 1 s after a wrong turn. Not measured on a camera.
 
 ## Status
 
@@ -273,9 +296,9 @@ in each pack. A pair "without a way" (1 to 46 per pack) is one the Dijkstra cann
 | 2 Pack, builder, reader, renderer | done | `cargo test -p dtt-nav -p dtt-navpack`; four real packs built, verified, drawn and looked at |
 | 3 Map screen | done | shell tests (`nav_tests.rs`), simulator pictures |
 | 4 Routing, matching, guidance, re-routing | done as a library | `nav/tests/route.rs`, `nav/tests/session.rs`, `dtt-navpack route-check` above |
-| 5 Guidance screen and voice | **half** | the screen: shell test and `shell/sim/guide.script` pictures, fed by a scripted `nav` section. Clip ids: tested against the list in voice/README.md. Nothing on the camera follows a route or speaks yet ("Camera processes") |
-| 6 App | done, **never run on a phone** | API.md §20 in camweb with the card writer, and dtt-core's client (`camweb/tests/nav.rs`). The app (app/README.md "Navigation"): maps imported or downloaded, sent and removed; a place by name, long press, saved place or `geo:` link; the route planned on the phone from the camera's position; start and stop. `NavTest`, `NavLogicTest`, and `CoreCamwebTest` through the real bindings against a real camweb. Progress shows nothing until stage 5's follower exists |
-| 7 Speed limit from the map | function only | `matcher::road_at`, tested on the fixture; nobody calls it yet |
+| 5 Guidance screen and voice | done, **never run on a camera** | the screen: shell test and `shell/sim/guide.script` pictures, fed by a scripted `nav` section. The follower in speedcamd: `speedcam/src/guide_tests.rs` drives the fixture town with simulated fixes through the real daemon state: to the destination with a wrong turn, with a speed camera 60 to 260 m before a turn, with the pack gone on the way, with no map, a broken route and a damaged pack, and in each of the eight voice packs |
+| 6 App | done, **never run on a phone** | API.md §20 in camweb with the card writer, and dtt-core's client (`camweb/tests/nav.rs`). The app (app/README.md "Navigation"): maps imported or downloaded, sent and removed; a place by name, long press, saved place or `geo:` link; the route planned on the phone from the camera's position; start and stop. `NavTest`, `NavLogicTest`, and `CoreCamwebTest` through the real bindings against a real camweb. Progress comes from the follower's `guidance` |
+| 7 Speed limit from the map | a small part | on a followed route only, for the "too fast" warning at cameras without a limit of their own ("Camera processes"); checked in the drive tests. No limit on the screen, none without a route |
 
 Only the camera can prove:
 
@@ -291,7 +314,11 @@ Only the camera can prove:
 - the map and the heading under cardv, where the `gps` section lags about 4 s: the marker will
   trail the car by that much until the screen reads the GPS mux itself;
 - GPS course quality at walking speeds (the compass holds the last heading under 1.5 m/s);
-- prompt timing by ear, and every clip of a real voice pack.
+- prompt timing by ear, and every clip of a real voice pack;
+- the follower at all: that the `speedcam` user reads the card's `.dtt-maps` and
+  `/tmp/nav/route.bin` and may make `/tmp/nav-follow`, that camweb and the shell read what it
+  writes there, how long the pack's pages take from the card while the recorder writes, and
+  what cardv's speaker does with a turn right after a camera callout.
 
 Only a phone can prove: the app's two screens at all (layout, the keyboard over the sheet, the long
 press on the map, right-to-left), Android's file picker handing over a large pack, a `geo:` link from

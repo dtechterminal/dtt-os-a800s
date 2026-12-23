@@ -804,11 +804,13 @@ route stays on one pack. *Start* plans again if the car has moved more than 100 
 (`PUT /api/v1/nav/route`); *Stop navigation* removes it. Progress is the camera's `guidance` in the same
 answer. Distances are metric.
 
-**Not there yet.** The camera stores the route and draws its map, but the part that follows the route and
-speaks (the follower in speedcamd) is not built, so `guidance` is always null and the screen says that this
-camera's software does not guide yet. The simulated camera has no navigation, so the tile does not show in
-the `fake` build. Nothing here has run on a phone: the proof is the unit tests and `CoreCamwebTest`
-against a real camweb.
+**Guidance.** The camera follows the route and speaks (the follower in speedcamd, docs/NAVIGATION.md
+"Camera processes"); the screen shows its `guidance`: the next turn, what is left, off the route, arrived,
+or `lost` (the camera cannot read the map or the card any more), and until the first of these that the
+camera starts guiding with a GPS fix. Distances are metric here whatever the camera shows: outside
+Performance the app has no unit setting. The simulated camera has no navigation, so the tile does not
+show in the `fake` build. Nothing here has run on a phone: the proof is the unit tests and
+`CoreCamwebTest` against a real camweb.
 
 **Privacy.** Saved and recent places are `noBackupFilesDir/places.json`, on this phone only. The
 destination, the places, the query and the `geo:` link are in no log line, no diagnostics report and no

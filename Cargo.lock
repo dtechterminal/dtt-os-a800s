@@ -1809,6 +1809,7 @@ name = "speedcam"
 version = "0.1.0"
 dependencies = [
  "dtt-core",
+ "dtt-nav",
  "libc",
  "perf",
  "serde_json",

@@ -266,6 +266,12 @@ fn guide_panel(out: &mut Vec<Widget>, g: &Guide, miles: bool, bottom: i32) {
             tr("ARRIVED").to_string(),
             String::new(),
         ),
+        // The follower gave up: the card or the pack is gone, or a part of it is damaged.
+        "lost" => (
+            places::NAV_STATE.fonts,
+            tr("MAP NOT READABLE").to_string(),
+            String::new(),
+        ),
         _ => return,
     };
     let room = places::NAV_TURN.room;

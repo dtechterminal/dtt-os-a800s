@@ -308,3 +308,29 @@ fn the_tile_cache_keeps_to_its_budget() {
     }
     assert!(cache.decoded > 4);
 }
+
+/// The camera's source keeps no file open: with the file gone, a page that is not in the cache
+/// cannot be read (an open file would still give it), and a file put in its place is refused.
+#[test]
+fn card_source_never_holds_the_file() {
+    use dtt_nav::reader::{CardSource, Source as _};
+    let dir = std::env::temp_dir().join(format!("dtt-nav-card-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("town.dttmap");
+    let bytes = dtt_nav::fixture::town_pack();
+    std::fs::write(&path, &bytes).unwrap();
+    let mut src = CardSource::open(&path).unwrap();
+    let mut head = [0u8; 16];
+    src.read_at(0, &mut head).unwrap();
+    assert_eq!(head, bytes[..16]);
+    assert!(src.check().is_ok());
+
+    std::fs::remove_file(&path).unwrap();
+    assert!(src.read_at(0, &mut head).is_err());
+    assert!(src.check().is_err());
+
+    std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+    assert!(src.read_at(0, &mut head).is_err(), "another file");
+    assert!(src.check().is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

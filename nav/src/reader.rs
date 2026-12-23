@@ -76,6 +76,58 @@ impl Source for FileSource {
     }
 }
 
+/// A pack file on the camera's card: opened for each read and closed again.
+///
+/// Nothing of ours may stay open on the card. An open file makes the unmount before a format
+/// fail, so a map on the screen or a route being driven would stop the owner formatting the
+/// card. Only pages that are not in the cache are read, so the extra open is rare.
+///
+/// A file that is not the one first opened is an error. It is known by length and time, not by
+/// inode: vfat makes inode numbers up, and a file nobody holds open can come back with another.
+#[derive(Clone)]
+pub struct CardSource {
+    path: std::path::PathBuf,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl CardSource {
+    /// Looks at `path`; it must be readable.
+    pub fn open(path: &std::path::Path) -> std::io::Result<CardSource> {
+        let m = std::fs::File::open(path)?.metadata()?;
+        Ok(CardSource {
+            path: path.to_path_buf(),
+            len: m.len(),
+            modified: m.modified().ok(),
+        })
+    }
+
+    fn same(&self, m: &std::fs::Metadata) -> std::io::Result<()> {
+        if m.len() == self.len && m.modified().ok() == self.modified {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("the map file changed"))
+        }
+    }
+
+    /// Whether the file is still there and still the same one.
+    pub fn check(&self) -> std::io::Result<()> {
+        self.same(&std::fs::metadata(&self.path)?)
+    }
+}
+
+impl Source for CardSource {
+    fn len(&self) -> u64 {
+        self.len
+    }
+    fn read_at(&mut self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        use std::os::unix::fs::FileExt as _;
+        let f = std::fs::File::open(&self.path)?;
+        self.same(&f.metadata()?)?;
+        f.read_exact_at(buf, off)
+    }
+}
+
 /// A directed edge of the road graph.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Edge {

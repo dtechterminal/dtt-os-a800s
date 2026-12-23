@@ -309,6 +309,9 @@ oom_score_adj = 500
 # before the car moves. Its own user, no capabilities: group gps for the mux socket (root:gps
 # 0660, perf::muxd), cardv-ctl for cardv's FIFO and settings store (cardv-wrapper's --share),
 # dtt-audio for recorderd's audio socket; /data/speedcams is camweb:speedcam 2750 (rcS).
+# It also follows the route the phone sent (speedcam/README.md "Guidance"): reads
+# /tmp/nav/route.bin (camweb's, 0644) and the pack in /mnt/mmc/.dtt-maps (the card is mounted
+# readable by all), writes /tmp/nav-follow (its own, 0755). No group or capability for that.
 [[service]]
 name = "speedcamd"
 exec = ["/usr/bin/speedcamd", "run"]

@@ -191,8 +191,9 @@ private fun Driving(ui: NavUi, vm: NavViewModel) {
     val g = ui.status?.guidance
     ui.driving?.to?.let { Txt(tr("To {0}", it.name), style = BoardText.tileTitle, color = s.onSurface) }
     when (g?.state) {
-        null -> Txt(tr("The camera has the route. This camera's software does not guide along it yet: it shows no turns and says nothing."), style = BoardText.body, color = s.onSurfaceVariant)
+        null -> Txt(tr("The camera has the route and starts guiding when it has a GPS fix."), style = BoardText.body, color = s.onSurfaceVariant)
         NavGuidance.State.ARRIVED -> Txt(tr("Arrived."), style = BoardText.body, color = s.onSurface)
+        NavGuidance.State.LOST -> Txt(tr("The camera cannot read the map for this route, so it does not guide. Check the card, or send the map again."), style = BoardText.body, color = s.error)
         NavGuidance.State.OFF -> Txt(tr("Off the route. The camera is finding the way back."), style = BoardText.body, color = s.onSurface)
         NavGuidance.State.ON -> {
             NavText.turn(g.turn, g.exit)?.let { turn ->

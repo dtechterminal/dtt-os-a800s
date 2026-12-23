@@ -237,6 +237,56 @@ Without a pack, a chime: two tones for the early warning and 200/100 m, three sh
 10 m. A pack without `sc_over_limit` or `sc_rest` (the two optional clips) gives high-low-high-low for
 too fast and three falling tones for the rest reminder.
 
+## Guidance
+
+speedcamd also follows the route the phone sent and says the turns (`src/guide.rs`;
+docs/NAVIGATION.md "Camera processes"), because it owns the speaker: one process, one queue.
+
+- **No route: nothing.** One `stat` of `/tmp/nav/route.bin` at the 5 s file check. No thread, no
+  pack, no open file, no GPS connection of its own.
+- **A route** (the file appeared or changed): a worker thread ("nav", 256 KiB of stack) reads
+  the route, opens the pack with its id in `/mnt/mmc/.dtt-maps` (32 pages of 8 KiB kept), and
+  follows with the fixes the daemon already gets. The main thread hands each fix over without
+  waiting (one it has no time for is dropped) and gets back the `nav` section and the clip ids.
+  Every read of the card is on the worker, so a slow or pulled card cannot delay a camera alert.
+  The GPS connection and the voice pack are held while a route is followed, as for alerts.
+- **Who speaks first.** Camera callouts are never held back by guidance. A turn is said when the
+  speaker is free and no callout is due before the sentence would end (the early warning's zone
+  for a camera not yet announced, then the 200, 100 and 10 m marks). A turn that waited is said
+  with its distance as it is now; too near for that, the manoeuvre alone; too near for that,
+  nothing. "Route changed" and "arrived" are dropped after 12 s. The rest reminder waits for
+  both. Known gap: a camera that first comes into range under about 200 m (a list reloaded on
+  the way, a GPS fix that just came back) while a turn is being said loses that one callout.
+- **Voice.** The clips are optional in a pack (`dtt_core::voicepack::GUIDANCE_CLIPS`): a
+  sentence is spoken only when the pack has every clip of it, else one soft chime of two rising
+  tones. Prompts play at the speed-camera volume; with that OFF the screen still guides.
+- **The end.** Arrived: the worker and the pack are let go; the section stays `arrived` until
+  the phone removes the route. The pack file gone or changed (looked at every 5 s by the
+  worker: the card pulled, the pack removed), a page that fails its checksum, a read error, a
+  route that does not fit, no pack with the route's id: state `lost`, one chime, the worker
+  ends, and nothing is tried again until the route file changes. None of these can panic the
+  daemon: the worker returns errors, and what it sends is the only thing the main thread reads.
+- **Files** (CONTRACTS "Maps and the route"): `/tmp/nav-follow/route.bin` and `guidance.json`,
+  in RAM, removed with the route. Nothing is written to the card or to flash.
+- **Too fast at a camera without a limit.** While the car is on the route, the limit of the
+  route's road from the map (when it has one) stands in for a camera whose list entry has no
+  limit. Off the route, without a route or without a limit in the map: as before.
+- **Log.** That guidance started (`guidance: a route to follow`), each prompt as
+  `guidance: a prompt, 1.8 s: played`, and how it ended (`guidance ended: arrived`, or why it
+  was lost). Never the turn, the road, the position, the pack's name or id.
+
+**Cost** (estimates from the code, not measured on a camera; the `dtt` binary grew by
+79,432 bytes, 46 KB gzipped, measured). Without a route: no memory, one
+`stat` in 5 s. With a route: the thread's stack (256 KiB reserved, a few tens of KiB touched
+unless a way back is searched), up to 256 KiB of pack pages, 4 bytes an edge for the route and
+about 12 bytes an edge and 16 bytes a point of its line: about 0.5 MiB for a 100 km route, up
+to about 6 MiB for the largest route camweb takes (50,000 edges). A fix: a walk over the few
+hundred metres of line around the car, on the order of 0.1 M instructions, twice a second: well
+under 0.1 % of one core. A wrong turn: the search for the way back, up to 4,000 edges (about
+65–100 ms of one core, 176 KiB), and when that finds none a new route of up to 50,000 edges
+(up to about 1 s of one core and 2–3 MiB for its duration), on the worker at the daemon's nice
+5, plus whatever pages it needs from the card. One small file written to RAM a second.
+
 ## Files, settings, feed
 
 All in docs/CONTRACTS.md "Speed cameras". speedcamd only reads `/data/speedcams/` (written by
@@ -253,7 +303,7 @@ problem report), plus the first failure of each kind. Nothing goes to the activi
 recorderd's signed evidence log, and an alert is not evidence of anything recorded. Nothing goes
 to the card.
 
-**Idle.** No helper processes. Two threads: main and GPS. With no list or alerts off, and no rest reminder, it holds no
+**Idle.** No helper processes. Two threads: main and GPS (a third while a route is followed, "Guidance"). With no list or alerts off, and no rest reminder, it holds no
 GPS connection, the GPS thread is parked, the voice pack is not loaded, and the main thread
 sleeps in `poll` until the 5 s file check or a feed client. With a list but no fix it is
 connected to the mux and the GPS thread reads its lines; the main thread is woken only by the
