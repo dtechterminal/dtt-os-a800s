@@ -1,11 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108">
-  <!-- The app's adaptive launcher icon (app/phone/src/main/res/drawable/ic_launcher_foreground.xml
-       on @color/launcher_background), drawn as a rounded square. -->
-  <rect width="108" height="108" rx="26" fill="#4355B9"/>
-  <g fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M39,38h30a9,9 0 0 1 9,9v16a9,9 0 0 1 -9,9h-30a9,9 0 0 1 -9,-9v-16a9,9 0 0 1 9,-9z"/>
-    <path d="M44,55a10,10 0 1,0 20,0a10,10 0 1,0 -20,0"/>
-    <path d="M40 38l4-6h20l4 6"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 72 72">
+  <!-- The app's launcher icon: ic_launcher_foreground.xml on ic_launcher_background.xml
+       (app/phone/src/main/res/drawable), the 72 dp a launcher shows, as a rounded square. -->
+  <defs>
+    <linearGradient id="g" x2="1" y2="1"><stop stop-color="#2BE3B4"/><stop offset=".5" stop-color="#1583F0"/><stop offset="1" stop-color="#3B1FB5"/></linearGradient>
+    <clipPath id="c"><circle cx="49.5" cy="50.5" r="46"/></clipPath>
+  </defs>
+  <rect width="72" height="72" rx="17" fill="url(#g)"/>
+  <g fill="#fff" transform="translate(7.29 6.71) scale(0.58)">
+    <path fill-rule="evenodd" d="M96.8 50.5 A47.3 47.3 0 1 0 2.2 50.5 A47.3 47.3 0 1 0 96.8 50.5 Z M93.4 50.5 A43.9 43.9 0 1 0 5.6 50.5 A43.9 43.9 0 1 0 93.4 50.5 Z"/>
+    <g clip-path="url(#c)">
+      <path d="M0 48.3 H41 C55.5 48.3 60.2 58.8 60.2 69.4 C60.2 81 53.2 89.2 41 89.2 H21.8 V60.6 H30.6 V83.6 H40.6 C48.6 83.6 52.4 77.4 52.4 69.4 C52.4 60.8 48.4 54.4 40.6 54.4 H0 Z"/>
+      <path d="M32.2 25 L96 4 L98 12.2 L34.2 33.4 Z M43.4 30 L51.6 28 L52.4 52 L44.4 52 Z"/>
+      <path d="M55.6 44.4 L99 31.6 L100.5 39.2 L57.6 51.2 Z M67.4 46 H75.6 V88.2 H67.4 Z"/>
+    </g>
   </g>
-  <circle cx="71" cy="45" r="3" fill="#E5484D"/>
 </svg>
