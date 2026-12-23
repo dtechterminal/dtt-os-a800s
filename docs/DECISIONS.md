@@ -45,3 +45,5 @@ Status: **open** (proposed, waiting for the owner), **decided** (owner confirmed
 | D17 | Security additions | Adopted (owner, 18 Dec 2026), see PLAN §11. Each item states its phase there. Encrypted recordings are opt-in (off by default) and wait for the Phase 0 CPU measurement. | decided |
 
 **Note on UI-13, 19 Dec 2026.** The Sarvam account has no credits (HTTP 402), so for the interim the owner chose Kokoro-82M (Apache-2.0, voice `af_heart`) for the built-in English pack, imported through `voicegen render --import` (voice/README.md "Built-in voice"). UI-13 is unchanged: English goes back to Sarvam Bulbul v4 Flash `simran_en_customer` once credits are topped up. Hindi is not rendered yet.
+
+**Note on UI-13, 24 Dec 2026.** Hindi, Spanish, Brazilian Portuguese, Russian, Turkish, Polish and Persian are rendered, each with a voice whose model and recordings allow it (voice/README.md "Voices and licences"). The overspeed, rest and guidance prompts are in the speed-camera pack as optional clips, so firmware from before them still takes it.

@@ -59,7 +59,7 @@ record, and little else. DTT Dashcam keeps the 4K front and 1080p rear recording
   or in full screen.
 - ⏱️ **A performance meter you already own.** 0–100 km/h, ¼ mile, braking and laps, from ten GPS
   positions a second instead of stock's two.
-- 🚨 **Speed cameras called out in time**, in English or Hindi, from the camera's own speaker.
+- 🚨 **Speed cameras called out in time**, in eight languages, from the camera's own speaker.
 - 🗺️ **Find a clip by when or where it happened:** a timeline with pictures, trips on a map, and every
   clip near a place you tap. A full 4K clip starts playing while it still downloads.
 - 🔒 **Yours alone.** No account, no cloud, no tracking. No telnet left running, and a password that
@@ -133,7 +133,8 @@ If you depend on one of these today, stay on stock for now.
 - Timed from the camera's GPS and accelerometer, with the road grade of every run, graphs, a share
   card, and CSV/VBO export. Also on the camera's own screen ([perf/README.md](perf/README.md)).
 
-### 🚨 Speed-camera alerts in English and Hindi
+### 🚨 Speed-camera alerts in eight languages
+- English, Hindi, Spanish, Portuguese, Russian, Turkish, Polish or Persian: computer voices, in your app's language until you pick another.
 - The camera speaks through its own speaker, early enough to slow down gently, then at 200, 100 and
   10 m, and shows the distance on screen. Your music and your car's audio are never touched.
 - The phone keeps the list current (India: [netbus.in](https://netbus.in) plus OpenStreetMap) and
@@ -350,7 +351,7 @@ pairing and updates included ([app/README.md › Build](app/README.md#build)).
 | [`camweb/`](camweb/) | The camera's local API and web UI, the only thing reachable on its hotspot |
 | [`shell/`](shell/) | The camera's display UI and its simulator ([`shell/screens/`](shell/screens/)) |
 | [`powerd/`](powerd/), [`netd/`](netd/) | Power, heat, ignition and parking; Wi-Fi hotspot, home Wi-Fi and firewall |
-| [`perf/`](perf/), [`speedcam/`](speedcam/), [`voice/`](voice/) | Performance timing, speed-camera alerts, voice prompts (English, Hindi) |
+| [`perf/`](perf/), [`speedcam/`](speedcam/), [`voice/`](voice/) | Performance timing, speed-camera alerts, voice prompts (eight languages) |
 | [`updater/`](updater/), [`supervisor/`](supervisor/) | Signed updates with anti-rollback; service supervision |
 | [`dtt/`](dtt/) | The single static binary that holds the camera daemons |
 | [`core/`](core/) | Shared Rust library: API client, pairing, signing, clip and GPS parsing; Kotlin bindings |
@@ -427,7 +428,7 @@ Third-party material keeps its own licence:
 | Material | Licence |
 |---|---|
 | Fonts: Google Sans and Google Sans Flex (app and camera screen), Roboto (camera screen) | SIL Open Font License 1.1; Roboto Apache-2.0 (texts in `shell/assets/fonts/` and the app's `assets/licenses/`) |
-| Voice clips, rendered with Kokoro-82M | Apache-2.0 ([voice/README.md](voice/README.md)) |
+| Voice clips, rendered with Kokoro-82M, Ava-82M (Persian) and Piper voices (Russian, Turkish, Polish) | Kokoro and Ava Apache-2.0; Russian from the SOVA Dataset (Virtual Assistant, LLC) and Hi-Fi TTS, CC BY 4.0; Turkish from the Antalia corpus (Patientdesk.ai), CC BY 4.0; Polish from The MC Speech Dataset, CC0 ([voice/README.md](voice/README.md#voices-and-licences)) |
 | Map styles (`@versatiles/style`) and map data | MIT with CC0 metadata; map data © OpenStreetMap contributors, ODbL |
 | Our kernel modules (`os/board/a800s/modules/`, lab images only) | GPL-2.0, text in each module's `COPYING` |
 | GPL and other open-source components of the firmware image (Buildroot userland) | Their own licences, listed per release in `dtt-dashcam-X.Y.Z-legal-manifest.csv`; their source archives are to be attached to each release |
