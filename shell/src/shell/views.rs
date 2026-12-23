@@ -331,7 +331,7 @@ impl Shell {
         })
     }
 
-    fn night(&self) -> bool {
+    pub(super) fn night(&self) -> bool {
         self.clock.is_some() && {
             let h = self.local_s(self.now.unix_s).rem_euclid(86_400) / 3600;
             !(7..19).contains(&h)
@@ -428,7 +428,7 @@ impl Shell {
                         key(tr("PHOTO"), self.photo_key_note()),
                         key(tr("SAVE"), Some(tr("this moment"))),
                         key(tr("MIC"), mic),
-                        key(tr("MENU"), None),
+                        key(tr("MENU"), Some(tr("hold: map"))),
                     ],
                     note: self.no_live_note(),
                 };
@@ -1625,6 +1625,7 @@ impl Shell {
             | Screen::Menu(_)
             | Screen::Aim { .. }
             | Screen::Rear
+            | Screen::Nav(_)
             | Screen::Performance(_) => Page {
                 band: self.band(BandGround::Ruled),
                 lead: Lead::None,
@@ -1804,6 +1805,20 @@ impl Shell {
                     self.perf_note.map(|n| tr(n.0)),
                 ),
                 crate::perf::style::BG,
+            ),
+            Screen::Nav(v) => crate::navui::widgets(
+                *v,
+                &self.nav,
+                &self.map,
+                &crate::navui::Ctx {
+                    clock: &self.clock_hm(),
+                    cams: self.cams(),
+                    speed: self.speed_text(),
+                    night: self.night(),
+                    keys: !self.moving
+                        || self.settings.driving_keys == crate::model::DrivingKeys::Shown,
+                    miles: self.settings.speed_unit == SpeedUnit::Mph,
+                },
             ),
             Screen::Aim { rear } => (self.aim_view(*rear), Rgba::CLEAR),
             Screen::Rear => (

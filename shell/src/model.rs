@@ -70,6 +70,34 @@ pub struct Gps {
     pub satellites: Option<u32>,
     /// Ground speed.
     pub speed_mps: Option<f64>,
+    /// Latitude, degrees (navigation screens).
+    pub lat: Option<f64>,
+    /// Longitude, degrees.
+    pub lon: Option<f64>,
+    /// Course over ground, degrees clockwise from north.
+    pub heading_deg: Option<f64>,
+}
+
+/// `nav` section: guidance along a route. `null` or absent: no route.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct NavFeed {
+    /// `on`, `off` (looking for a way back) or `arrived`.
+    pub state: String,
+    /// The next manoeuvre.
+    pub turn: String,
+    /// The roundabout exit, 0 unknown.
+    pub exit: u8,
+    /// Metres to the manoeuvre.
+    pub dist_m: f64,
+    /// The road it leads into.
+    pub road: String,
+    /// Metres left.
+    pub left_m: f64,
+    /// Seconds left.
+    pub left_s: u32,
+    /// The route's number.
+    pub route: u64,
 }
 
 /// `thermal` section (powerd).
@@ -207,6 +235,8 @@ pub struct Status {
     pub wifi: Option<Wifi>,
     /// Speed-camera alerts.
     pub speedcam: Option<Speedcam>,
+    /// Guidance along a route (docs/NAVIGATION.md "The `nav` section").
+    pub nav: Option<NavFeed>,
 }
 
 fn section<T: for<'de> Deserialize<'de>>(v: &Value) -> Option<T> {
@@ -228,6 +258,7 @@ impl Status {
                 "power" => self.power = section(v).or(self.power.take()),
                 "wifi" => self.wifi = section(v).or(self.wifi.take()),
                 "speedcam" => self.speedcam = section(v).or(self.speedcam.take()),
+                "nav" => self.nav = section(v),
                 _ => {}
             }
         }
@@ -246,6 +277,7 @@ impl Status {
             "power" => self.power = None,
             "wifi" => self.wifi = None,
             "speedcam" => self.speedcam = None,
+            "nav" => self.nav = None,
             _ => {}
         }
     }

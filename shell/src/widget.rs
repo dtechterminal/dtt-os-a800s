@@ -121,6 +121,12 @@ pub enum Kind {
     /// The owner's start picture ([`crate::startpic`], [`Compositor::set_picture`]), full
     /// screen, by its checksum.
     Picture(u32),
+    /// The map set with [`Compositor::set_map`] (the map), top-left at the rectangle's.
+    /// `stamp` changes when the picture does, so the compositor redraws it.
+    Map {
+        /// Which picture.
+        stamp: u64,
+    },
     /// Rounded rectangle drawn by tiny-skia (menu screens only).
     Shape {
         /// Colour.
@@ -159,6 +165,17 @@ pub struct Stats {
     pub full_frames: u64,
 }
 
+/// An opaque RGBA picture a [`Kind::Map`] widget shows.
+#[derive(Debug, Default)]
+pub struct Picture {
+    /// Width.
+    pub w: i32,
+    /// Height.
+    pub h: i32,
+    /// `w * h * 4` bytes, alpha 255.
+    pub px: Vec<u8>,
+}
+
 /// Damage tracking and drawing.
 #[derive(Default)]
 pub struct Compositor {
@@ -166,6 +183,7 @@ pub struct Compositor {
     prev_bg: Option<Rgba>,
     qr: Option<(String, qrcodegen::QrCode)>,
     picture: Option<crate::startpic::StartPicture>,
+    map: Option<std::rc::Rc<Picture>>,
     /// Counters.
     pub stats: Stats,
 }
@@ -202,6 +220,11 @@ impl Compositor {
     /// Its checksum.
     pub fn picture(&self) -> Option<u32> {
         self.picture.as_ref().map(|p| p.crc)
+    }
+
+    /// The map [`Kind::Map`] widgets draw (`None` frees it).
+    pub fn set_map(&mut self, p: Option<std::rc::Rc<Picture>>) {
+        self.map = p;
     }
 
     /// Forgets the previous frame, so the next composition redraws everything.
@@ -326,6 +349,11 @@ impl Compositor {
             Kind::Picture(crc) => {
                 if let Some(p) = self.picture.as_ref().filter(|p| p.crc == *crc) {
                     p.draw(c);
+                }
+            }
+            Kind::Map { .. } => {
+                if let Some(p) = &self.map {
+                    c.blit_opaque(r.x, r.y, p.w, p.h, &p.px);
                 }
             }
             Kind::Shape { color, radius } => {

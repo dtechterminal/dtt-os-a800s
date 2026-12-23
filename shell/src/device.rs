@@ -769,6 +769,8 @@ pub struct Config {
     pub supervisor: PathBuf,
     /// speedcamd's feed (`speedcam` section: the camera-ahead badge).
     pub speedcam: PathBuf,
+    /// Folder of map packs (`*.dttmap`) on the card (docs/NAVIGATION.md).
+    pub maps: PathBuf,
     /// Settings file.
     pub settings: PathBuf,
     /// The zone file camweb keeps (CONTRACTS "Camera clock"; read every 2 s).
@@ -794,6 +796,7 @@ impl Default for Config {
             perfd: "/tmp/perfd.sock".into(),
             supervisor: "/run/dtt/supervisor.sock".into(),
             speedcam: "/tmp/speedcam.sock".into(),
+            maps: "/mnt/mmc/.dtt-maps".into(),
             settings: "/data/shell.json".into(),
             zone_file: "/data/camweb/utc_offset_s".into(),
             start_picture: "/data/camweb/start-picture.bin".into(),
@@ -898,6 +901,16 @@ pub fn run(cfg: Config) -> io::Result<()> {
     let mut df_stamp = None;
     let mut df_check = Instant::now();
     let mut sup_check = Instant::now();
+    // The map drawer: a thread that sleeps until the map screen asks for a picture, and holds
+    // no pack until then.
+    let opener = crate::mapview::Routed(
+        crate::mapview::DirOpener(cfg.maps.clone()),
+        crate::mapview::RouteAt::File("/tmp/nav/route.bin".into()),
+    );
+    match crate::mapview::Engine::threaded(Box::new(opener)) {
+        Ok(e) => shell.set_map_engine(e),
+        Err(e) => eprintln!("shell: map thread: {e}"),
+    }
     shell.set_utc_offset(read_zone(&cfg.zone_file));
     let mut zone_check = Instant::now() + ZONE_POLL;
     // The boot screen's time runs from before the read: a picture never makes it longer.

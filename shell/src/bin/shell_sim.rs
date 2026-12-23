@@ -65,11 +65,14 @@ fn main() -> ExitCode {
         };
     }
     if args.len() < 2 {
-        eprintln!("usage: shell-sim SCRIPT OUTDIR [--format F] [--settings JSON]");
+        eprintln!(
+            "usage: shell-sim SCRIPT OUTDIR [--format F] [--settings JSON] [--maps DIR|town]"
+        );
         return ExitCode::from(2);
     }
     let mut format = PixelFormat::Argb4444;
     let mut settings = Settings::default();
+    let mut maps: Option<String> = None;
     let mut i = 2;
     while i + 1 < args.len() {
         match args[i].as_str() {
@@ -77,6 +80,7 @@ fn main() -> ExitCode {
                 format = serde_json::from_value(serde_json::json!(args[i + 1])).expect("format")
             }
             "--settings" => settings = serde_json::from_str(&args[i + 1]).expect("settings JSON"),
+            "--maps" => maps = Some(args[i + 1].clone()),
             _ => {}
         }
         i += 2;
@@ -98,6 +102,23 @@ fn main() -> ExitCode {
     let out = PathBuf::from(&args[1]);
     std::fs::create_dir_all(&out).expect("output directory");
     let mut sim = Sim::new(format, settings);
+    // Map packs for the navigation screens: a folder of `*.dttmap`, or `town` for the made-up
+    // town the tests use (dtt_nav::fixture).
+    if let Some(m) = maps {
+        use shell::mapview::{DirOpener, Engine, MemOpener, Opener, RouteAt, Routed};
+        let opener: Box<dyn Opener> = if m == "town" {
+            // With a route across the town, drawn when the script's `nav` section names it.
+            let pack = dtt_nav::fixture::town_pack();
+            Box::new(Routed(
+                MemOpener(pack.clone()),
+                RouteAt::Bytes(shell::mapview::town_route(pack)),
+            ))
+        } else {
+            let route = PathBuf::from(&m).join("route.bin");
+            Box::new(Routed(DirOpener(m.into()), RouteAt::File(route)))
+        };
+        sim.shell.set_map_engine(Engine::inline(opener));
+    }
     let mut failed = false;
     sim.run(&steps, |s, name| {
         let p = out.join(format!("{name}.png"));

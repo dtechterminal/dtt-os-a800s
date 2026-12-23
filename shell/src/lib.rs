@@ -16,7 +16,9 @@ pub mod i18n;
 pub mod input;
 #[cfg(feature = "sim")]
 pub mod jpeg;
+pub mod mapview;
 pub mod model;
+pub mod navui;
 pub mod pack;
 pub mod perf;
 #[cfg(feature = "sim")]

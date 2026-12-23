@@ -231,6 +231,8 @@ pub enum Screen {
     },
     /// Performance mode ([`crate::perf`]).
     Performance(crate::perf::View),
+    /// Navigation: compass, map, guidance ([`crate::navui`]).
+    Nav(crate::navui::View),
     /// The rear camera full screen, from the Stopped screen in one press (hold PHOTO); any key
     /// goes back to the front.
     Rear,
@@ -262,6 +264,8 @@ enum Act {
     Watermark,
     /// Performance mode (perfd).
     Performance,
+    /// Navigation screens.
+    Nav,
     /// Off → Speed → Speed + place → Place (camweb `SpeedStamp`, `GpsStamp`).
     CycleStamp,
     /// The language of the camera's screens, the next in [`Lang::ALL`]; at once.
@@ -493,6 +497,12 @@ pub struct Shell {
     video_changed: bool,
     /// Performance mode data (perfd's feed).
     pub perf: crate::perf::Model,
+    /// Navigation screens' data ([`crate::navui`]).
+    pub nav: crate::navui::Model,
+    /// The map screen's state.
+    pub map: crate::navui::MapUi,
+    /// The map view held pictures at the last render.
+    map_open: bool,
     /// When the last `hold` went to perfd (monotonic ms) while a Performance screen shows.
     perf_hold_at: Option<u64>,
     /// A `hold` failed (perfd not running): the next try, not before (monotonic ms).
@@ -588,6 +598,9 @@ impl Shell {
             watermark: None,
             video_changed: false,
             perf: crate::perf::Model::default(),
+            nav: crate::navui::Model::default(),
+            map: crate::navui::MapUi::default(),
+            map_open: false,
             perf_hold_at: None,
             perf_hold_retry: None,
             perf_start_at: None,
@@ -897,6 +910,7 @@ impl Shell {
         let was_done = self.perf.done();
         self.status.merge(data);
         self.perf.merge(data);
+        self.nav_gps();
         if self.perf.done() && !was_done && !self.perf_result_fresh() {
             // The result as perfd's state says it (its event may have been missed).
             self.perf_result_at = Some(now.mono_ms);
@@ -1050,6 +1064,12 @@ impl Shell {
         self.status.clear(section);
         if section == "performance" {
             self.perf.forget();
+        }
+        if section == "gps" {
+            self.nav.forget();
+        }
+        if section == "nav" {
+            self.map.guide = None;
         }
     }
 
@@ -1297,9 +1317,12 @@ impl Shell {
                 // Detail goes away while moving; windows camweb opened stay, and so does
                 // Performance while a test or lap session runs (a 0–100 run starts by moving).
                 let perf = self.perf_busy();
+                // Navigation is for driving: its screens stay.
                 self.stack.retain(|s| {
-                    matches!(s, Screen::Home | Screen::Pairing { .. } | Screen::Login)
-                        || (perf && matches!(s, Screen::Performance(_)))
+                    matches!(
+                        s,
+                        Screen::Home | Screen::Pairing { .. } | Screen::Login | Screen::Nav(_)
+                    ) || (perf && matches!(s, Screen::Performance(_)))
                 });
                 if perf && self.perf_shown() {
                     self.perf_kept = true;
@@ -1456,6 +1479,8 @@ impl Shell {
             self.rear_note.map(|n| n.1),
             self.perf_note.map(|n| n.1),
             self.start_until,
+            // A map picture is being drawn: look for it soon.
+            self.map.pending().then_some(self.now.mono_ms + 40),
         ]
         .into_iter()
         .flatten()
@@ -1689,6 +1714,14 @@ impl Shell {
                 };
                 self.perf_effects(e);
             }
+            Screen::Nav(v) => {
+                let e = match g {
+                    Gesture::Short(k) => crate::navui::on_key(v, k, false),
+                    Gesture::Long(k) => crate::navui::on_key(v, k, true),
+                    _ => Vec::new(),
+                };
+                self.nav_effects(e);
+            }
             // Any key goes back to the front (a hold too; its release is not a key).
             Screen::Rear => {
                 if matches!(g, Gesture::Short(_) | Gesture::Long(_)) {
@@ -1722,6 +1755,8 @@ impl Shell {
             {
                 self.open_rear();
             }
+            // Navigation in one press: hold MENU.
+            Gesture::Long(Key::K4) if self.mode() == Mode::Stopped => self.open_nav(),
             Gesture::Short(k) => match (self.mode(), k) {
                 // Any key goes on to the driving screen.
                 (Mode::Start, _) => self.start_until = None,
@@ -1736,6 +1771,77 @@ impl Shell {
                 _ => {}
             },
             _ => {}
+        }
+    }
+
+    /// Opens navigation over the driving screen (menus under it close).
+    fn open_nav(&mut self) {
+        self.stack
+            .retain(|s| !matches!(s, Screen::Menu(_) | Screen::Nav(_)));
+        self.push(Screen::Nav(crate::navui::View::Map));
+    }
+
+    /// Gives the map screen its drawer (the camera: a thread reading the card's packs).
+    pub fn set_map_engine(&mut self, e: crate::mapview::Engine) {
+        self.map.set_engine(e);
+    }
+
+    /// Whether the map view is what the panel shows.
+    fn map_shown(&self) -> bool {
+        self.overlay().is_none() && matches!(self.screen(), Screen::Nav(crate::navui::View::Map))
+    }
+
+    /// Keeps the map picture going while it shows; frees it when it does not.
+    fn map_tick(&mut self, panel_on: bool) {
+        if panel_on && self.map_shown() {
+            let night = self.night();
+            self.map
+                .tick(&self.nav, night, self.now.mono_ms, &mut self.comp);
+            self.map_open = true;
+        } else if self.map_open {
+            self.map_open = false;
+            self.map.close(&mut self.comp);
+        }
+    }
+
+    /// The `gps` section as the navigation screens use it.
+    fn nav_gps(&mut self) {
+        match &self.status.gps {
+            Some(g) => {
+                let fix = (g.fix == "2d" || g.fix == "3d") && g.lat.is_some();
+                let pos = g
+                    .lat
+                    .zip(g.lon)
+                    .map(|(lat, lon)| dtt_nav::geo::Pt::from_deg(lat, lon));
+                self.nav.on_gps(fix, pos, g.speed_mps, g.heading_deg);
+            }
+            None => self.nav.forget(),
+        }
+        self.map.guide = self.status.nav.as_ref().map(|n| crate::navui::Guide {
+            state: n.state.clone(),
+            turn: n.turn.clone(),
+            exit: n.exit,
+            dist_m: n.dist_m,
+            road: dtt_nav::format::Name::parse(&n.road)
+                .pick(|c| crate::mapview::LABEL_FONT.data().glyph(c).is_some())
+                .to_string(),
+            left_m: n.left_m,
+            left_s: n.left_s,
+            route: n.route,
+        });
+    }
+
+    /// Carries out what a navigation key asked for.
+    fn nav_effects(&mut self, effects: Vec<crate::navui::Effect>) {
+        use crate::navui::Effect;
+        for e in effects {
+            match e {
+                Effect::Show(v) => self.set_top(Screen::Nav(v)),
+                Effect::Close => self.stack.retain(|s| !matches!(s, Screen::Nav(_))),
+                Effect::Zoom(closer) => self.map.step_zoom(closer),
+                Effect::AutoZoom => self.map.zoom = None,
+                Effect::ToggleNorth => self.map.north_up = !self.map.north_up,
+            }
         }
     }
 
@@ -2090,6 +2196,7 @@ impl Shell {
                 self.push(Screen::Performance(crate::perf::View::Live));
                 self.perf_hold();
             }
+            Act::Nav => self.open_nav(),
             Act::CycleStamp => {
                 if let Some(i) = self.stamp() {
                     let (speed, place) = STAMPS[(i + 1) % STAMPS.len()].1;
@@ -2471,6 +2578,7 @@ impl Shell {
                 self.note(format!("dim: {e}"));
             }
         }
+        self.map_tick(on);
         if !on {
             return;
         }
@@ -2511,3 +2619,6 @@ fn clock_text(local_s: i64) -> Option<String> {
 mod language_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod nav_tests;

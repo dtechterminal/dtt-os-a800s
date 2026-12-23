@@ -32,6 +32,8 @@ stockbridge = ["dep:stockbridge"]
 powerd = ["dep:powerd"]
 
 [dependencies]
+# The map: packs, drawing (docs/NAVIGATION.md). No dependencies of its own.
+dtt-nav = { path = "../nav" }
 # Unpacks the chosen language's glyphs and texts (README "Languages"). Pure Rust backend, as in
 # camweb, which brings it into the camera's binary anyway.
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
