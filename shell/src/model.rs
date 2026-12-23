@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::i18n::{Lang, tx};
+
 /// `recording` section.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
@@ -371,13 +373,13 @@ impl DrivingView {
         DrivingView::Off,
     ];
 
-    /// Its name on the screen.
+    /// Its name on the screen (`i18n::tr` it).
     pub fn label(self) -> &'static str {
         match self {
-            DrivingView::Live => "Live",
-            DrivingView::Speed => "Speed",
-            DrivingView::Clock => "Clock",
-            DrivingView::Off => "Off",
+            DrivingView::Live => tx("Live"),
+            DrivingView::Speed => tx("Speed"),
+            DrivingView::Clock => tx("Clock"),
+            DrivingView::Off => tx("Off@view"),
         }
     }
 }
@@ -440,6 +442,8 @@ pub struct Settings {
     pub screen_off_s: u32,
     /// Speed unit.
     pub speed_unit: SpeedUnit,
+    /// Language of the screens (English by default, and for a value this version does not know).
+    pub language: Lang,
     /// S10: holding `forget_all_key` for 10 s on the driving screen runs *Forget all*.
     /// Off until the owner decides (PLAN §11 S10).
     pub forget_all_hold: bool,
@@ -459,6 +463,7 @@ impl Default for Settings {
             driving_keys: DrivingKeys::Hidden,
             screen_off_s: 0,
             speed_unit: SpeedUnit::Kmh,
+            language: Lang::En,
             forget_all_hold: false,
             forget_all_key: Key::K3,
             keymap: vec![

@@ -1,5 +1,6 @@
 //! The camera screen's settings (API.md §10.1, group `Camera screen`): `driving_view` (what
-//! the screen shows while the car moves) and `driving_keys` (the four key labels while moving).
+//! the screen shows while the car moves), `driving_keys` (the four key labels while moving) and
+//! `language` (the language of the camera's own screens).
 //!
 //! `shell` owns them (`/data/shell.json`, CONTRACTS "shell settings"); camweb never writes that
 //! file. `GET`/`PATCH /api/v1/settings` validate here and forward to the shell's socket
@@ -7,7 +8,7 @@
 //! and `setting <id> <value>` → `{"ok":true}`. The shell saves and redraws at once, so `apply`
 //! is `live`. It is the recorderd pattern (the owner's socket, camweb validates and forwards),
 //! not the speed-camera one (camweb's file, read by speedcamd): the shell's own menu changes
-//! `driving_view` too, so the file can only have one writer.
+//! `driving_view` and `language` too, so the file can only have one writer.
 //!
 //! While the shell does not answer (stopped, a test image without it), `GET` leaves the group
 //! out and a `PATCH` naming these ids is refused (503 `camera_unavailable`) before anything is
@@ -29,8 +30,11 @@ pub const GROUP: &str = "Camera screen";
 pub const DRIVING_VIEW: &str = "driving_view";
 /// The key labels while moving: `hidden` (default), `shown`.
 pub const DRIVING_KEYS: &str = "driving_keys";
+/// The language of the camera's own screens: `en` (default), `hi`, `es`, `pt`, `ru`, `tr`,
+/// `pl`, `fa`, the app's codes.
+pub const LANGUAGE: &str = "language";
 /// The ids, in schema order.
-pub const IDS: [&str; 2] = [DRIVING_VIEW, DRIVING_KEYS];
+pub const IDS: [&str; 3] = [DRIVING_VIEW, DRIVING_KEYS, LANGUAGE];
 /// The shell's socket on the camera (`shell run --socket`, `dtt-ui`).
 pub const SHELL_SOCKET: &str = "/run/dtt/shell.sock";
 
@@ -41,6 +45,17 @@ const VIEWS: [(&str, &str); 4] = [
     ("off", "Off"),
 ];
 const KEYS: [(&str, &str); 2] = [("hidden", "Hidden"), ("shown", "Shown")];
+/// As `shell/i18n/parse.rs` and the app's `Tr.kt` have them, each by its own name.
+const LANGUAGES: [(&str, &str); 8] = [
+    ("en", "English"),
+    ("hi", "हिन्दी"),
+    ("es", "Español"),
+    ("pt", "Português"),
+    ("ru", "Русский"),
+    ("tr", "Türkçe"),
+    ("pl", "Polski"),
+    ("fa", "فارسی"),
+];
 
 fn options(o: &[(&str, &str)]) -> Vec<Value> {
     o.iter()
@@ -61,6 +76,11 @@ pub fn schema() -> Vec<Value> {
             "help": "Show the button labels on the camera's screen while the car moves. While moving, every button saves the moment.",
             "type": "enum", "options": options(&KEYS), "apply": "live",
         }),
+        json!({
+            "id": LANGUAGE, "group": GROUP, "label": "Language of the camera's screen",
+            "help": "The menus and messages on the camera's own screen. Clips and photos do not change.",
+            "type": "enum", "options": options(&LANGUAGES), "apply": "live",
+        }),
     ]
 }
 
@@ -74,6 +94,7 @@ pub fn validate(id: &str, val: &str) -> Result<(), &'static str> {
     let (opts, msg): (&[(&str, &str)], _) = match id {
         DRIVING_VIEW => (&VIEWS, "live, speed, clock or off"),
         DRIVING_KEYS => (&KEYS, "hidden or shown"),
+        LANGUAGE => (&LANGUAGES, "en, hi, es, pt, ru, tr, pl or fa"),
         _ => return Err("no such setting"),
     };
     if opts.iter().any(|(v, _)| *v == val) {
@@ -89,7 +110,7 @@ pub enum Link {
     /// None: the group is not offered (the ids are unknown settings).
     #[default]
     Off,
-    /// In memory (mock mode): `live`, `hidden` at start.
+    /// In memory (mock mode): `live`, `hidden`, `en` at start.
     Memory,
     /// The shell's socket.
     Socket(PathBuf),
@@ -144,7 +165,7 @@ impl Screen {
     pub fn new(link: Link) -> Screen {
         let memory = IDS
             .into_iter()
-            .zip(["live", "hidden"])
+            .zip(["live", "hidden", "en"])
             .map(|(k, v)| (k.to_owned(), Value::from(v)))
             .collect();
         Screen {
@@ -254,7 +275,8 @@ impl Screen {
     /// `GET /api/v1/settings`: the group's schema and values, when the shell answers.
     pub fn add_to(&self, schema: &mut Vec<Value>, values: &mut Map<String, Value>) {
         if let Some(v) = self.values() {
-            schema.extend(self::schema());
+            let known = |e: &Value| e["id"].as_str().is_some_and(|id| v.contains_key(id));
+            schema.extend(self::schema().into_iter().filter(known));
             values.extend(v);
         }
     }

@@ -1079,7 +1079,10 @@ fn the_board_words_fit_their_columns() {
     s.shell.refresh_cam_settings();
     for m in MENUS {
         for (c, _) in s.shell.menu(m).cols.iter().flatten() {
-            let w = dots::width(crate::assets::Font::Key50, &c.word);
+            // LANGUAGE is the one word that takes the smaller style.
+            let (font, _) = dots::fitted(i18n::places::KEY.fonts, &c.word, dots::COL_W - 48);
+            assert!(font == crate::assets::Font::Key50 || c.word == "LANGUAGE");
+            let w = dots::width(font, &c.word);
             assert!(w <= dots::COL_W - 48, "{m:?} {}: {w}", c.word);
         }
     }
@@ -1517,7 +1520,7 @@ fn shell_socket_settings() {
     };
     assert_eq!(
         s.shell.on_ctl("settings", t),
-        json!({"ok": true, "values": {"driving_view": "live", "driving_keys": "hidden"}})
+        json!({"ok": true, "values": {"driving_view": "live", "driving_keys": "hidden", "language": "en"}})
     );
     assert!(!has(&s, "SAVE"));
     assert_eq!(

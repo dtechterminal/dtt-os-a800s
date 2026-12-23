@@ -90,6 +90,8 @@ fun cameraText(english: String): String =
         "Allow browser sign-in and sessions on home Wi-Fi, not only on the camera hotspot." -> tr("Allow browser sign-in and sessions on home Wi-Fi, not only on the camera hotspot.")
         // camweb/src/v1/screen.rs and v1/speedcams.rs.
         "Screen while driving" -> tr("Screen while driving")
+        "Language of the camera's screen" -> tr("Language of the camera's screen")
+        "The menus and messages on the camera's own screen. Clips and photos do not change." -> tr("The menus and messages on the camera's own screen. Clips and photos do not change.")
         "What the camera's screen shows while the car moves: the road with the time and speed, a large speed, a large clock, or nothing. Any button still saves the moment." -> tr("What the camera's screen shows while the car moves: the road with the time and speed, a large speed, a large clock, or nothing. Any button still saves the moment.")
         "Live" -> tr("Live")
         "Speed" -> tr("Speed")

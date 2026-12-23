@@ -5,6 +5,7 @@
 use crate::assets::Font;
 use crate::dots::{self, BADGE_H, GROUND, REC, WORDS, baseline, rect, run_at, width};
 use crate::gfx::Rect;
+use crate::i18n::{places, tr};
 use crate::model::{SpeedUnit, Speedcam};
 use crate::widget::{Kind, Widget};
 
@@ -19,8 +20,13 @@ pub enum Badge {
     Rest,
 }
 
-const REST: &str = "TAKE A BREAK";
 const SIGN: i32 = 80;
+
+/// The rest reminder's words, in the style they fit in.
+fn rest() -> (Font, String) {
+    let p = places::BADGE_REST;
+    dots::fitted(p.fonts, tr("TAKE A BREAK"), p.room)
+}
 
 impl Badge {
     /// The badge for speedcamd's section, if any. A camera goes before the rest reminder.
@@ -44,7 +50,10 @@ impl Badge {
         match self {
             Badge::Camera(d) => dots::speedcam_badge_w(d),
             Badge::TooFast { distance_m, .. } => dots::speedcam_badge_w(distance_m) + SIGN + 8,
-            Badge::Rest => 32 + width(Font::Key50, REST) + 32,
+            Badge::Rest => {
+                let (font, s) = rest();
+                32 + width(font, &s) + 32
+            }
         }
     }
 
@@ -67,7 +76,9 @@ impl Badge {
             }
             Badge::Rest => {
                 rect(out, Rect::new(x, y, self.w(), BADGE_H), WORDS);
-                text(out, x + 32, REST);
+                let (font, s) = rest();
+                let base = baseline(Font::Key50, (y + (BADGE_H - 50) / 2) as f32);
+                run_at(out, font, (x + 32) as f32, base, &s, GROUND);
             }
         }
     }

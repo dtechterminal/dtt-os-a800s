@@ -7,6 +7,7 @@ use crate::dots::{
     self, Band, BandGround, Body, Cam, Cams, Column, Keys, Lead, Page, Right, Tone, key, key_tone,
 };
 use crate::gfx::Rgba;
+use crate::i18n::{self, Lang, dec, tr, trf, trn, tx};
 use crate::model::{Camera, DrivingView, Key, SpeedUnit, parse_rfc3339};
 use crate::screens;
 use crate::widget::Widget;
@@ -27,6 +28,7 @@ pub(super) fn untrusted(s: &str) -> String {
 
 /// A menu: crumb and four columns, each with what its key does.
 pub(super) struct MenuView {
+    /// In the user's language.
     pub crumb: &'static str,
     pub cols: [Option<(Column, Act)>; 4],
 }
@@ -97,9 +99,9 @@ fn res_label(v: &str) -> Option<String> {
 /// Settings durations: `30 s`, `5 min`, `1 h`.
 fn dur(s: i64) -> String {
     match s {
-        s if s < 60 => format!("{s} s"),
-        s if s % 3600 == 0 => format!("{} h", s / 3600),
-        s => format!("{} min", s / 60),
+        s if s < 60 => trf("{0} s", &[&s]),
+        s if s % 3600 == 0 => trf("{0} h", &[&(s / 3600)]),
+        s => trf("{0} min", &[&(s / 60)]),
     }
 }
 
@@ -107,9 +109,9 @@ fn dur(s: i64) -> String {
 fn trip_dur(s: i64) -> String {
     let m = s.max(0) / 60;
     if m < 60 {
-        format!("{m} min")
+        trf("{0} min", &[&m])
     } else {
-        format!("{} h {} min", m / 60, m % 60)
+        trf("{0} h {1} min", &[&(m / 60), &(m % 60)])
     }
 }
 
@@ -129,10 +131,7 @@ pub(super) fn date(unix_s: i64) -> String {
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    const MONTHS: [&str; 12] = [
-        "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
-    ];
-    format!("{d} {}", MONTHS[(m - 1) as usize])
+    format!("{d} {}", i18n::month(m as usize))
 }
 
 /// `482 913`.
@@ -148,9 +147,36 @@ fn human(s: &str) -> String {
     let s = s.replace('_', " ");
     let mut c = s.chars();
     match c.next() {
+        // Turkish has a dotted capital I.
+        Some('i') if i18n::lang() == Lang::Tr => "İ".to_string() + c.as_str(),
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
         None => String::new(),
     }
+}
+
+/// A state from another service in the user's words; one this version does not know as it is.
+fn state(s: &str) -> String {
+    match s {
+        "absent" => tr("not connected").into(),
+        "no_signal" => tr("no signal").into(),
+        "error" => tr("error").into(),
+        "unknown" => tr("not known").into(),
+        "full" => tr("full").into(),
+        "needs_format" => tr("needs formatting").into(),
+        "slow" => tr("slow").into(),
+        "formatting" => tr("formatting").into(),
+        "normal" => tr("normal").into(),
+        "warm" => tr("warm").into(),
+        "hot" => tr("hot").into(),
+        "critical" => tr("very hot").into(),
+        "phone" => tr("phone").into(),
+        "browser" => tr("browser").into(),
+        s => human(s).to_lowercase(),
+    }
+}
+
+fn on_off(b: bool) -> &'static str {
+    if b { tr("on") } else { tr("off") }
 }
 
 impl Shell {
@@ -233,11 +259,9 @@ impl Shell {
             Some(c) if c.state == "ok" => c
                 .resolution
                 .as_deref()
-                .map_or_else(|| "on".into(), short_res),
-            Some(c) if c.state == "absent" => "not connected".into(),
-            Some(c) if c.state == "no_signal" => "no signal".into(),
-            Some(c) if !c.state.is_empty() => human(&c.state).to_lowercase(),
-            _ => "not known".into(),
+                .map_or_else(|| tr("on@rear").into(), short_res),
+            Some(c) if !c.state.is_empty() => state(&c.state),
+            _ => tr("not known").into(),
         }
     }
 
@@ -287,17 +311,17 @@ impl Shell {
         let g = self.status.gps.as_ref()?;
         let fix = matches!(g.fix.as_str(), "2d" | "3d");
         Some(match (g.satellites, fix) {
-            (Some(n), true) => format!("{n} sats · fix"),
-            (Some(n), false) => format!("{n} sats · no fix yet"),
-            (None, true) => "fix".into(),
-            (None, false) => "no fix yet".into(),
+            (Some(n), true) => trn(n, "{0} sat · fix", "{0} sats · fix", &[]),
+            (Some(n), false) => trn(n, "{0} sat · no fix yet", "{0} sats · no fix yet", &[]),
+            (None, true) => tr("fix").into(),
+            (None, false) => tr("no fix yet").into(),
         })
     }
 
     fn speed_text(&self) -> Option<(String, String)> {
         let (unit, factor) = match self.settings.speed_unit {
-            SpeedUnit::Kmh => ("KM/H", 3.6),
-            SpeedUnit::Mph => ("MPH", 2.236_936),
+            SpeedUnit::Kmh => (tr("KM/H"), 3.6),
+            SpeedUnit::Mph => (tr("MPH"), 2.236_936),
         };
         self.shown_speed.map(|v| {
             (
@@ -321,25 +345,25 @@ impl Shell {
     fn no_live_note(&self) -> Option<(String, Rgba)> {
         let rec = self.status.recording.as_ref().map(|r| r.state.as_str());
         (self.no_picture() && rec == Some("recording"))
-            .then(|| ("RECORDING · NO LIVE PICTURE".to_owned(), dots::WORDS))
+            .then(|| (tr("RECORDING · NO LIVE PICTURE").to_owned(), dots::WORDS))
     }
 
     fn cams_note(&self) -> Option<(String, Rgba)> {
         let [f, r] = self.cams();
         let mut notes = Vec::new();
         if f == Cam::Off && r == Cam::Off {
-            notes.push("NOT RECORDING");
+            notes.push(tr("NOT RECORDING"));
         } else {
             if f == Cam::Off {
-                notes.push("FRONT CAMERA NOT RECORDING");
+                notes.push(tr("FRONT CAMERA NOT RECORDING"));
             }
             if r == Cam::Off {
-                notes.push("REAR CAMERA NOT RECORDING");
+                notes.push(tr("REAR CAMERA NOT RECORDING"));
             }
             match (f == Cam::Lowered, r == Cam::Lowered) {
-                (true, true) => notes.push("LOWERED FOR HEAT"),
-                (true, false) => notes.push("FRONT LOWERED FOR HEAT"),
-                (false, true) => notes.push("REAR LOWERED FOR HEAT"),
+                (true, true) => notes.push(tr("LOWERED FOR HEAT")),
+                (true, false) => notes.push(tr("FRONT LOWERED FOR HEAT")),
+                (false, true) => notes.push(tr("REAR LOWERED FOR HEAT")),
                 _ => {}
             }
         }
@@ -367,14 +391,14 @@ impl Shell {
         };
         let saved: Vec<&(i64, Saved)> = self.saved.iter().filter(|(t, _)| *t >= start).collect();
         let last_label = saved.last().map(|(t, what)| match what {
-            Saved::Impact => format!("IMPACT {}", hm(self.local_s(*t))),
-            _ => format!("SAVED {}", hm(self.local_s(*t))),
+            Saved::Impact => trf("IMPACT {0}", &[&hm(self.local_s(*t))]),
+            _ => trf("SAVED {0}", &[&hm(self.local_s(*t))]),
         });
         dots::Trip {
             line: Some(format!(
-                "{} · {} saved",
+                "{} · {}",
                 trip_dur(self.now.unix_s - start),
-                saved.len()
+                trn(saved.len() as u32, "{0} saved", "{0} saved", &[])
             )),
             start: Some((hm(self.local_s(start)), start)),
             now: self.now.unix_s,
@@ -391,7 +415,7 @@ impl Shell {
             Mode::Moving => self.moving_view(),
             Mode::Stopped => {
                 let live = self.settings.driving_view == DrivingView::Live && !self.live_off();
-                let mic = self.mic().map(|m| if m { "on" } else { "off" });
+                let mic = self.mic().map(on_off);
                 let v = dots::Stopped {
                     clock: self.clock_hm(),
                     cams: self.cams(),
@@ -401,10 +425,10 @@ impl Shell {
                     live,
                     rear: self.video == Some(VideoLayout::FrontRearHigh) && self.inset_shown(),
                     keys: [
-                        key("PHOTO", self.photo_key_note()),
-                        key("SAVE", Some("this moment")),
-                        key("MIC", mic),
-                        key("MENU", None),
+                        key(tr("PHOTO"), self.photo_key_note()),
+                        key(tr("SAVE"), Some(tr("this moment"))),
+                        key(tr("MIC"), mic),
+                        key(tr("MENU"), None),
                     ],
                     note: self.no_live_note(),
                 };
@@ -427,12 +451,11 @@ impl Shell {
                 let p = &self.powerd_settings;
                 let guard = p["parking.enabled"].as_bool();
                 let guard_line = guard.map(|g| {
-                    let limit = p["parking.max_h"]
-                        .as_i64()
-                        .filter(|_| g)
-                        .map(|h| format!(" · off after {h} h"))
-                        .unwrap_or_default();
-                    format!("Parking guard: {}{limit}", if g { "on" } else { "off" })
+                    let guard = trf("Parking guard: {0}", &[&on_off(g)]);
+                    match p["parking.max_h"].as_i64().filter(|_| g) {
+                        Some(h) => format!("{guard} · {}", trf("off after {0} h", &[&h])),
+                        None => guard,
+                    }
                 });
                 let v = dots::Parked {
                     clock: self.clock_hm(),
@@ -444,8 +467,8 @@ impl Shell {
                         // Review needs playback on the camera (not built yet).
                         None,
                         None,
-                        guard.and_then(|g| key("GUARD", Some(if g { "on" } else { "off" }))),
-                        key("MENU", None),
+                        guard.and_then(|g| key(tr("GUARD"), Some(on_off(g)))),
+                        key(tr("MENU"), None),
                     ],
                 };
                 (dots::parked(&v), dots::GROUND)
@@ -460,21 +483,22 @@ impl Shell {
         self.photo_note
             .map(|n| n.0)
             .or(self.rear_note.map(|n| n.0))
-            .or_else(|| (!s10_k1 && self.rear_refusal().is_none()).then_some("hold: rear"))
+            .map(tr)
+            .or_else(|| (!s10_k1 && self.rear_refusal().is_none()).then(|| tr("hold: rear")))
     }
 
     fn start_view(&self) -> dots::StartCheck {
         let cams = self.cams();
         let rec = self.status.recording.as_ref().map(|r| r.state.as_str());
         let title = match rec {
-            Some("recording") => "READY",
-            Some("starting") | None => "STARTING",
-            _ => "NOT RECORDING",
+            Some("recording") => tr("READY"),
+            Some("starting") | None => tr("STARTING"),
+            _ => tr("NOT RECORDING"),
         };
         let say = |c: Cam| match c {
-            Cam::Recording => "recording",
-            Cam::Lowered => "lowered for heat",
-            Cam::Off => "not recording",
+            Cam::Recording => tr("recording"),
+            Cam::Lowered => tr("lowered for heat"),
+            Cam::Off => tr("not recording"),
         };
         let front = match self.front_res() {
             Some(r) => format!("{r} · {}", say(cams[0])),
@@ -490,12 +514,15 @@ impl Shell {
         let mut rows = Vec::new();
         if let Some(sd) = self.status.sd.as_ref() {
             let value = match (sd.state.as_str(), self.card_pct()) {
-                ("ok", Some(p)) => format!("{p}% full · {:.1} GB free", sd.free_bytes as f64 / 1e9),
-                ("missing", _) => "no card".into(),
-                (s, _) => human(s),
+                ("ok", Some(p)) => trf(
+                    "{0}% full · {1} GB free",
+                    &[&p, &dec(sd.free_bytes as f64 / 1e9, 1)],
+                ),
+                ("missing", _) => tr("no card").into(),
+                (s, _) => human(&state(s)),
             };
             rows.push(dots::CheckRow {
-                label: "CARD".into(),
+                label: tr("CARD").into(),
                 value,
             });
         }
@@ -508,14 +535,14 @@ impl Shell {
         if let Some(on) = self.powerd_settings["parking.enabled"].as_bool() {
             let value = if on {
                 match self.powerd_settings["parking.delay_s"].as_i64() {
-                    Some(d) => format!("Guard on · starts {} after ignition off", dur(d)),
-                    None => "Guard on".into(),
+                    Some(d) => trf("Guard on · starts {0} after ignition off", &[&dur(d)]),
+                    None => tr("Guard on").into(),
                 }
             } else {
-                "Guard off".into()
+                tr("Guard off").into()
             };
             rows.push(dots::CheckRow {
-                label: "PARKING".into(),
+                label: tr("PARKING").into(),
                 value,
             });
         }
@@ -530,7 +557,7 @@ impl Shell {
             front,
             rear,
             rows,
-            footer: "While moving, any key saves the moment.".into(),
+            footer: tr("While moving, any key saves the moment.").into(),
         }
     }
 
@@ -538,7 +565,7 @@ impl Shell {
     /// ([`Shell::home_gesture`]), so each says so.
     fn moving_keys(&self) -> Option<Keys> {
         self.moving_keys_shown()
-            .then(|| std::array::from_fn(|_| key("SAVE", Some("this moment"))))
+            .then(|| std::array::from_fn(|_| key(tr("SAVE"), Some(tr("this moment")))))
     }
 
     fn moving_view(&self) -> (Vec<Widget>, Rgba) {
@@ -598,8 +625,8 @@ impl Shell {
             }
             DrivingView::Speed => {
                 let unit = match self.settings.speed_unit {
-                    SpeedUnit::Kmh => "KM/H",
-                    SpeedUnit::Mph => "MPH",
+                    SpeedUnit::Kmh => tr("KM/H"),
+                    SpeedUnit::Mph => tr("MPH"),
                 };
                 let v = dots::SpeedView {
                     clock: self.clock_hm(),
@@ -641,15 +668,15 @@ impl Shell {
 
     fn saved_view(&self, out: &mut Vec<Widget>, at: i64, what: Saved) {
         let what = match what {
-            Saved::Mark => "the current clip",
-            Saved::Impact => "an impact",
-            Saved::Event => "an event clip",
+            Saved::Mark => tr("the current clip"),
+            Saved::Impact => tr("an impact"),
+            Saved::Event => tr("an event clip"),
         };
         dots::saved(
             out,
             &dots::Saved {
                 line: format!("{} · {what}", hm(self.local_s(at))),
-                body: "Locked on the card. Recording goes on.".into(),
+                body: tr("Locked on the card. Recording goes on.").into(),
             },
         );
     }
@@ -659,34 +686,34 @@ impl Shell {
         let t = self.status.thermal.as_ref();
         let has = |a: &str| t.is_some_and(|t| t.actions.iter().any(|x| x == a));
         let line = if has("fps_reduced") {
-            "Frame rate lowered. Recording goes on."
+            tr("Frame rate lowered. Recording goes on.")
         } else if has("live_off") {
-            "Live view off. Recording goes on."
+            tr("Live view off. Recording goes on.")
         } else if has("screen_dim") {
-            "Screen dimmed. Recording goes on."
+            tr("Screen dimmed. Recording goes on.")
         } else {
-            "Nothing lowered yet. Recording goes on."
+            tr("Nothing lowered yet. Recording goes on.")
         };
         let taken: Vec<&str> = [
-            ("screen dimmed", "screen_dim"),
-            ("live view off", "live_off"),
-            ("frame rate lowered", "fps_reduced"),
+            (tr("screen dimmed"), "screen_dim"),
+            (tr("live view off"), "live_off"),
+            (tr("frame rate lowered"), "fps_reduced"),
         ]
         .iter()
         .filter(|(_, a)| has(a))
         .map(|(label, _)| *label)
         .collect();
         let steps = if taken.is_empty() {
-            "Steps: screen, live view, frame rate.".to_string()
+            tr("Steps: screen, live view, frame rate.").to_string()
         } else {
-            format!("So far: {}.", taken.join(" · "))
+            trf("So far: {0}.", &[&taken.join(" · ")])
         };
         dots::heat(
             out,
             &dots::Heat {
                 word: match self.heat_c() {
-                    Some(c) => format!("HOT {c}°"),
-                    None => "HOT".into(),
+                    Some(c) => trf("HOT {0}°", &[&c]),
+                    None => tr("HOT").into(),
                 },
                 line: line.into(),
                 steps,
@@ -694,16 +721,16 @@ impl Shell {
         );
     }
 
-    fn not_recording_view(&self, reason: &str) -> Vec<Widget> {
+    fn not_recording_view(&self, reason: &'static str) -> Vec<Widget> {
         dots::hazard(&dots::Hazard {
             clock: self.clock_hm(),
             cams: self.cams(),
-            word: "NOT RECORDING".into(),
+            word: tr("NOT RECORDING").into(),
             hot: false,
-            reason: reason.into(),
+            reason: tr(reason).into(),
             body: vec![
-                "Nothing is being saved.".into(),
-                "Stop when safe, then press any key.".into(),
+                tr("Nothing is being saved.").into(),
+                tr("Stop when safe, then press any key.").into(),
             ],
         })
     }
@@ -715,20 +742,20 @@ impl Shell {
         let ago = p.map(|p| (self.now.mono_ms as i64 - p.since_ms).max(0) as u64 / 1000);
         let first = match (p.and_then(|p| p.reason.clone()), ago) {
             (Some(r), Some(a)) => format!("{r} · {}", ago_text(a)),
-            (None, Some(a)) => format!("Recorder stopped for a test {}", ago_text(a)),
-            (r, None) => r.unwrap_or_else(|| "Recorder stopped for a test".into()),
+            (None, Some(a)) => trf("Recorder stopped for a test {0}", &[&ago_text(a)]),
+            (r, None) => r.unwrap_or_else(|| tr("Recorder stopped for a test").into()),
         };
         let up = self
             .recorder
             .uptime_s
-            .map(|u| format!("Camera up {} · it is not stuck", dur_text(u)))
-            .unwrap_or_else(|| "The camera is not stuck".into());
+            .map(|u| trf("Camera up {0} · it is not stuck", &[&dur_text(u)]))
+            .unwrap_or_else(|| tr("The camera is not stuck").into());
         dots::hazard(&dots::Hazard {
             clock: self.clock_hm(),
             cams: self.cams(),
-            word: "TEST RUNNING".into(),
+            word: tr("TEST RUNNING").into(),
             hot: false,
-            reason: "Recording paused".into(),
+            reason: tr("Recording paused").into(),
             body: vec![first, up],
         })
     }
@@ -762,38 +789,38 @@ impl Shell {
         let v = match reason.as_str() {
             "heat" => h(
                 &match self.heat_c() {
-                    Some(c) => format!("TOO HOT {c}°"),
-                    None => "TOO HOT".into(),
+                    Some(c) => trf("TOO HOT {0}°", &[&c]),
+                    None => tr("TOO HOT").into(),
                 },
                 true,
-                "Switching off to protect itself.",
+                tr("Switching off to protect itself."),
                 &[
-                    "The last clip is saved.",
-                    "Let it cool down, then start it again.",
+                    tr("The last clip is saved."),
+                    tr("Let it cool down, then start it again."),
                 ],
             ),
             "power_loss" => h(
-                "POWER LOST",
+                tr("POWER LOST"),
                 false,
-                "Saving the last clip",
-                &["The camera switches off in a moment."],
+                tr("Saving the last clip"),
+                &[tr("The camera switches off in a moment.")],
             ),
             "parking_timeout" => h(
-                "PARKING OVER",
+                tr("PARKING OVER"),
                 false,
-                "Switching off",
+                tr("Switching off"),
                 &[
-                    "The parking time is over.",
-                    "This protects the car battery.",
+                    tr("The parking time is over."),
+                    tr("This protects the car battery."),
                 ],
             ),
             "low_battery" => h(
-                "BATTERY LOW",
+                tr("BATTERY LOW"),
                 false,
-                "Switching off",
-                &["The last clip is saved."],
+                tr("Switching off"),
+                &[tr("The last clip is saved.")],
             ),
-            _ => h("SWITCHING OFF", false, "Saving the last clip", &[]),
+            _ => h(tr("SWITCHING OFF"), false, tr("Saving the last clip"), &[]),
         };
         dots::hazard(&v)
     }
@@ -806,18 +833,18 @@ impl Shell {
         let a = self.df.pending_approval().cloned().unwrap_or_default();
         let code = dots::sanitize(Font::Line26, &a.check_code, 8);
         dots::page(&Page {
-            band: self.ruled("PHONE › PAIR A PHONE"),
-            lead: Lead::Word("ALLOW?".into()),
+            band: self.ruled(tr("PHONE › PAIR A PHONE")),
+            lead: Lead::Word(tr("ALLOW?").into()),
             line: Some(format!("“{}”", name(&a.client_name))),
             body: vec![
-                format!("Check code {code}: it must match the phone."),
-                "If nobody presses a key, the phone is not allowed.".into(),
+                trf("Check code {0}: it must match the phone.", &[&code]),
+                tr("If nobody presses a key, the phone is not allowed.").into(),
             ],
             keys: [
-                key_tone("DENY", None, Tone::Quiet),
+                key_tone(tr("DENY"), None, Tone::Quiet),
                 None,
                 None,
-                key("ALLOW", None),
+                key(tr("ALLOW"), None),
             ],
         })
     }
@@ -827,17 +854,17 @@ impl Shell {
     fn wifi_change(&self) -> &'static str {
         let running = |w: &crate::model::Wifi| w.hotspot.state.is_some();
         if self.status.wifi.as_ref().is_some_and(running) {
-            "The Wi-Fi password changes, so phones pair again."
+            tr("The Wi-Fi password changes, so phones pair again.")
         } else {
-            "Wi-Fi is not running. Its password may not change."
+            tr("Wi-Fi is not running. Its password may not change.")
         }
     }
 
     fn hold_view(&self, s: u32) -> Vec<Widget> {
         dots::page(&Page {
-            band: self.ruled("FORGET ALL PHONES"),
+            band: self.ruled(tr("FORGET ALL PHONES")),
             lead: Lead::Code(10u32.saturating_sub(s).to_string()),
-            line: Some("Keep holding to forget all phones.".into()),
+            line: Some(tr("Keep holding to forget all phones.").into()),
             // One line fits under the number.
             body: vec![self.wifi_change().into()],
             keys: [None, None, None, None],
@@ -849,55 +876,53 @@ impl Shell {
     pub(super) fn menu(&self, m: Menu) -> MenuView {
         let st = &self.status;
         let p = &self.powerd_settings;
-        let on_off = |b: bool| if b { "on" } else { "off" }.to_string();
         match m {
             Menu::Root => {
                 let wifi = st.wifi.as_ref().and_then(|w| match w.mode.as_deref() {
-                    Some("home") => Some("Home Wi-Fi".to_string()),
+                    Some("home") => Some(tr("Home Wi-Fi").to_string()),
                     _ => match w.hotspot.state.as_deref() {
-                        Some("up") => Some("Wi-Fi on".into()),
-                        Some(_) => Some("Wi-Fi off".into()),
+                        Some("up") => Some(tr("Wi-Fi on").into()),
+                        Some(_) => Some(tr("Wi-Fi off").into()),
                         None => None,
                     },
                 });
                 MenuView {
-                    crumb: "MENU",
+                    crumb: tr("MENU"),
                     cols: [
                         col(
-                            "CAMERA",
+                            tr("CAMERA"),
                             &lines(&[
                                 Some(match self.front_res() {
-                                    Some(r) => format!("Front {r}"),
-                                    None => "Front".into(),
+                                    Some(r) => trf("Front {0}", &[&r]),
+                                    None => tr("Front").into(),
                                 }),
-                                Some(format!("Rear {}", self.rear_text())),
-                                self.clip_min().map(|m| format!("Clip {m} min")),
-                                self.mic().map(|m| format!("Mic {}", on_off(m))),
+                                Some(trf("Rear {0}", &[&self.rear_text()])),
+                                self.clip_min().map(|m| trf("Clip {0} min", &[&m])),
+                                self.mic().map(|m| trf("Mic {0}", &[&on_off(m)])),
                             ]),
                             Act::Open(Menu::Camera),
                         ),
                         col(
-                            "PHONE",
+                            tr("PHONE"),
                             &lines(&[
-                                Some("Pair a phone".into()),
+                                Some(tr("Pair a phone").into()),
                                 wifi,
-                                st.wifi
-                                    .as_ref()
-                                    .and_then(|w| w.clients)
-                                    .map(|n| format!("{n} on the hotspot")),
+                                st.wifi.as_ref().and_then(|w| w.clients).map(|n| {
+                                    trn(n, "{0} on the hotspot", "{0} on the hotspot", &[])
+                                }),
                             ]),
                             Act::Open(Menu::Phone),
                         ),
                         col(
-                            "DEVICE",
+                            tr("DEVICE"),
                             &lines(&[
-                                self.card_pct().map(|p| format!("Card {p}%")),
-                                self.heat_c().map(|c| format!("Heat {c}°")),
+                                self.card_pct().map(|p| trf("Card {0}%", &[&p])),
+                                self.heat_c().map(|c| trf("Heat {0}°", &[&c])),
                                 self.gps_line().map(|g| format!("GPS {g}")),
                             ]),
                             Act::Open(Menu::Device),
                         ),
-                        back("CLOSE", Act::Close),
+                        back(tr("CLOSE"), Act::Close),
                     ],
                 }
             }
@@ -906,18 +931,18 @@ impl Shell {
                     Some(c) if c.state == "ok" => Body::Value(
                         c.resolution
                             .as_deref()
-                            .map_or_else(|| "on".into(), short_res),
+                            .map_or_else(|| tr("on@rear").into(), short_res),
                     ),
                     _ => Body::Lines(vec![human(&self.rear_text())]),
                 };
                 MenuView {
-                    crumb: "MENU › CAMERA",
+                    crumb: tr("MENU › CAMERA"),
                     cols: [
-                        value("FRONT", self.front_res(), Act::Open(Menu::Front)),
+                        value(tr("FRONT"), self.front_res(), Act::Open(Menu::Front)),
                         // One mode, nothing to choose, and never off (D18).
                         Some((
                             Column {
-                                word: "REAR".into(),
+                                word: tr("REAR").into(),
                                 body: rear,
                                 tone: Tone::Active,
                                 chosen: None,
@@ -926,11 +951,15 @@ impl Shell {
                             Act::None,
                         )),
                         col(
-                            "MORE",
-                            &["Clip length".into(), "Microphone".into(), "Parking".into()],
+                            tr("MORE"),
+                            &[
+                                tr("Clip length").into(),
+                                tr("Microphone").into(),
+                                tr("Parking").into(),
+                            ],
                             Act::Open(Menu::CameraMore),
                         ),
-                        back("BACK", Act::Back),
+                        back(tr("BACK"), Act::Back),
                     ],
                 }
             }
@@ -940,17 +969,17 @@ impl Shell {
             Menu::Front if self.cam_settings["front_mode"].is_string() => {
                 let set = self.cam_settings["front_mode"].as_str().unwrap_or_default();
                 let running = self.front_mode_running();
-                let opt = |label: &str, v: &'static str, why: &str| {
+                let opt = |label: &str, v: &'static str, why: &'static str| {
                     let chosen = set == v;
                     let note = if running.as_deref() == Some(v) {
-                        "IN USE"
+                        tr("IN USE")
                     } else {
-                        "AT RESTART"
+                        tr("AT RESTART")
                     };
                     Some((
                         Column {
                             word: label.into(),
-                            body: Body::Lines(vec![why.into()]),
+                            body: Body::Lines(vec![tr(why).into()]),
                             tone: Tone::Active,
                             chosen: chosen.then(|| note.to_string()),
                             status: None,
@@ -963,25 +992,25 @@ impl Shell {
                     ))
                 };
                 MenuView {
-                    crumb: "CAMERA › FRONT CAMERA",
+                    crumb: tr("CAMERA › FRONT CAMERA"),
                     cols: [
                         None,
-                        opt("1440p", "1440p30", "Less detail"),
+                        opt("1440p", "1440p30", tx("Less detail")),
                         opt("2160p", "2160p30", "Most detail"),
-                        back("BACK", Act::Back),
+                        back(tr("BACK"), Act::Back),
                     ],
                 }
             }
             Menu::Front => {
                 let cur = self.front_res();
-                let opt = |label: &str, v: &'static str, why: &str| {
+                let opt = |label: &str, v: &'static str, why: &'static str| {
                     let chosen = cur.as_deref() == Some(label);
                     Some((
                         Column {
                             word: label.into(),
-                            body: Body::Lines(vec![why.into()]),
+                            body: Body::Lines(vec![tr(why).into()]),
                             tone: Tone::Active,
-                            chosen: chosen.then(|| "IN USE".to_string()),
+                            chosen: chosen.then(|| tr("IN USE").to_string()),
                             status: None,
                         },
                         if chosen {
@@ -992,37 +1021,37 @@ impl Shell {
                     ))
                 };
                 MenuView {
-                    crumb: "CAMERA › FRONT CAMERA",
+                    crumb: tr("CAMERA › FRONT CAMERA"),
                     cols: [
-                        opt("1080p", "1920x1080P30", "Longest loop"),
-                        opt("1600p", "2848x1600P30", "In between"),
-                        opt("2160p", "3840x2160P30", "Most detail"),
-                        back("BACK", Act::Back),
+                        opt("1080p", "1920x1080P30", tx("Longest loop")),
+                        opt("1600p", "2848x1600P30", tx("In between")),
+                        opt("2160p", "3840x2160P30", tx("Most detail")),
+                        back(tr("BACK"), Act::Back),
                     ],
                 }
             }
             Menu::CameraMore => {
                 let parking = if p.is_null() {
-                    vec!["Not available".to_string()]
+                    vec![tr("Not available").to_string()]
                 } else {
                     lines(&[
                         p["parking.enabled"]
                             .as_bool()
-                            .map(|g| format!("Guard {}", on_off(g))),
+                            .map(|g| trf("Guard {0}", &[&on_off(g)])),
                         p["parking.delay_s"]
                             .as_i64()
-                            .map(|d| format!("Starts after {}", dur(d))),
+                            .map(|d| trf("Starts after {0}", &[&dur(d)])),
                         p["parking.max_h"]
                             .as_i64()
-                            .map(|h| format!("Off after {h} h")),
+                            .map(|h| trf("Off after {0}", &[&trf("{0} h", &[&h])])),
                     ])
                 };
                 MenuView {
-                    crumb: "CAMERA › MORE",
+                    crumb: tr("CAMERA › MORE"),
                     cols: [
                         value(
-                            "CLIP",
-                            self.clip_min().map(|m| format!("{m} min")),
+                            tr("CLIP"),
+                            self.clip_min().map(|m| trf("{0} min", &[&m])),
                             if self.recorderd_settings() {
                                 Act::CycleSetting("clip_length_s", &["60", "120", "180"])
                             } else {
@@ -1030,12 +1059,12 @@ impl Shell {
                             },
                         ),
                         col(
-                            "VIDEO",
-                            &["On the video".into(), "Logo, speed".into()],
+                            tr("VIDEO"),
+                            &[tr("On the video").into(), tr("Logo, speed").into()],
                             Act::Open(Menu::OnVideo),
                         ),
-                        col("PARKING", &parking, Act::Open(Menu::Parking)),
-                        back("BACK", Act::Back),
+                        col(tr("PARKING"), &parking, Act::Open(Menu::Parking)),
+                        back(tr("BACK"), Act::Back),
                     ],
                 }
             }
@@ -1045,31 +1074,34 @@ impl Shell {
                 let logo = match self.logo_on() {
                     Some(on) => Some((
                         Column {
-                            word: "LOGO".into(),
-                            body: Body::Lines(vec!["DTT OS mark".into(), "in the corner".into()]),
+                            word: tr("LOGO").into(),
+                            body: Body::Lines(vec![
+                                tr("DTT OS mark").into(),
+                                tr("in the corner").into(),
+                            ]),
                             tone: Tone::Active,
-                            chosen: on.then(|| "ON".to_string()),
-                            status: (!on).then(|| "OFF".to_string()),
+                            chosen: on.then(|| tr("ON").to_string()),
+                            status: (!on).then(|| tr("OFF").to_string()),
                         },
                         Act::Watermark,
                     )),
-                    None => col("LOGO", &["Not available".into()], Act::None),
+                    None => col(tr("LOGO"), &[tr("Not available").into()], Act::None),
                 };
                 let speed = match self.stamp() {
                     Some(i) => Some((
                         Column {
-                            word: "SPEED".into(),
+                            word: tr("SPEED").into(),
                             body: Body::Options(
-                                STAMPS.iter().map(|(l, _)| l.to_string()).collect(),
+                                STAMPS.iter().map(|(l, _)| tr(l).to_string()).collect(),
                                 i,
                             ),
                             tone: Tone::Active,
-                            chosen: (i > 0).then(|| "ON".to_string()),
-                            status: (i == 0).then(|| "OFF".to_string()),
+                            chosen: (i > 0).then(|| tr("ON").to_string()),
+                            status: (i == 0).then(|| tr("OFF").to_string()),
                         },
                         Act::CycleStamp,
                     )),
-                    None => col("SPEED", &["Not available".into()], Act::None),
+                    None => col(tr("SPEED"), &[tr("Not available").into()], Act::None),
                 };
                 // recorderd only: the performance card (`burnin_performance`), at once.
                 let timing = self.cam_settings["burnin_performance"]
@@ -1078,32 +1110,32 @@ impl Shell {
                     .map(|on| {
                         (
                             Column {
-                                word: "TIMING".into(),
+                                word: tr("TIMING").into(),
                                 body: Body::Lines(vec![
-                                    "Performance runs".into(),
-                                    "and laps".into(),
+                                    tr("Performance runs").into(),
+                                    tr("and laps").into(),
                                 ]),
                                 tone: Tone::Active,
-                                chosen: on.then(|| "ON".to_string()),
-                                status: (!on).then(|| "OFF".to_string()),
+                                chosen: on.then(|| tr("ON").to_string()),
+                                status: (!on).then(|| tr("OFF").to_string()),
                             },
                             Act::ToggleCam("burnin_performance"),
                         )
                     });
                 MenuView {
-                    crumb: "CAMERA › MORE › ON THE VIDEO",
-                    cols: [logo, speed, timing, back("BACK", Act::Back)],
+                    crumb: tr("CAMERA › MORE › ON THE VIDEO"),
+                    cols: [logo, speed, timing, back(tr("BACK"), Act::Back)],
                 }
             }
             Menu::Parking if p.is_null() => MenuView {
-                crumb: "MORE › PARKING",
+                crumb: tr("MORE › PARKING"),
                 cols: [
                     Some((
                         Column {
-                            word: "PARKING".into(),
+                            word: tr("PARKING").into(),
                             body: Body::Lines(vec![
-                                "The power service".into(),
-                                "did not answer.".into(),
+                                tr("The power service").into(),
+                                tr("did not answer.").into(),
                             ]),
                             tone: Tone::Off,
                             chosen: None,
@@ -1113,84 +1145,83 @@ impl Shell {
                     )),
                     None,
                     None,
-                    back("BACK", Act::Back),
+                    back(tr("BACK"), Act::Back),
                 ],
             },
             Menu::Parking => MenuView {
-                crumb: "MORE › PARKING",
+                crumb: tr("MORE › PARKING"),
                 cols: [
                     value(
-                        "GUARD",
-                        p["parking.enabled"].as_bool().map(on_off),
+                        tr("GUARD"),
+                        p["parking.enabled"].as_bool().map(|b| on_off(b).into()),
                         Act::PowerdBool("parking.enabled"),
                     ),
                     value(
-                        "START",
+                        tr("START"),
                         p["parking.delay_s"].as_i64().map(dur),
                         Act::PowerdCycle("parking.delay_s", &[60, 300, 600, 1800]),
                     ),
                     col(
-                        "MORE",
+                        tr("MORE"),
                         &lines(&[
                             p["parking.max_h"]
                                 .as_i64()
-                                .map(|h| format!("Off after {h} h")),
+                                .map(|h| trf("Off after {0}", &[&trf("{0} h", &[&h])])),
                             p["power.acc_wired"]
                                 .as_str()
-                                .map(|w| format!("Ignition wire {w}")),
+                                .map(|w| trf("Ignition wire {0}", &[&wire(w)])),
                         ]),
                         Act::Open(Menu::ParkingMore),
                     ),
-                    back("BACK", Act::Back),
+                    back(tr("BACK"), Act::Back),
                 ],
             },
             Menu::ParkingMore => MenuView {
-                crumb: "PARKING › MORE",
+                crumb: tr("PARKING › MORE"),
                 cols: [
                     value(
-                        "LIMIT",
-                        p["parking.max_h"].as_i64().map(|h| format!("{h} h")),
+                        tr("LIMIT"),
+                        p["parking.max_h"].as_i64().map(|h| trf("{0} h", &[&h])),
                         Act::PowerdCycle("parking.max_h", &[6, 12, 24, 48]),
                     ),
                     value(
-                        "WIRE",
-                        p["power.acc_wired"].as_str().map(str::to_string),
+                        tr("WIRE"),
+                        p["power.acc_wired"].as_str().map(|w| wire(w).into()),
                         Act::AccWired,
                     ),
                     None,
-                    back("BACK", Act::Back),
+                    back(tr("BACK"), Act::Back),
                 ],
             },
             Menu::Phone => {
                 let w = st.wifi.as_ref();
                 MenuView {
-                    crumb: "MENU › PHONE",
+                    crumb: tr("MENU › PHONE"),
                     cols: [
                         col(
-                            "PAIR",
-                            &["Pair a phone".into(), "with a code".into()],
+                            tr("PAIR"),
+                            &[tr("Pair a phone").into(), tr("with a code").into()],
                             Act::PairOpen,
                         ),
                         col(
-                            "WI-FI",
+                            tr("WI-FI"),
                             &lines(&[
                                 self.hotspot_ssid(),
-                                w.and_then(|w| w.hotspot.state.as_deref()).map(|s| {
-                                    format!("Hotspot {}", if s == "up" { "on" } else { "off" })
-                                }),
+                                w.and_then(|w| w.hotspot.state.as_deref())
+                                    .map(|s| trf("Hotspot {0}", &[&on_off(s == "up")])),
                             ]),
                             Act::Wifi,
                         ),
                         col(
-                            "MORE",
+                            tr("MORE"),
                             &[
-                                "Paired phones".into(),
-                                "Sign in a browser".into(),
-                                "Hold to forget".into(),
+                                tr("Paired phones").into(),
+                                tr("Sign in a browser").into(),
+                                tr("Hold to forget").into(),
                             ],
                             Act::Open(Menu::PhoneMore),
                         ),
-                        back("BACK", Act::Back),
+                        back(tr("BACK"), Act::Back),
                     ],
                 }
             }
@@ -1200,27 +1231,27 @@ impl Shell {
                     Key::K2 => "2",
                     Key::K3 => "3",
                     Key::K4 => "4",
-                    Key::Power => "power",
+                    Key::Power => tr("power"),
                 };
                 MenuView {
-                    crumb: "PHONE › MORE",
+                    crumb: tr("PHONE › MORE"),
                     cols: [
-                        col("PHONES", &["Paired phones".into()], Act::Phones),
-                        col("WEB", &["Sign in a browser".into()], Act::LoginOpen),
+                        col(tr("PHONES"), &[tr("Paired phones").into()], Act::Phones),
+                        col(tr("WEB"), &[tr("Sign in a browser").into()], Act::LoginOpen),
                         col(
-                            "HOLD",
+                            tr("HOLD"),
                             &[
-                                format!("Key {k} held 10 s"),
-                                "forgets all phones".into(),
+                                trf("Key {0} held 10 s", &[&k]),
+                                tr("forgets all phones").into(),
                                 if self.settings.forget_all_hold {
-                                    "Now on".into()
+                                    tr("Now on").into()
                                 } else {
-                                    "Now off".into()
+                                    tr("Now off").into()
                                 },
                             ],
                             Act::ToggleS10,
                         ),
-                        back("BACK", Act::Back),
+                        back(tr("BACK"), Act::Back),
                     ],
                 }
             }
@@ -1228,110 +1259,126 @@ impl Shell {
                 let sd = st.sd.as_ref();
                 let card = match (sd.map(|s| s.state.as_str()), self.card_pct()) {
                     (Some("ok"), Some(p)) => vec![
-                        format!("{p}% full"),
-                        format!("{:.1} GB free", sd.map_or(0, |s| s.free_bytes) as f64 / 1e9),
+                        trf("{0}% full", &[&p]),
+                        trf(
+                            "{0} GB free",
+                            &[&dec(sd.map_or(0, |s| s.free_bytes) as f64 / 1e9, 1)],
+                        ),
                     ],
-                    (Some("missing"), _) => vec!["No card".into()],
-                    (Some(s), _) => vec![human(s)],
+                    (Some("missing"), _) => vec![tr("No card").into()],
+                    (Some(s), _) => vec![human(&state(s))],
                     (None, _) => Vec::new(),
                 };
                 MenuView {
-                    crumb: "MENU › DEVICE",
+                    crumb: tr("MENU › DEVICE"),
                     cols: [
-                        col("CARD", &card, Act::Info(Info::Card)),
+                        col(tr("CARD"), &card, Act::Info(Info::Card)),
                         col(
-                            "SCREEN",
+                            tr("SCREEN"),
                             &[
-                                format!("Driving: {}", self.settings.driving_view.label()),
+                                trf("Driving: {0}", &[&tr(self.settings.driving_view.label())]),
                                 match self.settings.screen_off_s {
-                                    0 => "Always on".into(),
-                                    s => format!("Off after {}", dur(s as i64)),
+                                    0 => tr("Always on").into(),
+                                    s => trf("Off after {0}", &[&dur(s as i64)]),
                                 },
                             ],
                             Act::Open(Menu::Display),
                         ),
                         col(
-                            "MORE",
+                            tr("MORE"),
                             &[
-                                "Power and heat".into(),
-                                "Timing".into(),
-                                "Aim, about".into(),
+                                tr("Power and heat").into(),
+                                tr("Timing").into(),
+                                tr("Aim, language").into(),
                             ],
                             Act::Open(Menu::DeviceMore),
                         ),
-                        back("BACK", Act::Back),
+                        back(tr("BACK"), Act::Back),
                     ],
                 }
             }
             Menu::Display => MenuView {
-                crumb: "DEVICE › SCREEN",
+                crumb: tr("DEVICE › SCREEN"),
                 cols: [
                     value(
-                        "VIEW",
-                        Some(self.settings.driving_view.label().into()),
+                        tr("VIEW"),
+                        Some(tr(self.settings.driving_view.label()).into()),
                         Act::CycleView,
                     ),
                     value(
-                        "SLEEP",
+                        tr("SLEEP"),
                         Some(match self.settings.screen_off_s {
-                            0 => "never".into(),
+                            0 => tr("never").into(),
                             s => dur(s as i64),
                         }),
                         Act::CycleScreenOff,
                     ),
                     value(
-                        "UNIT",
+                        tr("UNIT"),
                         Some(
                             match self.settings.speed_unit {
-                                SpeedUnit::Kmh => "km/h",
-                                SpeedUnit::Mph => "mph",
+                                SpeedUnit::Kmh => tr("km/h"),
+                                SpeedUnit::Mph => tr("mph"),
                             }
                             .into(),
                         ),
                         Act::ToggleUnit,
                     ),
-                    back("BACK", Act::Back),
+                    back(tr("BACK"), Act::Back),
                 ],
             },
             Menu::DeviceMore => MenuView {
-                crumb: "DEVICE › MORE",
+                crumb: tr("DEVICE › MORE"),
                 cols: [
                     col(
-                        "POWER",
+                        tr("POWER"),
                         &lines(&[
-                            Some("Power and heat".into()),
-                            self.heat_c().map(|c| format!("Heat {c}°")),
+                            Some(tr("Power and heat").into()),
+                            self.heat_c().map(|c| trf("Heat {0}°", &[&c])),
                         ]),
                         Act::Info(Info::Power),
                     ),
                     col(
-                        "TIMING",
-                        &["Performance".into(), "0–100, laps".into()],
+                        tr("TIMING"),
+                        &[tr("Performance").into(), tr("0–100, laps").into()],
                         Act::Performance,
                     ),
                     col(
-                        "MORE",
-                        &["Aim".into(), "About".into()],
+                        tr("MORE"),
+                        &[tr("Aim").into(), tr("About").into(), tr("Language").into()],
                         Act::Open(Menu::DeviceTools),
                     ),
-                    back("BACK", Act::Back),
+                    back(tr("BACK"), Act::Back),
                 ],
             },
             Menu::DeviceTools => MenuView {
-                crumb: "DEVICE › MORE › MORE",
+                crumb: tr("DEVICE › MORE › MORE"),
                 cols: [
                     col(
-                        "AIM",
-                        &["Guide lines over".into(), "the live picture".into()],
+                        tr("AIM"),
+                        &[tr("Guide lines over").into(), tr("the live picture").into()],
                         Act::Aim,
                     ),
                     col(
-                        "ABOUT",
+                        tr("ABOUT"),
                         &["DTT OS".into(), env!("CARGO_PKG_VERSION").into()],
                         Act::Info(Info::About),
                     ),
-                    None,
-                    back("BACK", Act::Back),
+                    // Every language in its own words, so the way back is readable from any.
+                    Some((
+                        Column {
+                            word: tr("LANGUAGE").into(),
+                            body: Body::Options(
+                                Lang::ALL.iter().map(|l| l.name().to_string()).collect(),
+                                self.settings.language as usize,
+                            ),
+                            tone: Tone::Active,
+                            chosen: None,
+                            status: None,
+                        },
+                        Act::CycleLanguage,
+                    )),
+                    back(tr("BACK"), Act::Back),
                 ],
             },
         }
@@ -1341,14 +1388,17 @@ impl Shell {
 
     fn countdown(&self, s: Option<u32>) -> Right {
         match s {
-            Some(s) => Right::Big(format!("CLOSES IN {}:{:02}", s / 60, s % 60), dots::WORDS),
+            Some(s) => Right::Big(
+                trf("CLOSES IN {0}", &[&format!("{}:{:02}", s / 60, s % 60)]),
+                dots::WORDS,
+            ),
             None => Right::None,
         }
     }
 
     fn page_view(&self, s: &Screen) -> Page {
-        let ok_key: Keys = [None, None, None, key("OK", None)];
-        let back_key: Keys = [None, None, None, key_tone("BACK", None, Tone::Quiet)];
+        let ok_key: Keys = [None, None, None, key(tr("OK"), None)];
+        let back_key: Keys = [None, None, None, key_tone(tr("BACK"), None, Tone::Quiet)];
         match s {
             Screen::Pairing { show_code } => {
                 let p = &self.df.pairing;
@@ -1368,41 +1418,42 @@ impl Shell {
                     body.push(format!("Wi-Fi {}", dots::sanitize(Font::Line26, s, 32)));
                 }
                 if *show_code && let Some(pw) = &self.passphrase {
-                    body.push(format!(
-                        "Password  {}",
-                        dots::sanitize(Font::Line26, pw, 64)
+                    body.push(trf(
+                        "Password  {0}",
+                        &[&dots::sanitize(Font::Line26, pw, 64)],
                     ));
                 }
                 if let Some(n) = p.attempts_left.filter(|_| open) {
-                    body.push(format!("{n} tries left"));
+                    body.push(trn(n, "{0} try left", "{0} tries left", &[]));
                 }
                 let (lead, line, k1) = match (&qr, show_code) {
                     (Some(q), false) => (
                         Lead::Qr {
                             payload: q.clone(),
-                            headline: "SCAN IN THE APP".into(),
+                            headline: tr("SCAN IN THE APP").into(),
                         },
-                        code.as_ref().map(|c| format!("Or type the code {c}")),
-                        key("CODE", Some("type instead")),
+                        code.as_ref().map(|c| trf("Or type the code {0}", &[c])),
+                        key(tr("CODE"), Some(tr("type instead"))),
                     ),
                     _ => (
                         code.clone().map_or(Lead::None, Lead::Code),
                         Some(if code.is_some() {
-                            "Type this code in the DTT app.".to_string()
+                            tr("Type this code in the DTT app.").to_string()
                         } else {
-                            "Opening…".to_string()
+                            tr("Opening…").to_string()
                         }),
-                        qr.as_ref().and_then(|_| key("QR", Some("scan instead"))),
+                        qr.as_ref()
+                            .and_then(|_| key("QR", Some(tr("scan instead")))),
                     ),
                 };
                 Page {
                     band: self
-                        .ruled("PHONE › PAIR A PHONE")
+                        .ruled(tr("PHONE › PAIR A PHONE"))
                         .right(self.countdown(p.code_expires_in_s.filter(|_| open))),
                     lead,
                     line,
                     body,
-                    keys: [k1, None, None, key_tone("CANCEL", None, Tone::Quiet)],
+                    keys: [k1, None, None, key_tone(tr("CANCEL"), None, Tone::Quiet)],
                 }
             }
             Screen::Login => {
@@ -1413,19 +1464,19 @@ impl Shell {
                     .map(|c| spaced(&dots::sanitize(Font::Code200, c, 8)));
                 Page {
                     band: self
-                        .ruled("PHONE › SIGN IN A BROWSER")
+                        .ruled(tr("PHONE › SIGN IN A BROWSER"))
                         .right(self.countdown(l.code_expires_in_s)),
                     line: Some(if code.is_some() {
-                        "Type this code in the browser.".into()
+                        tr("Type this code in the browser.").into()
                     } else {
-                        "Opening…".into()
+                        tr("Opening…").into()
                     }),
                     lead: code.map_or(Lead::None, Lead::Code),
                     body: self
                         .hotspot_ssid()
                         .map(|s| vec![format!("Wi-Fi {}", dots::sanitize(Font::Line26, &s, 32))])
                         .unwrap_or_default(),
-                    keys: [None, None, None, key_tone("CLOSE", None, Tone::Quiet)],
+                    keys: [None, None, None, key_tone(tr("CLOSE"), None, Tone::Quiet)],
                 }
             }
             Screen::Wifi { show_password } => {
@@ -1434,91 +1485,95 @@ impl Shell {
                 if let Some(w) = w {
                     match w.mode.as_deref() {
                         Some("home") => body.push(match (&w.home.ssid, w.home.connected) {
-                            (Some(s), Some(true)) => format!(
-                                "On home Wi-Fi {}, connected",
-                                dots::sanitize(Font::Line26, s, 32)
+                            (Some(s), Some(true)) => trf(
+                                "On home Wi-Fi {0}, connected",
+                                &[&dots::sanitize(Font::Line26, s, 32)],
                             ),
-                            (Some(s), _) => format!(
-                                "On home Wi-Fi {}, not connected",
-                                dots::sanitize(Font::Line26, s, 32)
+                            (Some(s), _) => trf(
+                                "On home Wi-Fi {0}, not connected",
+                                &[&dots::sanitize(Font::Line26, s, 32)],
                             ),
-                            _ => "On home Wi-Fi".into(),
+                            _ => tr("On home Wi-Fi").into(),
                         }),
                         _ => {
                             if let Some(s) = w.hotspot.state.as_deref() {
-                                body.push(format!(
-                                    "Hotspot {}",
-                                    if s == "up" { "on" } else { "off" }
-                                ));
+                                body.push(trf("Hotspot {0}", &[&on_off(s == "up")]));
                             }
                         }
                     }
                 }
                 body.push(match (&self.passphrase, show_password) {
                     (Some(p), true) => {
-                        format!("Password  {}", dots::sanitize(Font::Line26, p, 64))
+                        trf("Password  {0}", &[&dots::sanitize(Font::Line26, p, 64)])
                     }
-                    (None, true) => "Password not known".into(),
-                    _ => "Password hidden".into(),
+                    (None, true) => tr("Password not known").into(),
+                    _ => tr("Password hidden").into(),
                 });
                 if let Some(n) = w.and_then(|w| w.clients) {
-                    body.push(format!("{n} on the hotspot"));
+                    body.push(trn(n, "{0} on the hotspot", "{0} on the hotspot", &[]));
                 }
                 if let Some(ip) = w.and_then(|w| w.home.ip.clone()) {
-                    body.push(format!("Address {}", dots::sanitize(Font::Line26, &ip, 40)));
+                    body.push(trf(
+                        "Address {0}",
+                        &[&dots::sanitize(Font::Line26, &ip, 40)],
+                    ));
                 }
                 Page {
-                    band: self.ruled("PHONE › WI-FI"),
+                    band: self.ruled(tr("PHONE › WI-FI")),
                     lead: Lead::None,
                     line: Some(
                         self.hotspot_ssid()
                             .map(|s| dots::sanitize(Font::Lead40, &s, 32))
-                            .unwrap_or_else(|| "Hotspot name not known".into()),
+                            .unwrap_or_else(|| tr("Hotspot name not known").into()),
                     ),
                     body,
                     keys: [
                         key(
-                            if *show_password { "HIDE" } else { "SHOW" },
-                            Some("the password"),
+                            if *show_password {
+                                tr("HIDE")
+                            } else {
+                                tr("SHOW")
+                            },
+                            Some(tr("the password")),
                         ),
-                        key("WEB", Some("sign in a browser")),
+                        key(tr("WEB"), Some(tr("sign in a browser"))),
                         None,
-                        key_tone("BACK", None, Tone::Quiet),
+                        key_tone(tr("BACK"), None, Tone::Quiet),
                     ],
                 }
             }
             Screen::Phones { items, sel } => {
-                let band = self.ruled("PHONE › PAIRED PHONES");
+                let band = self.ruled(tr("PHONE › PAIRED PHONES"));
                 match items.get(*sel) {
                     None => Page {
                         band,
                         lead: Lead::None,
-                        line: Some("No paired phones.".into()),
-                        body: vec!["Pair one under Phone › Pair.".into()],
+                        line: Some(tr("No paired phones.").into()),
+                        body: vec![tr("Pair one under Phone › Pair.").into()],
                         // Also the way to a new Wi-Fi password when it did not change.
                         keys: [
                             None,
                             None,
-                            key("ALL", Some("forget all")),
-                            key_tone("BACK", None, Tone::Quiet),
+                            key(tr("ALL"), Some(tr("forget all"))),
+                            key_tone(tr("BACK"), None, Tone::Quiet),
                         ],
                     },
                     Some(c) => Page {
                         band: band.right(Right::Big(
-                            format!("{} OF {}", sel + 1, items.len()),
+                            trf("{0} OF {1}", &[&(sel + 1), &items.len()]),
                             dots::QUIET,
                         )),
                         lead: Lead::None,
                         line: Some(name(&c.name)),
                         body: vec![
-                            human(&dots::sanitize(Font::Line26, &c.kind, 16)),
-                            "Remove signs it out of the camera.".into(),
+                            human(&state(&dots::sanitize(Font::Line26, &c.kind, 16))),
+                            tr("Remove signs it out of the camera.").into(),
                         ],
                         keys: [
-                            (items.len() > 1).then(|| key("NEXT", None)).flatten(),
-                            key("REMOVE", None),
-                            key("ALL", Some("forget all")),
-                            key_tone("BACK", None, Tone::Quiet),
+                            (items.len() > 1).then(|| key(tr("NEXT"), None)).flatten(),
+                            key(tr("REMOVE"), None),
+                            key(tr("ALL"), Some(tr("forget all"))),
+                            key_tone(tr("BACK"), None, Tone::Quiet),
                         ],
                     },
                 }
@@ -1526,25 +1581,25 @@ impl Shell {
             Screen::Confirm(c) => {
                 let (word, line, body, action) = match c {
                     Confirm::Revoke(cl) => (
-                        "REMOVE?",
+                        tr("REMOVE?"),
                         format!("“{}”", name(&cl.name)),
-                        "It will no longer be able to use the camera.",
-                        "REMOVE",
+                        tr("It will no longer be able to use the camera."),
+                        tr("REMOVE"),
                     ),
                     Confirm::ForgetAll => (
-                        "FORGET ALL?",
-                        "Every phone and browser signs out.".to_string(),
+                        tr("FORGET ALL?"),
+                        tr("Every phone and browser signs out.").to_string(),
                         self.wifi_change(),
-                        "FORGET",
+                        tr("FORGET"),
                     ),
                 };
                 Page {
-                    band: self.ruled("PHONE › PAIRED PHONES"),
+                    band: self.ruled(tr("PHONE › PAIRED PHONES")),
                     lead: Lead::Word(word.into()),
                     line: Some(line),
                     body: vec![body.into()],
                     keys: [
-                        key_tone("CANCEL", None, Tone::Quiet),
+                        key_tone(tr("CANCEL"), None, Tone::Quiet),
                         None,
                         None,
                         key(action, None),
@@ -1559,10 +1614,10 @@ impl Shell {
                 keys: ok_key,
             },
             Screen::Wait => Page {
-                band: self.ruled("FORGET ALL PHONES"),
-                lead: Lead::Word("PLEASE WAIT".into()),
-                line: Some("Forgetting all phones.".into()),
-                body: vec!["This can take a few seconds.".into()],
+                band: self.ruled(tr("FORGET ALL PHONES")),
+                lead: Lead::Word(tr("PLEASE WAIT").into()),
+                line: Some(tr("Forgetting all phones.").into()),
+                body: vec![tr("This can take a few seconds.").into()],
                 keys: [None, None, None, None],
             },
             Screen::Info(i) => self.info_page(*i, back_key),
@@ -1582,82 +1637,84 @@ impl Shell {
 
     fn info_page(&self, i: Info, keys: Keys) -> Page {
         let st = &self.status;
-        let gb = |b: u64| format!("{:.1} GB", b as f64 / 1e9);
+        let gb = |b: u64| dec(b as f64 / 1e9, 1);
         let (crumb, line, body) = match i {
             Info::Card => {
                 let sd = st.sd.as_ref();
                 let line = match sd.map(|s| s.state.as_str()) {
-                    Some("ok") => "The card is fine.",
-                    Some("missing") => "No card.",
-                    Some("error") => "Card error.",
-                    Some("full") => "The card is full.",
-                    Some("needs_format") => "The card needs formatting.",
-                    Some("slow") => "The card is slow.",
-                    Some("formatting") => "Formatting the card.",
-                    _ => "The card's state is not known.",
+                    Some("ok") => tr("The card is fine."),
+                    Some("missing") => tr("No card."),
+                    Some("error") => tr("Card error."),
+                    Some("full") => tr("The card is full."),
+                    Some("needs_format") => tr("The card needs formatting."),
+                    Some("slow") => tr("The card is slow."),
+                    Some("formatting") => tr("Formatting the card."),
+                    _ => tr("The card's state is not known."),
                 };
                 let mut body = Vec::new();
                 if let (Some(s), Some(p)) = (sd, self.card_pct()) {
-                    body.push(format!(
-                        "{p}% full · {} free of {}",
-                        gb(s.free_bytes),
-                        gb(s.total_bytes)
+                    body.push(trf(
+                        "{0}% full · {1} GB free of {2} GB",
+                        &[&p, &gb(s.free_bytes), &gb(s.total_bytes)],
                     ));
                 }
                 if let Some(ms) = sd.and_then(|s| s.write_latency_ms) {
-                    body.push(format!("Writes take {ms:.0} ms"));
+                    body.push(trf("Writes take {0} ms", &[&format!("{ms:.0}")]));
                 }
-                body.push("Format the card in the app.".into());
-                ("DEVICE › CARD", line.to_string(), body)
+                body.push(tr("Format the card in the app.").into());
+                (tr("DEVICE › CARD"), line.to_string(), body)
             }
             Info::Power => {
                 let p = st.power.as_ref();
                 let t = st.thermal.as_ref();
                 let line = match p.map(|p| p.source.as_str()) {
-                    Some("acc") => "Power from the ignition.".to_string(),
-                    Some("usb") => "Power from USB.".to_string(),
-                    Some("battery") => "On its own battery.".to_string(),
-                    Some(s) if !s.is_empty() => format!("Power: {}", human(s)),
-                    _ => "The power source is not known.".to_string(),
+                    Some("acc") => tr("Power from the ignition.").to_string(),
+                    Some("usb") => tr("Power from USB.").to_string(),
+                    Some("battery") => tr("On its own battery.").to_string(),
+                    Some(s) if !s.is_empty() => trf("Power: {0}", &[&human(s)]),
+                    _ => tr("The power source is not known.").to_string(),
                 };
                 let mut body = Vec::new();
                 if let Some(p) = p.filter(|p| p.battery.mv > 0) {
-                    body.push(format!(
-                        "Battery {}{:.2} V{}",
-                        p.battery
-                            .pct
-                            .map(|v| format!("{v} %, "))
-                            .unwrap_or_default(),
-                        p.battery.mv as f64 / 1000.0,
-                        if p.battery.charging { ", charging" } else { "" }
-                    ));
+                    let mut v = trf("{0} V", &[&dec(p.battery.mv as f64 / 1000.0, 2)]);
+                    if let Some(pct) = p.battery.pct {
+                        v = format!("{pct} %, {v}");
+                    }
+                    if p.battery.charging {
+                        v = trf("{0}, charging", &[&v]);
+                    }
+                    body.push(trf("Battery {0}", &[&v]));
                 }
                 match p.and_then(|p| p.parking) {
-                    Some(true) => body.push("Parked".into()),
-                    Some(false) => body.push("Not parked".into()),
+                    Some(true) => body.push(tr("Parked").into()),
+                    Some(false) => body.push(tr("Not parked").into()),
                     None => {}
                 }
                 if let Some(t) = t {
-                    let mut s = format!("Heat {}", human(&t.step_name).to_lowercase());
+                    let mut s = trf("Heat {0}", &[&state(&t.step_name)]);
                     if let Some(c) = t.battery_c {
-                        s += &format!(" · {c:.0}° camera");
+                        s += &format!(" · {}", trf("{0}° camera", &[&format!("{c:.0}")]));
                     }
                     if let Some(c) = t.soc_c {
-                        s += &format!(" · {c:.0}° chip");
+                        s += &format!(" · {}", trf("{0}° chip", &[&format!("{c:.0}")]));
                     }
                     body.push(s);
                 }
-                ("DEVICE › POWER", line, body)
+                (tr("DEVICE › POWER"), line, body)
             }
             Info::About => (
-                "DEVICE › ABOUT",
+                tr("DEVICE › ABOUT"),
                 format!("DTT OS shell {}", env!("CARGO_PKG_VERSION")),
                 lines(&[
                     self.hotspot_ssid()
-                        .map(|s| format!("Network {}", dots::sanitize(Font::Line26, &s, 32))),
-                    Some("Type: Google Sans Flex, OFL-1.1. Boot screen: Roboto.".into()),
-                    Some("Icons: Material Symbols, Apache-2.0.".into()),
-                    Some("Software: Apache-2.0.".into()),
+                        .map(|s| trf("Network {0}", &[&dots::sanitize(Font::Line26, &s, 32)])),
+                    Some(trf(
+                        "Fonts: {0}",
+                        &[&"Google Sans Flex, Roboto, Roboto Flex,"],
+                    )),
+                    Some("Noto Sans Devanagari, Vazirmatn (OFL-1.1, Apache-2.0)".into()),
+                    Some(trf("Icons: {0}", &[&"Material Symbols, Apache-2.0"])),
+                    Some(trf("Software: {0}", &[&"Apache-2.0"])),
                 ]),
             ),
         };
@@ -1671,19 +1728,19 @@ impl Shell {
     }
 
     fn aim_view(&self, rear: bool) -> Vec<Widget> {
-        let showing = |r: bool| (r == rear).then_some("showing");
+        let showing = |r: bool| (r == rear).then(|| tr("showing"));
         dots::aim(&dots::Aim {
             clock: self.clock_hm(),
             cams: self.cams(),
             // Nothing measures the tilt yet.
             tilt: None,
             keys: [
-                key("FRONT", showing(false)),
+                key(tr("FRONT"), showing(false)),
                 (self.rear_offered() && self.video_ok)
-                    .then(|| key("REAR", showing(true)))
+                    .then(|| key(tr("REAR"), showing(true)))
                     .flatten(),
                 None,
-                key_tone("DONE", None, Tone::Back),
+                key_tone(tr("DONE"), None, Tone::Back),
             ],
         })
     }
@@ -1732,7 +1789,7 @@ impl Shell {
                 // cardv reads the logo and the stamps only when it starts (R4: nothing restarts
                 // it within a boot), so a change made since this start waits for the next.
                 if *m == Menu::OnVideo && self.video_changed {
-                    band.right = Right::Small("AT NEXT START".into(), dots::HAZARD);
+                    band.right = Right::Small(tr("AT NEXT START").into(), dots::HAZARD);
                 }
                 let mut out = Vec::new();
                 dots::columns(&mut out, &band, &cols);
@@ -1744,7 +1801,7 @@ impl Shell {
                     &self.perf,
                     self.settings.speed_unit,
                     self.clock.as_deref(),
-                    self.perf_note.map(|n| n.0),
+                    self.perf_note.map(|n| tr(n.0)),
                 ),
                 crate::perf::style::BG,
             ),
@@ -1753,7 +1810,7 @@ impl Shell {
                 dots::rear_view(&dots::RearView {
                     clock: self.clock_hm(),
                     cams: self.cams(),
-                    keys: [key("FRONT", Some("any key")), None, None, None],
+                    keys: [key(tr("FRONT"), Some(tr("any key"))), None, None, None],
                 }),
                 Rgba::CLEAR,
             ),
@@ -1762,21 +1819,34 @@ impl Shell {
     }
 }
 
+/// The ignition wire setting (powerd `power.acc_wired`).
+fn wire(w: &str) -> &str {
+    match w {
+        "auto" => tr("auto"),
+        "yes" => tr("yes"),
+        "no" => tr("no"),
+        w => w,
+    }
+}
+
 /// `45 s ago`, `3 min ago`.
 fn ago_text(s: u64) -> String {
     if s < 60 {
-        format!("{s} s ago")
+        trf("{0} s ago", &[&s])
     } else {
-        format!("{} min ago", s / 60)
+        trf("{0} min ago", &[&(s / 60)])
     }
 }
 
 /// `40 s`, `12 min`, `2 h 05 min`.
 fn dur_text(s: u64) -> String {
     match s {
-        0..60 => format!("{s} s"),
-        60..3600 => format!("{} min", s / 60),
-        _ => format!("{} h {:02} min", s / 3600, s / 60 % 60),
+        0..60 => trf("{0} s", &[&s]),
+        60..3600 => trf("{0} min", &[&(s / 60)]),
+        _ => trf(
+            "{0} h {1} min",
+            &[&(s / 3600), &format!("{:02}", s / 60 % 60)],
+        ),
     }
 }
 
