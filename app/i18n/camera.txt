@@ -1,0 +1,190 @@
+# The camera's own English that the app shows (setting names, options, help, errors), one text a
+# line, exactly as the camera sends it. The app translates it where it is shown (trOf, translated(),
+# trError); tools/i18n/extract.py makes the area "camera-texts" from this file. A new setting in
+# recorderd or camweb needs its texts here; without them it shows in English. Names of languages,
+# clock times and bare numbers with units are the same everywhere and stay out.
+
+# --- recorderd/src/settings.rs
+Off
+Low
+Medium
+High
+Variable (capped)
+Adaptive variable
+Constant
+Stock tuning
+Sharper
+Night
+Custom
+Takes effect from the next clip.
+Recording
+Clip length
+1 minute
+2 minutes
+3 minutes
+Record sound
+Events
+Impact sensitivity while driving
+Impact sensitivity while parked
+Protect before an impact
+Protect after an impact
+Privacy
+Keep GPS logs
+Until space is needed
+7 days
+30 days
+90 days
+Speed-camera alerts and other sounds play at this level or lower.
+Sound
+Speaker volume
+Resolution and frame rate of the front camera. Applies when the recorder next starts its pipeline. 4K reads plates further away.
+Video
+Front resolution
+4K, 30 fps
+1440p, 30 fps
+Upper limit, as the 4K value: 1440p uses 24/45 of it and 1080p60 20/45 (45 gives 24 and 20 Mbit/s). Heat lowers it further (both cameras).
+Front bit rate
+Front rate control
+The same time in every mode (frames are counted at 30 fps; 1080p60 doubles them).
+Front key-frame interval
+Front best quality (lowest QP)
+Front worst quality (highest QP)
+Mirror front picture
+Front picture upside down
+Rear bit rate
+Rear rate control
+Rear key-frame interval
+Mirror rear picture
+Stock is the camera's tuning with less sharpening (fewer halos round text). Night keeps the camera's exposure. Custom uses the values below.
+Picture
+Picture style
+Sharpness
+Colour
+Contrast
+Brightness
+Applies when the recorder next starts. Above 50 smears text and plates.
+Noise reduction
+Exposure compensation
+Anti-flicker
+Shorter keeps moving things sharper at night but makes the picture darker.
+Longest exposure
+Camera default
+Highest gain
+Burn-in
+DTT logo
+Date and time
+Speed
+GPS coordinates
+Background
+Translucent
+Solid
+None (outlined text)
+Date format
+Sat 19 Dec 2026
+Time format
+Speed unit
+While a Performance test is armed or timing, for 10 s after its result, and during lap timing: speed, timer, result and laps on the front video.
+Performance timing
+Prototype (S7). Encrypted clips can only be played through the app.
+Encrypt recordings
+
+# --- camweb/src/settings.rs (70mai's recorder)
+Video resolution
+Video codec
+H.265 gives smaller files; H.264 plays on more devices.
+H.265 (high compression)
+H.264 (low compression)
+Light frequency (anti-flicker)
+Record audio
+Time-lapse recording
+Parking
+Parking monitor
+On, high sensitivity
+On, low sensitivity
+Enter parking mode after
+5 minutes
+10 minutes
+20 minutes
+Never
+Parking recording limit
+Only on firmware that supports it.
+2 hours
+4 hours
+8 hours
+12 hours
+24 hours
+Unlimited
+Safety
+Collision sensitivity (G-sensor)
+Speed camera alerts
+Watermark
+Speed watermark
+GPS coordinates watermark
+YYYY-MM-DD
+MM-DD-YYYY
+DD-MM-YYYY
+Device
+Screen off after
+30 seconds
+Always on
+Voice prompts
+Voice control
+Startup sound
+Camera language
+Time zone
+Wi-Fi on at startup
+On
+
+# --- camweb/src/v1/{control,screen,speedcams}.rs, core/src/speedcams.rs
+DTT OS logo on clips
+The DTT OS logo in the corner of every clip. A change takes effect the next time the camera starts.
+Web UI
+Web UI on home Wi-Fi
+Allow browser sign-in and sessions on home Wi-Fi, not only on the camera hotspot.
+Camera screen
+Screen while driving
+What the camera's screen shows while the car moves: the road with the time and speed, a large speed, a large clock, or nothing. Any button still saves the moment.
+Live
+Clock
+Buttons while driving
+Show the button labels on the camera's screen while the car moves. While moving, every button saves the moment.
+Hidden
+Shown
+Speed cameras
+Announce speed cameras ahead through the camera's speaker and show them on its screen.
+Alert volume
+Never louder than the camera's speaker volume. With the speaker off, alerts are on the screen only unless "Speak alerts with the speaker off" is on.
+Screen only
+Speak alerts with the speaker off
+When the camera's speaker is off, speed camera alerts are still spoken, quietly: at the Low speaker level, or the alert volume if that is lower. The speaker setting stays off.
+Cameras to announce
+All cameras
+Fixed cameras only
+Speed cameras only
+
+# --- heat steps: powerd/src/heat.rs STEP_NAMES, and with a capital where the app starts a line
+normal
+warm
+hot
+critical
+Normal
+Warm
+Hot
+Critical
+
+# --- errors the app shows as the camera words them (camweb/src/v1)
+invalid settings; nothing was applied
+no SD card
+no SD card to stage the package
+the recorder needs the SD card
+the camera is too hot
+live view is off while the camera is hot
+the camera is pairing a phone
+the updater is busy
+the updater does not answer
+an event clip is being written
+the file is still being recorded
+the clip is still being recorded
+a diagnostics bundle is being made
+two live viewers already
+no rear camera
