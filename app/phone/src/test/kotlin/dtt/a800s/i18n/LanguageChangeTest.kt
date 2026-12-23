@@ -14,13 +14,13 @@ import dtt.a800s.media.RearMedia
 import dtt.a800s.ui.perf.HistoryFilter
 import dtt.a800s.ui.perf.Vehicle
 import dtt.a800s.ui.settings.SettingsPage
-import org.junit.After
-import org.junit.Assert.assertEquals
-import org.junit.Test
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
 
 /** Texts kept in objects and enums follow the language when it changes while the app runs. */
 class LanguageChangeTest {
-    @After fun english() = I18n.set("en", emptyMap())
+    @AfterTest fun english() = I18n.set("en", emptyMap())
 
     private val samples: Map<String, () -> String> = mapOf(
         "Speed cameras" to { SettingsPage.SPEEDCAMS.title },
