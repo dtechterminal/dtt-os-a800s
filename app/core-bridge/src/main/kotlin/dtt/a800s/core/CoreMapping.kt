@@ -116,18 +116,6 @@ import uniffi.dtt_core.VoiceStatus as CoreVoiceStatus
  */
 object CoreMapping {
 
-    /**
-     * What this repository implements with the dtt-core client. Hello is filtered to it, so a
-     * feature missing here hides its screens and sync on the real build even when the camera
-     * offers it (A46: `speedcams` was missing, so no list or alert voice ever reached the camera).
-     */
-    val IMPLEMENTED: Set<Feature> = setOf(
-        Feature.EVENTS, Feature.STILL, Feature.LIVE, Feature.FILES, Feature.GPS, Feature.THUMBS, Feature.MOMENTS,
-        Feature.NOT_EVENT, Feature.INCIDENT, Feature.SETTINGS, Feature.ACTIONS, Feature.TIME, Feature.UPDATE,
-        Feature.CLIENTS, Feature.NETWORK, Feature.PERFORMANCE, Feature.SPEEDCAMS, Feature.DIAGNOSTICS,
-        Feature.CLIP_INDEX, Feature.NAV,
-    )
-
     /** Events-socket close codes (API §5.1). */
     const val CLOSE_REVOKED = 4002
 
@@ -193,7 +181,7 @@ object CoreMapping {
                 it.codeExpiresInS?.toInt(), it.attemptsLeft?.toInt(), it.approval,
             )
         } ?: PairingWindow(PairingWindowState.UNKNOWN),
-        features = Feature.parse(h.features) intersect IMPLEMENTED,
+        features = Feature.parse(h.features),
     )
 
     fun bundle(o: CorePairingOutcome): PairingBundle = PairingBundle(
