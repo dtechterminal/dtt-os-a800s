@@ -275,7 +275,8 @@ docs/NAVIGATION.md "Camera processes"), because it owns the speaker: one process
   `guidance: a prompt, 1.8 s: played`, and how it ended (`guidance ended: arrived`, or why it
   was lost). Never the turn, the road, the position, the pack's name or id.
 
-**Cost** (estimates from the code, not measured on a camera). Without a route: no memory, one
+**Cost** (estimates from the code, not measured on a camera; the `dtt` binary grew by
+79,432 bytes, 46 KB gzipped, measured). Without a route: no memory, one
 `stat` in 5 s. With a route: the thread's stack (256 KiB reserved, a few tens of KiB touched
 unless a way back is searched), up to 256 KiB of pack pages, 4 bytes an edge for the route and
 about 12 bytes an edge and 16 bytes a point of its line: about 0.5 MiB for a 100 km route, up

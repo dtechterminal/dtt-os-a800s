@@ -278,6 +278,10 @@ in each pack. A pair "without a way" (1 to 46 per pack) is one the Dijkstra cann
   tiles, 256 KiB of pages, the route's line (8 bytes a point): about 4.4 MiB. Leaving the map
   frees all of it. The compass costs nothing.
 - CPU when the map is not shown: none (the thread sleeps).
+- The follower in speedcamd: the `dtt` binary grows by 79,432 bytes (5,484,468 → 5,563,900;
+  46 KB gzipped). Without a route no memory and one `stat` in 5 s; with one, estimated from the
+  code (speedcam/README.md "Guidance"): about 0.5 MiB for a 100 km route, well under 0.1 % of
+  one core, and a search of 0.1 to 1 s after a wrong turn. Not measured on a camera.
 
 ## Status
 
