@@ -11,7 +11,7 @@ use crate::text;
 use dtt_nav::format::Error;
 use dtt_nav::geo::Pt;
 use dtt_nav::reader::{FileSource, Pack, Source};
-use dtt_nav::render::{self, Overlay, Placed, Theme, TileCache, View};
+use dtt_nav::render::{self, Overlay, Theme, TileCache, View};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -168,20 +168,24 @@ pub struct Frame {
     pub view: View,
     /// `MAP_W * MAP_H * 4` bytes.
     pub px: Vec<u8>,
-    /// Names, placed.
-    pub labels: Vec<Placed>,
+    /// Names and where they belong; the screen places them (`render::place_labels`).
+    pub labels: Vec<dtt_nav::render::Label>,
     /// How it went.
     pub outcome: Outcome,
     /// The pack's credit line (ODbL), when a map was drawn.
     pub credit: String,
 }
 
-/// Width and height of a map label, or `None` if the font lacks one of its characters.
+/// Width and height of a map label, or `None` if the font cannot write it. A name is data
+/// from a file: control characters and the private characters that stand for whole shaped
+/// words on this screen are not written.
 pub fn label_size(s: &str, _kind: u8) -> Option<(i32, i32)> {
-    let d = LABEL_FONT.data();
-    s.chars()
-        .all(|c| d.glyph(c).is_some())
-        .then(|| (text::measure(LABEL_FONT, s) + 4, 26))
+    let ok = !s.is_empty()
+        && s.chars().count() <= 80
+        && s.chars()
+            .all(|c| !c.is_control() && !crate::i18n::is_word(c))
+        && text::covers(LABEL_FONT, s);
+    ok.then(|| (text::measure(LABEL_FONT, s) + 4, 26))
 }
 
 struct Worker {
@@ -286,7 +290,7 @@ impl Worker {
                 &mut req.buf,
             ) {
                 Ok((l, _)) => {
-                    labels = render::place_labels(&l, req.view.w, req.view.h, 10, label_size);
+                    labels = l;
                     credit = pack.header.credit.clone();
                 }
                 Err(e) => {
@@ -462,7 +466,7 @@ mod tests {
         assert_eq!((f.seq, &f.outcome), (1, &Outcome::Drawn));
         assert_eq!(f.px.len(), (MAP_W * MAP_H * 4) as usize);
         assert!(
-            f.labels.iter().any(|l| l.text == "Testby"),
+            f.labels.iter().any(|l| l.name == "Testby"),
             "{:?}",
             f.labels
         );

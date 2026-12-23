@@ -264,8 +264,6 @@ enum Act {
     Watermark,
     /// Performance mode (perfd).
     Performance,
-    /// Navigation screens.
-    Nav,
     /// Off → Speed → Speed + place → Place (camweb `SpeedStamp`, `GpsStamp`).
     CycleStamp,
     /// The language of the camera's screens, the next in [`Lang::ALL`]; at once.
@@ -1823,7 +1821,7 @@ impl Shell {
             exit: n.exit,
             dist_m: n.dist_m,
             road: dtt_nav::format::Name::parse(&n.road)
-                .pick(|c| crate::mapview::LABEL_FONT.data().glyph(c).is_some())
+                .pick(|c| crate::mapview::label_size(c.encode_utf8(&mut [0; 4]), 0).is_some())
                 .to_string(),
             left_m: n.left_m,
             left_s: n.left_s,
@@ -2196,7 +2194,6 @@ impl Shell {
                 self.push(Screen::Performance(crate::perf::View::Live));
                 self.perf_hold();
             }
-            Act::Nav => self.open_nav(),
             Act::CycleStamp => {
                 if let Some(i) = self.stamp() {
                     let (speed, place) = STAMPS[(i + 1) % STAMPS.len()].1;

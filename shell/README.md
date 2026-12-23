@@ -171,7 +171,7 @@ not answer.
 `navui.rs` (screens) and `mapview.rs` (the picture); design and costs in
 [docs/NAVIGATION.md](../docs/NAVIGATION.md).
 
-- Open: hold MENU on the stopped live view, or Menu › Device tools › MAP. BACK returns to the
+- Open: hold MENU on the stopped live view. BACK returns to the
   live view. While driving the screen stays and its key labels go, like the other pages.
 - **Map**: VIEW switches to the compass; OUT and IN zoom (hold IN: follow the speed again; hold
   OUT: north up or car up). The picture is drawn by a low-priority thread from the packs in
@@ -184,6 +184,10 @@ not answer.
   heading is held and the screen says so; the camera has no magnetometer.
 - Simulator: `shell-sim shell/sim/nav.script OUT --maps DIR` and
   `shell-sim shell/sim/guide.script OUT --maps town` (the made-up town with a route).
+- Texts: `i18n/navigation.txt`, in all eight languages; the tests run both scripts in each.
+  Names on the map are the map's own: a name the language's letters cannot write shows in
+  Latin letters or as the road's number. The letters on the compass tape stay N E S W in Hindi
+  and Persian.
 
 ## How PLAN §7 is met
 
