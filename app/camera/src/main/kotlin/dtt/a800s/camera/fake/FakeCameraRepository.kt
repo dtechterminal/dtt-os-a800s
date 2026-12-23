@@ -112,7 +112,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * A simulated A800S running DTT OS, so every screen works in the emulator and view models can be
+ * A simulated A800S running DTT Dashcam, so every screen works in the emulator and view models can be
  * tested on the JVM. It follows API v1 behaviour where it matters to the app: the pairing window
  * with its QR code and code, a new code and QR secret after a wrong one, 5 attempts, the button
  * approval ([pressApprove], [pressDeny]), `pairing_mode`, the client list, still ETags and

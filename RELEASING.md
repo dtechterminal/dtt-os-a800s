@@ -1,4 +1,4 @@
-# Releasing DTT OS
+# Releasing DTT Dashcam
 
 One GitHub release carries the camera update and both Android packages (DECISIONS D16). It is
 built, signed and published by `.github/workflows/release.yml` when a version tag is pushed;
@@ -15,7 +15,7 @@ signing happens in CI with keys from the repository secrets (D22).
 
    ```sh
    git switch api-core && git pull
-   git tag -a v1.2.0 -m "DTT OS 1.2.0
+   git tag -a v1.2.0 -m "DTT Dashcam 1.2.0
 
    - What changed, for the owner."
    git push origin v1.2.0
@@ -26,12 +26,12 @@ signing happens in CI with keys from the repository secrets (D22).
 
    | Asset | What |
    |---|---|
-   | `dtt-os-1.2.0.dttpkg` | camera update package (slot image, signed, `dtt-update-manifest-v1`) |
+   | `dtt-dashcam-1.2.0.dttpkg` | camera update package (slot image, signed, `dtt-update-manifest-v1`) |
    | `dtt-a800s-full-1.2.0.apk`, `dtt-a800s-live-1.2.0.apk` | `dtt.a800s` and `dtt.a800s.live`, signed with dtt-release and the rotation lineage |
    | `release.json` | the index the app reads ("How the app finds releases") |
-   | `dtt-os-1.2.0-slot.img` | the slot image inside the package (for `arm`, SD sets, inspection) |
-   | `dtt-os-1.2.0-sources.tar` | corresponding source of the GPL/LGPL packages in the slot image, licence texts, Buildroot and its configuration, our Buildroot tree, `SOURCES.md` (how to rebuild); about 250 MB. os/README.md "GPL and other copyleft in the image" |
-   | `dtt-os-1.2.0-sizes.txt`, `dtt-os-1.2.0-legal-manifest.csv` | image sizes; the Buildroot licence manifest |
+   | `dtt-dashcam-1.2.0-slot.img` | the slot image inside the package (for `arm`, SD sets, inspection) |
+   | `dtt-dashcam-1.2.0-sources.tar` | corresponding source of the GPL/LGPL packages in the slot image, licence texts, Buildroot and its configuration, our Buildroot tree, `SOURCES.md` (how to rebuild); about 250 MB. os/README.md "GPL and other copyleft in the image" |
+   | `dtt-dashcam-1.2.0-sizes.txt`, `dtt-dashcam-1.2.0-legal-manifest.csv` | image sizes; the Buildroot licence manifest |
    | `SHA256SUMS` | all of the above |
 
    No release goes out without the source: `tools/release/check-sources.py` checks the tar
@@ -99,7 +99,7 @@ The app asks GitHub for the latest release of `dtechterminal/dtt-os-a800s`
 {"format":1,"tag":"v1.2.0","version":"1.2.0","published_at":"2026-12-20T12:00:00Z",
  "app":[{"flavor":"full","package":"dtt.a800s","version_code":10200,"version_name":"1.2.0","asset":"dtt-a800s-full-1.2.0.apk","sha256":"<64 hex>","size":123,"cert_sha256":"<64 hex>"},
         {"flavor":"live","package":"dtt.a800s.live","version_code":10200,"version_name":"1.2.0","asset":"dtt-a800s-live-1.2.0.apk","sha256":"<64 hex>","size":123,"cert_sha256":"<64 hex>"}],
- "camera":{"version":"1.2.0","counter":10200,"min_counter":10200,"asset":"dtt-os-1.2.0.dttpkg","sha256":"<64 hex>","size":123,"release_key_id":"b5b793aaa3814bcc","scope":"reboot"}}
+ "camera":{"version":"1.2.0","counter":10200,"min_counter":10200,"asset":"dtt-dashcam-1.2.0.dttpkg","sha256":"<64 hex>","size":123,"release_key_id":"b5b793aaa3814bcc","scope":"reboot"}}
 ```
 
 - One line, fields in this order, `format` 1 (a reader refuses other formats). `published_at` is

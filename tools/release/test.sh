@@ -102,7 +102,7 @@ head -c 3000 /dev/urandom > "$T/dist/dtt-a800s-full-1.2.0.apk"
 head -c 2000 /dev/urandom > "$T/dist/dtt-a800s-live-1.2.0.apk"
 CERT=$(printf 'c%.0s' $(seq 64))
 "$DTT_RELEASE" release-index --tag v1.2.0 --published-at 2026-12-20T12:00:00Z --public-key "$PK" \
-	--camera "$T/dist/dtt-os-1.2.0.dttpkg" \
+	--camera "$T/dist/dtt-dashcam-1.2.0.dttpkg" \
 	--app "flavor=full,package=dtt.a800s,version_code=10200,version_name=1.2.0,cert_sha256=$CERT,file=$T/dist/dtt-a800s-full-1.2.0.apk" \
 	--app "flavor=live,package=dtt.a800s.live,version_code=10200,version_name=1.2.0,cert_sha256=$CERT,file=$T/dist/dtt-a800s-live-1.2.0.apk" \
 	--out "$T/dist/release.json"

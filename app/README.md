@@ -1,6 +1,6 @@
 # DTT phone app (Android)
 
-The Android app for the A800S running DTT OS: Kotlin, Jetpack Compose, Material 3 Expressive.
+The Android app for the A800S running DTT Dashcam: Kotlin, Jetpack Compose, Material 3 Expressive.
 It implements the Draft 3 design (design/) against API v1 (docs/API.md).
 
 ## Status
@@ -89,7 +89,7 @@ locations.
 |---|---|---|
 | Repository | `FakeCameraRepository` (camera module) | `CoreCameraRepository` (core-bridge, dtt-core) |
 | Link | `SimulatedCameraLink` | `AndroidCameraLink` (CDM + `WifiNetworkSpecifier`) |
-| Runs on | emulator | phone + A800S with DTT OS |
+| Runs on | emulator | phone + A800S with DTT Dashcam |
 
 ## Tests
 
@@ -695,7 +695,7 @@ the maps go plain instead of failing.
 **Privacy.** Settings → Privacy and access → "Map tiles from OpenStreetMap", on by default. On, the map tiles that are
 fetched reveal roughly where the trips were to openstreetmap.org and versatiles.org (as any map
 does); off, nothing is fetched and routes are drawn on a plain background. Requests carry the
-User-Agent `dtt.a800s/<version> (DTT OS app for the A800S dash cam; Android)
+User-Agent `dtt.a800s/<version> (DTT Dashcam app for the A800S dash cam; Android)
 MapLibre-Android/13.8.0`, as OSM's tile usage policy asks. MapLibre has no telemetry (the AAR has
 no telemetry classes); its location permissions are removed in the manifest. Tiles are kept in
 MapLibre's ambient cache (`mbgl-offline.db` in the app's files, default size) and go with the app's data.
@@ -850,7 +850,7 @@ scheduled job.
 
 ## Updates
 
-`phone/src/main/kotlin/dtt/a800s/update/`. The app updates itself and the camera's DTT OS from the
+`phone/src/main/kotlin/dtt/a800s/update/`. The app updates itself and the camera's DTT Dashcam from the
 GitHub Releases of `dtechterminal/dtt-os-a800s` (the one place the slug lives:
 `BuildConfig.UPDATE_REPO`, phone/build.gradle.kts). Settings › **Software update** shows the
 camera's update, this app's version (and "A800S live" when installed), the last check, **Check
@@ -865,7 +865,7 @@ application/vnd.github+json`, no token, a generic User-Agent), with `If-None-Mat
  "app":[{"flavor":"full","package":"dtt.a800s","version_code":10200,"version_name":"1.2.0",
          "asset":"dtt-a800s-full-1.2.0.apk","sha256":"<64 hex>","size":123,"cert_sha256":"<64 hex>"},
         {"flavor":"live","package":"dtt.a800s.live", …}],
- "camera":{"version":"1.2.0","counter":42,"min_counter":40,"asset":"dtt-os-1.2.0.dttpkg",
+ "camera":{"version":"1.2.0","counter":42,"min_counter":40,"asset":"dtt-dashcam-1.2.0.dttpkg",
            "sha256":"<64 hex>","size":123,"release_key_id":"b5b793aaa3814bcc","scope":"reboot"}}
 ```
 
@@ -933,7 +933,7 @@ state or the old counter without a fallback is "failed" with the code. `busy` (e
 try again in a minute; a camera that lost the staged package gets it again.
 
 **Simulated build.** `FakeReleases` stands in for GitHub: release `v0.3.0` with a camera package
-(DTT OS 0.3.0, counter 3, from 1; 6.2 MB of filler) for the simulated camera (0.2.4, counter 2) and
+(DTT Dashcam 0.3.0, counter 3, from 1; 6.2 MB of filler) for the simulated camera (0.2.4, counter 2) and
 an APK entry that is never newer. The simulated camera resumes uploads, refuses a counter that is
 not above its own, and can fail or roll back an install (`FakeCameraRepository.nextInstallOutcome`).
 

@@ -283,7 +283,7 @@ private fun Rows(st: CameraState, uptimeS: Long?) {
                 d.timeSource == TimeSource.NTP -> "clock from the internet"
                 else -> null
             }
-            add(HealthRow("System", listOfNotNull("Up ${Format.minutes(uptimeS ?: d.uptimeS)}", "DTT OS ${d.osVersion}", "API ${d.apiRevision}", clock).joinToString(" · "), BoardIcons.Chip))
+            add(HealthRow("System", listOfNotNull("Up ${Format.minutes(uptimeS ?: d.uptimeS)}", "DTT Dashcam ${d.osVersion}", "API ${d.apiRevision}", clock).joinToString(" · "), BoardIcons.Chip))
         }
         st.gps?.let { g ->
             val fix = when (g.fix) { GpsFix.FIX_3D -> "3D fix"; GpsFix.FIX_2D -> "2D fix"; GpsFix.NONE -> "No fix"; GpsFix.UNKNOWN -> null }

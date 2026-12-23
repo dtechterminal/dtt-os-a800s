@@ -93,7 +93,7 @@ class FakeGitHub(val slug: String = "dtechterminal/dtt-os-a800s") : UpdateHttp {
                    "sha256":"${sha(it)}","size":${it.size},"cert_sha256":"$cert","new_field":true}]"""
             } ?: "[]"
             val camera = pkg?.let {
-                """{"version":"1.2.0","counter":$counter,"min_counter":$minCounter,"asset":"dtt-os-1.2.0.dttpkg","sha256":"${sha(it)}",
+                """{"version":"1.2.0","counter":$counter,"min_counter":$minCounter,"asset":"dtt-dashcam-1.2.0.dttpkg","sha256":"${sha(it)}",
                    "size":${it.size},"release_key_id":"b5b793aaa3814bcc","scope":"reboot","notes":"x"}"""
             } ?: "null"
             return """{"format":$format,"tag":"v1.2.0","version":"1.2.0","published_at":"2026-12-20T12:00:00Z","app":$app,"camera":$camera$extra}"""

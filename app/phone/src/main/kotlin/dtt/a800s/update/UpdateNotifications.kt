@@ -21,13 +21,13 @@ object UpdateWords {
 
     fun installNote(scope: String) = if (scope == "service") SERVICE_NOTE else RESTART_NOTE
 
-    fun cameraReadyTitle(version: String) = "Camera update ready: DTT OS $version"
+    fun cameraReadyTitle(version: String) = "Camera update ready: DTT Dashcam $version"
 
     /** Title and text for a finished camera install. */
     fun cameraResult(job: CameraJob): Pair<String, String> = when (job.stage) {
-        CameraJob.Stage.DONE -> "Camera updated" to "The camera runs DTT OS ${job.release.version}."
+        CameraJob.Stage.DONE -> "Camera updated" to "The camera runs DTT Dashcam ${job.release.version}."
         CameraJob.Stage.ROLLED_BACK -> "Camera update rolled back" to
-            "DTT OS ${job.release.version} didn't start properly, so the camera went back to ${job.fromVersion?.let { "DTT OS $it" } ?: "the version it had"}. It keeps recording."
+            "DTT Dashcam ${job.release.version} didn't start properly, so the camera went back to ${job.fromVersion?.let { "DTT Dashcam $it" } ?: "the version it had"}. It keeps recording."
         else -> "Camera update failed" to (cameraFailure(job.code) + " (${job.code ?: "unknown"})")
     }
 

@@ -20,7 +20,7 @@ class ReleaseRulesTest {
         val g = FakeGitHub()
         g.releaseJson = json
         if (withApk) g.assets["dtt-a800s-full-1.2.0.apk"] = apk
-        if (withPkg) g.assets["dtt-os-1.2.0.dttpkg"] = pkg
+        if (withPkg) g.assets["dtt-dashcam-1.2.0.dttpkg"] = pkg
         return assertNotNull(ReleaseIndexParser.gitHubRelease(g.releaseApiJson())) to json
     }
 
@@ -92,7 +92,7 @@ class ReleaseRulesTest {
         assertNull(assertIs<ReleaseIndexParser.Result.Parsed>(parse(noMin)).index.camera)
         val wrongSize = good.replace(""""size":${apk.size}""", """"size":${apk.size + 1}""")
         assertEquals(emptyList(), assertIs<ReleaseIndexParser.Result.Parsed>(parse(wrongSize)).index.app, "size differs from the GitHub asset")
-        val pathName = good.replace("dtt-os-1.2.0.dttpkg\",\"sha256", "../x\",\"sha256")
+        val pathName = good.replace("dtt-dashcam-1.2.0.dttpkg\",\"sha256", "../x\",\"sha256")
         assertNull(assertIs<ReleaseIndexParser.Result.Parsed>(parse(pathName)).index.camera)
         val upper = good.replace(FakeGitHub.sha(pkg), FakeGitHub.sha(pkg).uppercase())
         assertEquals(FakeGitHub.sha(pkg), assertIs<ReleaseIndexParser.Result.Parsed>(parse(upper)).index.camera?.sha256, "hex is case-folded")

@@ -19,7 +19,7 @@ class FetchTest {
     private fun hub() = FakeGitHub().apply {
         releaseJson = FakeGitHub.releaseJson(apk, pkg)
         assets["dtt-a800s-full-1.2.0.apk"] = apk
-        assets["dtt-os-1.2.0.dttpkg"] = pkg
+        assets["dtt-dashcam-1.2.0.dttpkg"] = pkg
     }
 
     @Test
@@ -95,19 +95,19 @@ class FetchTest {
         val dir = Files.createTempDirectory("upd").toFile()
         val dest = java.io.File(dir, "camera.dttpkg")
         val f = PackageFetcher(gh, kotlinx.coroutines.Dispatchers.Unconfined)
-        val first = f.fetch(gh.url("dtt-os-1.2.0.dttpkg"), dest, pkg.size.toLong(), FakeGitHub.sha(pkg))
+        val first = f.fetch(gh.url("dtt-dashcam-1.2.0.dttpkg"), dest, pkg.size.toLong(), FakeGitHub.sha(pkg))
         assertEquals(PackageFetcher.Outcome.Failed("network", retry = true), first)
         assertEquals(70_000L, f.have(dest), "the bytes so far stay on the phone")
         assertFalse(dest.exists())
         gh.dropAfter = null
-        val second = assertIs<PackageFetcher.Outcome.Done>(f.fetch(gh.url("dtt-os-1.2.0.dttpkg"), dest, pkg.size.toLong(), FakeGitHub.sha(pkg)))
-        assertEquals(Triple(gh.url("dtt-os-1.2.0.dttpkg"), 70_000L, "\"a1\""), gh.opens.last(), "Range from 70 000 with the stored ETag")
+        val second = assertIs<PackageFetcher.Outcome.Done>(f.fetch(gh.url("dtt-dashcam-1.2.0.dttpkg"), dest, pkg.size.toLong(), FakeGitHub.sha(pkg)))
+        assertEquals(Triple(gh.url("dtt-dashcam-1.2.0.dttpkg"), 70_000L, "\"a1\""), gh.opens.last(), "Range from 70 000 with the stored ETag")
         assertTrue(second.file.readBytes().contentEquals(pkg))
         assertFalse(PackageFetcher.partOf(dest).exists())
         assertFalse(PackageFetcher.tagOf(dest).exists())
         // A finished file costs nothing next time.
         val n = gh.opens.size
-        assertIs<PackageFetcher.Outcome.Done>(f.fetch(gh.url("dtt-os-1.2.0.dttpkg"), dest, pkg.size.toLong(), FakeGitHub.sha(pkg)))
+        assertIs<PackageFetcher.Outcome.Done>(f.fetch(gh.url("dtt-dashcam-1.2.0.dttpkg"), dest, pkg.size.toLong(), FakeGitHub.sha(pkg)))
         assertEquals(n, gh.opens.size)
     }
 
@@ -148,7 +148,7 @@ class FetchTest {
         assertFalse(dest.exists())
         assertEquals(0L, f.have(dest), "nothing kept")
         assertEquals(PackageFetcher.Outcome.Failed("incomplete", retry = true), f.fetch(gh.url("dtt-a800s-full-1.2.0.apk"), dest, apk.size + 10L, FakeGitHub.sha(apk)))
-        assertEquals(PackageFetcher.Outcome.Failed("size", retry = true), f.fetch(gh.url("dtt-os-1.2.0.dttpkg"), java.io.File(dir, "p"), 100, FakeGitHub.sha(pkg)))
+        assertEquals(PackageFetcher.Outcome.Failed("size", retry = true), f.fetch(gh.url("dtt-dashcam-1.2.0.dttpkg"), java.io.File(dir, "p"), 100, FakeGitHub.sha(pkg)))
         assertEquals(PackageFetcher.Outcome.Failed("not_found", retry = true), f.fetch(gh.url("missing"), java.io.File(dir, "m"), 100, FakeGitHub.sha(pkg)))
     }
 }
