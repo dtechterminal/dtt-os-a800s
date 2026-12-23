@@ -1,0 +1,64 @@
+# The speed-camera lists of the app (tools/speedcamgen/README.md): once a week from
+# OpenStreetMap to the branch `speedcam-data`, which holds nothing else and only its last state.
+#
+# Off until the repository variable SPEEDCAM_LISTS is `on` (Settings, Actions, Variables).
+# GitHub runs schedules from the default branch only.
+name: speedcams
+
+on:
+  schedule:
+    # Tuesday night in Europe, when the map server is quiet; not on the full hour.
+    - cron: "23 1 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: speedcams
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lists:
+    if: vars.SPEEDCAM_LISTS == 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: write # pushes the branch speedcam-data
+    env:
+      BRANCH: speedcam-data
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked --release -p speedcamgen
+      # One country at a time, 10 s apart. Stopped after 5 hours: the rest keep their lists.
+      - run: timeout 5h target/release/speedcamgen fetch --raw "$RUNNER_TEMP/raw" || [ $? -eq 124 ]
+      - name: Make the lists and publish them
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          last=()
+          # Not there (2) on the first run only; any other failure must not start from nothing.
+          git ls-remote --exit-code "$url" "refs/heads/$BRANCH" && rc=0 || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            git clone --quiet --depth 1 --branch "$BRANCH" "$url" "$RUNNER_TEMP/last"
+            last=(--previous "$RUNNER_TEMP/last")
+          elif [ "$rc" -ne 2 ]; then
+            exit "$rc"
+          fi
+          out="$RUNNER_TEMP/out"
+          target/release/speedcamgen build --raw "$RUNNER_TEMP/raw" --out "$out" "${last[@]}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          cd "$out"
+          git init --quiet --initial-branch "$BRANCH"
+          git add .
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet --message "Speed cameras by country, $(date -u +%F)"
+          git push --quiet --force "$url" "$BRANCH"

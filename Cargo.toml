@@ -17,6 +17,7 @@ members = [
     "tools/fwpack/web",
     "tools/emu",
     "tools/voicegen",
+    "tools/speedcamgen",
     "updater",
     "updater/release",
     "supervisor",
