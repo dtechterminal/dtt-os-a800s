@@ -54,7 +54,7 @@ object SettingsPages {
     /** The camera's groups by page, for recorderd's and camweb's schema and the stock recorder's. */
     private val PAGES = mapOf(
         "recording" to SettingsPage.RECORDING, "events" to SettingsPage.RECORDING, "parking" to SettingsPage.RECORDING,
-        "safety" to SettingsPage.RECORDING, "heat" to SettingsPage.RECORDING,
+        "card space" to SettingsPage.RECORDING, "safety" to SettingsPage.RECORDING, "heat" to SettingsPage.RECORDING,
         "video" to SettingsPage.VIDEO, "picture" to SettingsPage.VIDEO, "on the video" to SettingsPage.VIDEO, "burn-in" to SettingsPage.VIDEO,
         "sound" to SettingsPage.SOUND, "voice" to SettingsPage.SOUND,
         "camera screen" to SettingsPage.SCREEN,
@@ -97,6 +97,7 @@ object SettingsPages {
             when {
                 p == SettingsPage.SPEEDCAMS -> Feature.SPEEDCAMS in ui.features
                 p == SettingsPage.SOUND && Feature.VOICE in ui.features -> true
+                p == SettingsPage.SCREEN && Feature.START_PICTURE in ui.features -> true
                 ui.doc == null -> p != SettingsPage.MORE
                 // Only tuning in the camera's video settings: the plain page has the row to it.
                 p == SettingsPage.VIDEO -> on(p, ui.groups).isNotEmpty() || on(SettingsPage.VIDEO_ADVANCED, ui.groups).isNotEmpty()

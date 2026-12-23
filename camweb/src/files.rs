@@ -588,6 +588,8 @@ pub struct FolderSummary {
     pub camera: &'static str,
     pub count: u64,
     pub bytes: u64,
+    /// The low-resolution copies.
+    pub low_bytes: u64,
 }
 
 /// Count and size of every category/camera folder, sorted by category then
@@ -601,7 +603,16 @@ pub fn summarize_media(sd: &Path) -> Vec<FolderSummary> {
                 camera: cam,
                 count: 0,
                 bytes: 0,
+                low_bytes: 0,
             };
+            if let Ok(entries) = std::fs::read_dir(sd.join(c).join(format!(".s_{dir}"))) {
+                fs.low_bytes = entries
+                    .filter_map(Result::ok)
+                    .filter_map(|e| e.metadata().ok())
+                    .filter(|m| m.is_file())
+                    .map(|m| m.len())
+                    .sum();
+            }
             if let Ok(entries) = std::fs::read_dir(sd.join(c).join(dir)) {
                 for e in entries.filter_map(Result::ok) {
                     let name = e.file_name().to_string_lossy().into_owned();

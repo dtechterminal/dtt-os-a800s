@@ -294,6 +294,9 @@ class FakeData(val now: Instant, val zone: ZoneId) {
 
     private val onOff = listOf(SettingOption("ON", "On"), SettingOption("OFF", "Off"))
 
+    private val whenFull = listOf(SettingOption("overwrite", "Overwrite the oldest"), SettingOption("keep", "Keep the old ones"))
+    private fun shares(none: String) = listOf(0, 5, 10, 15, 20, 30, 40, 50).map { SettingOption("$it", if (it == 0) none else "$it %") }
+
     val schema: List<SettingSpec> = listOf(
         SettingSpec(FakeSettingIds.FRONT_VIDEO, "Recording", "Front camera", null, SettingType.ENUM,
             listOf(SettingOption("3840x2160P30", "4K · H.265 · 24 Mbit/s"), SettingOption("2560x1440P30", "1440p · H.265 · 16 Mbit/s"), SettingOption("1920x1080P30", "1080p · H.265 · 10 Mbit/s")),
@@ -345,12 +348,18 @@ class FakeData(val now: Instant, val zone: ZoneId) {
         SettingSpec(FakeSettingIds.SPEEDCAM_REST, "Speed cameras", "Break reminder",
             "Reminds you to take a break after this much driving. A stop of 15 minutes starts the count again, and so does switching the camera off.", SettingType.ENUM,
             listOf(SettingOption("OFF", "Off")) + listOf(90, 120, 180).map { SettingOption("$it", "After $it minutes") }, apply = ApplyMode.LIVE),
+        // recorderd's group "Card space" (API §10.1).
+        SettingSpec("card_event_percent", "Card space", "Space for event clips", null, SettingType.ENUM, shares("No limit, never deleted"), apply = ApplyMode.LIVE, numericOptions = true),
+        SettingSpec("card_event_full", "Card space", "When the space for event clips is full", null, SettingType.ENUM, whenFull, apply = ApplyMode.LIVE),
+        SettingSpec("card_parking_percent", "Card space", "Space for parking clips", null, SettingType.ENUM, shares("Shared with normal recording"), apply = ApplyMode.LIVE, numericOptions = true),
+        SettingSpec("card_parking_full", "Card space", "When the space for parking clips is full", null, SettingType.ENUM, whenFull, apply = ApplyMode.LIVE),
         // camweb adds the logo at the end of its schema, with apply restart (API §10.1).
         SettingSpec(FakeSettingIds.WATERMARK, "Watermark", "DTT OS logo on clips", "The DTT OS logo in the corner of every clip.", SettingType.ENUM, onOff,
             apply = ApplyMode.RESTART),
     )
 
     val initialValues: Map<String, String> = mapOf(
+        "card_event_percent" to "0", "card_event_full" to "keep", "card_parking_percent" to "0", "card_parking_full" to "overwrite",
         FakeSettingIds.FRONT_VIDEO to "3840x2160P30",
         FakeSettingIds.REAR_VIDEO to "1920x1080P30",
         FakeSettingIds.CLIP_LENGTH to "1",

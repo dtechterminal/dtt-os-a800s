@@ -486,8 +486,9 @@ pub enum Step {
     Snap(String),
     /// Mark a service as down or up.
     Service(Service, bool),
-    /// Show the boot screen, as the camera does at start.
-    Boot,
+    /// Show the boot screen, as the camera does at start; `boot picture`: with a start picture
+    /// of the owner's (a made-up one).
+    Boot(bool),
     /// A line on the shell socket, as camweb sends it for the app (`setting driving_keys shown`).
     ShellCtl(String),
 }
@@ -533,7 +534,7 @@ pub fn parse_script(text: &str) -> Result<Vec<(u64, Step)>, String> {
             }
             "phone-fail" => Step::PhoneFail,
             "snap" => Step::Snap(rest.to_string()),
-            "boot" => Step::Boot,
+            "boot" => Step::Boot(rest == "picture"),
             "shell-ctl" => Step::ShellCtl(rest.to_string()),
             "down" | "up" => {
                 let s = match rest {
@@ -651,7 +652,30 @@ impl Sim {
             Step::PhonePair(n, c) => self.fakes.borrow_mut().phone_pair(n, c),
             Step::PhoneFail => self.fakes.borrow_mut().phone_fail(),
             Step::Snap(_) => {}
-            Step::Boot => self.shell.show_boot(now),
+            Step::Boot(picture) => {
+                #[cfg(any(test, feature = "sim"))]
+                if *picture {
+                    // A sunset over hills, dithered as the phone does it.
+                    let file = crate::startpic::encode(|x, y| {
+                        let hill = 330.0 + 40.0 * (x as f32 / 90.0).sin();
+                        let k = (y as f32 / 420.0).min(1.0);
+                        let bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+                        let d = bayer[(y % 4 * 4 + x % 4) as usize] as f32 / 16.0;
+                        let sun = (x - 600).pow(2) + (y - 250).pow(2) < 55 * 55;
+                        let rgb = match () {
+                            () if y as f32 > hill => [1.0, 2.0, 3.0],
+                            () if sun => [15.0, 13.0, 8.0],
+                            () => [3.0 + 11.0 * k, 2.0 + 5.0 * k, 7.0 - 3.0 * k],
+                        };
+                        rgb.map(|v: f32| (v + d).min(15.0) as u8)
+                    });
+                    let p = crate::startpic::StartPicture::parse(file);
+                    self.shell.set_start_picture(p);
+                }
+                #[cfg(not(any(test, feature = "sim")))]
+                let _ = picture;
+                self.shell.show_boot(now)
+            }
             Step::ShellCtl(line) => {
                 let reply = self.shell.on_ctl(line, now);
                 if reply["ok"] != true {

@@ -29,7 +29,9 @@ enum class Feature(val wire: String) {
     /** API §19: the redacted diagnostics bundle for problem reports (`GET /api/v1/diagnostics`). */
     DIAGNOSTICS("diagnostics"),
     /** Where the fragments of a recording lie (`GET /api/v1/index/{path}`), to play it while it downloads. */
-    CLIP_INDEX("clip_index");
+    CLIP_INDEX("clip_index"),
+    /** The owner's picture while the camera starts (`/api/v1/start-picture`). */
+    START_PICTURE("start_picture");
 
     companion object {
         fun parse(values: Iterable<String>): Set<Feature> =
@@ -430,7 +432,7 @@ data class FileQuery(
 
 data class FilePage(val items: List<Clip>, val nextCursor: String?)
 
-data class FilesSummary(val category: ClipCategory, val camera: CameraSide, val count: Int, val bytes: Long)
+data class FilesSummary(val category: ClipCategory, val camera: CameraSide, val count: Int, val bytes: Long, /** The low-resolution copies, not in [bytes]. */ val lowBytes: Long = 0)
 
 data class ApiError(val code: String, val message: String)
 
@@ -549,6 +551,9 @@ data class VoiceStatus(
     val required: List<String> = emptyList(),
     val maxBytes: Long = 1536L shl 10,
 )
+
+/** `GET /api/v1/start-picture` (API §10.7). [id]: the owner's picture ([dtt.a800s.camera.logic.StartPictureFile.id]); null: the DTT OS start screen. */
+data class StartPicture(val id: String?)
 
 /** One source of a speed-camera list, as the phone credits it (`dtt-speedcams` document, `sources`). */
 data class SpeedcamSource(

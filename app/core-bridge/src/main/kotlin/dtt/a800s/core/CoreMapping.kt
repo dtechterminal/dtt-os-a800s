@@ -419,7 +419,7 @@ object CoreMapping {
     fun summary(s: List<CoreFolderSummary>): List<FilesSummary> = s.mapNotNull { f ->
         val cat = ClipCategory.fromWire(f.category) ?: return@mapNotNull null
         val cam = CameraSide.fromWire(f.camera) ?: return@mapNotNull null
-        FilesSummary(cat, cam, f.count.toInt(), f.bytes.toLong())
+        FilesSummary(cat, cam, f.count.toInt(), f.bytes.toLong(), f.lowBytes.toLong())
     }
 
     private fun itemErrors(m: Map<String, ItemError>): Map<String, ApiError> = m.mapValues { (_, e) -> ApiError(e.code, e.message) }

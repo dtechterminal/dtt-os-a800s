@@ -383,6 +383,9 @@ const PERF_HOLD_RETRY_MS: u64 = 1_000;
 const PERF_RESULT_KEEP_MS: u64 = 60_000;
 /// The boot screen stays at least this long, so it never just flashes by.
 const BOOT_MIN_MS: u64 = 2_500;
+/// The owner's start picture stands alone this long; a start that takes longer says at the
+/// bottom what it waits for.
+const BOOT_PICTURE_MS: u64 = 8_000;
 /// "Ready" stays this long before the start check.
 const BOOT_READY_MS: u64 = 1_000;
 /// Wi-Fi gets this long to report before the boot screen stops waiting for it.
@@ -611,9 +614,21 @@ impl Shell {
         self.render();
     }
 
+    /// The owner's start picture, shown instead of the boot screen. Before
+    /// [`Shell::show_boot`]; it is dropped when the boot screen ends.
+    pub fn set_start_picture(&mut self, p: Option<crate::startpic::StartPicture>) {
+        self.comp.set_picture(p);
+    }
+
     /// Whether the boot screen is up.
     pub fn booting(&self) -> bool {
         self.boot.is_some()
+    }
+
+    /// How long the boot screen has been up.
+    fn boot_elapsed(&self) -> u64 {
+        self.boot
+            .map_or(0, |b| self.now.mono_ms.saturating_sub(b.since))
     }
 
     /// The boot steps, the progress line (0..1), the caption and whether the camera is ready.
@@ -627,9 +642,7 @@ impl Shell {
     ) {
         use crate::screens::Step;
         let st = &self.status;
-        let elapsed = self
-            .boot
-            .map_or(0, |b| self.now.mono_ms.saturating_sub(b.since));
+        let elapsed = self.boot_elapsed();
         let settled = |s: &str| !s.is_empty() && s != "starting";
         let sd = st.sd.is_some();
         let cam = st.cameras.as_ref().is_some_and(|c| settled(&c.front.state));
@@ -1040,6 +1053,10 @@ impl Shell {
             self.remember_clips(&ev["clip_ids"]);
         }
         match kind {
+            // recorderd names the clips it saved; none: the owner's share of the card is full.
+            "gsensor" if ev["clip_ids"].as_array().is_some_and(Vec::is_empty) => {
+                self.no_event_space();
+            }
             "gsensor" => self.saved_signal(Saved::Impact),
             // A mark made here comes back from the recorder; a mark from the app is new.
             "moment_marked" => {
@@ -1794,6 +1811,15 @@ impl Shell {
         self.rear_note = Some((why, self.now.mono_ms + NOTE_MS));
     }
 
+    fn no_event_space(&mut self) {
+        self.message(
+            "NOT SAVED",
+            "No space left for event clips.",
+            &["Recording goes on as before."],
+            Some(RESULT_MS),
+        );
+    }
+
     /// Mark this moment: the white SAVED banner when the recorder took it.
     fn save_moment(&mut self) {
         match self.call(Service::Recorderd, "mark") {
@@ -1804,6 +1830,8 @@ impl Shell {
                 }
                 self.saved_signal(Saved::Mark);
             }
+            // The owner keeps old event clips, and their share of the card is full.
+            Err(e) if e == "event_space_full" => self.no_event_space(),
             Err(_) => self.message(
                 "NOT SAVED",
                 "The recorder did not answer.",
@@ -2418,6 +2446,9 @@ impl Shell {
             return;
         }
         let (widgets, bg, full) = self.build();
+        if self.boot.is_none() {
+            self.comp.set_picture(None);
+        }
         let damage = self.comp.compose(&mut self.canvas, bg, widgets, full);
         if !damage.is_empty()
             && let Err(e) = self.display.present(&self.canvas, &damage)

@@ -22,6 +22,7 @@ import dtt.a800s.data.AssetFrameSource
 import dtt.a800s.data.KeystorePairingStore
 import dtt.a800s.data.PairingStore
 import dtt.a800s.data.Prefs
+import dtt.a800s.data.SettingsKeeper
 import dtt.a800s.diag.AndroidReportSource
 import dtt.a800s.diag.ProfileStore
 import dtt.a800s.diag.ReportSource
@@ -108,6 +109,9 @@ class AppContainer(context: Context) {
 
     /** The camera's settings as last read, for every page of Settings; in memory only. */
     val cameraSettings = MutableStateFlow<dtt.a800s.camera.SettingsDoc?>(null)
+
+    /** The copy of the camera's settings on this phone, offered back after a factory reset. */
+    val settingsKeeper = SettingsKeeper(repository, connection, cameraSettings, java.io.File(app.filesDir, "camera-settings"), scope)
 
     /** UI-13: the camera's voice, kept in the app's language unless the owner picked one. */
     val voices: VoiceSource = CarriedVoices(app.assets)

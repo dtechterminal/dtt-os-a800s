@@ -36,6 +36,7 @@ import dtt.a800s.camera.CameraAction
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.SettingSpec
 import dtt.a800s.i18n.cameraText
+import dtt.a800s.camera.logic.CardSpace
 import dtt.a800s.i18n.tr
 import dtt.a800s.media.MediaPicture
 import dtt.a800s.media.RearMedia
@@ -76,7 +77,8 @@ fun SettingsPageScreen(page: SettingsPage, vm: SettingsViewModel, speedcams: Spe
     HapticOutcomes(vm.outcomes)
     if (speedcams != null) HapticOutcomes(speedcams.outcomes)
 
-    val groups = SettingsPages.on(page, ui.groups)
+    // The card's space has a screen of its own, which shows what is used.
+    val groups = SettingsPages.on(page, ui.groups).filter { g -> g.specs.none { CardSpace.owns(it.id) } }
     val doc = ui.doc
     val before = mutableListOf<Item>()
     val after = mutableListOf<Item>()
@@ -84,6 +86,12 @@ fun SettingsPageScreen(page: SettingsPage, vm: SettingsViewModel, speedcams: Spe
     var beforeTitle: String? = null
     var afterTitle: String? = null
     when (page) {
+        SettingsPage.RECORDING -> if (Feature.FILES in ui.features) {
+            after += Item.Nav(BoardIcons.Storage, tr("Card space"), tr("What clips take, and room for event and parking clips"), nav.cardSpace)
+        }
+        SettingsPage.SCREEN -> if (Feature.START_PICTURE in ui.features) {
+            after += Item.Nav(BoardIcons.Photo, tr("Start picture"), tr("Your own picture while the camera starts"), nav.startPicture)
+        }
         SettingsPage.VIDEO -> if (SettingsPages.on(SettingsPage.VIDEO_ADVANCED, ui.groups).isNotEmpty()) {
             afterTitle = tr("Fine tuning")
             after += Item.Nav(BoardIcons.Tiles, SettingsPage.VIDEO_ADVANCED.title, SettingsPage.VIDEO_ADVANCED.about) { nav.page(SettingsPage.VIDEO_ADVANCED) }

@@ -510,6 +510,11 @@ class ViewerViewModel(
                 _ui.update { it.copy(message = tr("Locking this clip, front and rear")) }
                 _outcomes.tryEmit(HapticEvent.Success)
             } catch (e: CameraApiException) {
+                if (e.code == ErrorCodes.EVENT_SPACE_FULL) {
+                    _ui.update { it.copy(message = tr("Not kept: no space left for event clips")) }
+                    _outcomes.tryEmit(HapticEvent.Error)
+                    return@launch
+                }
                 AppLog.w("DttLibrary", "lock: ${e.message}")
                 _ui.update { it.copy(message = tr("Couldn't lock ({0})", e.code)) }
                 _outcomes.tryEmit(HapticEvent.Error)

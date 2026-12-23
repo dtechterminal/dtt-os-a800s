@@ -71,6 +71,7 @@ class CarActions(private val repo: CameraRepository, private val session: Camera
             when (e.code) {
                 ErrorCodes.NOT_SUPPORTED -> CarModel.NOT_AVAILABLE
                 ErrorCodes.NOT_CONNECTED -> CarModel.NOT_CONNECTED
+                ErrorCodes.EVENT_SPACE_FULL -> tr("Not kept: no space left for event clips")
                 ErrorCodes.BUSY, ErrorCodes.RATE_LIMITED -> tr("Camera busy, try again")
                 else -> tr("Didn't work: {0}", e.code)
             }

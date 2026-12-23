@@ -82,6 +82,15 @@ interface CameraRepository {
     /** `DELETE /api/v1/voice/pack`: the built-in English voice again. */
     suspend fun resetVoice(): VoiceStatus = notSupported("voice")
 
+    /** `GET /api/v1/start-picture` (§10.7, feature `start_picture`). */
+    suspend fun startPicture(): StartPicture = notSupported("start_picture")
+
+    /** `PUT /api/v1/start-picture`: a file from [dtt.a800s.camera.logic.StartPictureFile]. Throws `bad_picture`. */
+    suspend fun setStartPicture(file: ByteArray): StartPicture = notSupported("start_picture")
+
+    /** `DELETE /api/v1/start-picture`: the DTT OS start screen again. */
+    suspend fun resetStartPicture(): StartPicture = notSupported("start_picture")
+
     // ---- Speed cameras (feature `speedcams`) ----
 
     /** `GET /api/v1/speedcams`: the list the camera holds, or null when it has none (404). */
@@ -313,6 +322,8 @@ object ErrorCodes {
     const val SESSION_LIMIT = "session_limit"
     const val SLOW_CLIENT = "slow_client"
     const val PROTECTED = "protected"
+    /** The owner keeps old event clips and their share of the card is full (API §9.1). */
+    const val EVENT_SPACE_FULL = "event_space_full"
     const val FILE_IN_USE = "file_in_use"
     const val INVALID_VALUE = "invalid_value"
     const val BUSY = "busy"

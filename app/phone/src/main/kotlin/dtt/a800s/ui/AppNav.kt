@@ -65,9 +65,14 @@ import dtt.a800s.ui.perf.PerformanceViewModel
 import dtt.a800s.ui.pair.PairingViewModel
 import dtt.a800s.ui.settings.CameraVoiceScreen
 import dtt.a800s.ui.settings.CameraVoiceViewModel
+import dtt.a800s.ui.settings.CardSpaceScreen
+import dtt.a800s.ui.settings.CardSpaceViewModel
 import dtt.a800s.ui.settings.LicencesScreen
 import dtt.a800s.ui.settings.SpeedcamCountriesScreen
 import dtt.a800s.ui.settings.SpeedcamCountriesViewModel
+import dtt.a800s.ui.settings.RestoreOffer
+import dtt.a800s.ui.settings.StartPictureScreen
+import dtt.a800s.ui.settings.StartPictureViewModel
 import dtt.a800s.ui.settings.SpeedcamsViewModel
 import dtt.a800s.ui.settings.PairedPhonesScreen
 import dtt.a800s.ui.settings.PairedPhonesViewModel
@@ -114,6 +119,8 @@ object Routes {
     @Serializable data object CameraVoice : NavKey
     @Serializable data object Licences : NavKey
     @Serializable data object SpeedcamCountries : NavKey
+    @Serializable data object CardSpace : NavKey
+    @Serializable data object StartPicture : NavKey
     @Serializable data object Performance : NavKey
     @Serializable data object PerfTests : NavKey
     @Serializable data object PerfLaps : NavKey
@@ -205,6 +212,7 @@ fun AppNav(
         back = ::back, page = { go(Routes.SettingsPart(it)) }, system = { go(Routes.System) }, update = { go(Routes.Update) }, health = { go(Routes.Health) },
         phones = { go(Routes.PairedPhones) }, voice = { go(Routes.CameraVoice) }, licences = { go(Routes.Licences) },
         speedcamCountries = { go(Routes.SpeedcamCountries) },
+        cardSpace = { go(Routes.CardSpace) }, startPicture = { go(Routes.StartPicture) },
     )
 
     val screens = entryProvider<NavKey> {
@@ -279,6 +287,12 @@ fun AppNav(
         entry<Routes.CameraVoice> {
             CameraVoiceScreen(viewModel { CameraVoiceViewModel(c.voice, c.voices, c.prefs, session) }, ::back)
         }
+        entry<Routes.CardSpace> {
+            CardSpaceScreen(viewModel { settingsVm() }, viewModel { CardSpaceViewModel(c.repository, session) }, ::back)
+        }
+        entry<Routes.StartPicture> {
+            StartPictureScreen(viewModel { StartPictureViewModel(c.repository, session, c.settingsKeeper) }, ::back)
+        }
         entry<Routes.PairedPhones> {
             PairedPhonesScreen(viewModel { PairedPhonesViewModel(c.repository, session, c.pairingStore) }, ::back)
         }
@@ -331,6 +345,7 @@ fun AppNav(
     CompositionLocalProvider(LocalOfflineActions provides offline) {
         // The background: what shows beside the screens while they are smaller.
         ScreenStack(entries, motion, Modifier.background(MaterialTheme.colorScheme.surfaceContainerLowest))
+        if (backStack.lastOrNull() != Routes.Pair) RestoreOffer(c.settingsKeeper)
     }
 }
 

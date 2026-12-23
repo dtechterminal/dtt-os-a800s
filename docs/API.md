@@ -78,7 +78,7 @@ Any status ≥ 400 that has a body uses:
 | 401 | `auth_required`, `unknown_key`, `bad_signature`, `stale_epoch`, `clock_skew`, `replay`, `session_expired` |
 | 403 | `csrf_header_missing`, `origin_mismatch`, `host_not_allowed`, `not_on_hotspot`, `pairing_denied` |
 | 404 | `not_found`, `no_thumbnail`, `not_hashed`, `no_telemetry` |
-| 409 | `busy`, `pairing_closed`, `session_replaced`, `approval_pending`, `approval_timeout`, `upload_offset_mismatch`, `file_in_use`, `protected`, `confirm_required`, `no_fix`, `no_heading`, `no_line`, `no_session` |
+| 409 | `busy`, `pairing_closed`, `session_replaced`, `approval_pending`, `approval_timeout`, `upload_offset_mismatch`, `file_in_use`, `protected`, `event_space_full`, `confirm_required`, `no_fix`, `no_heading`, `no_line`, `no_session` |
 | 413 | `too_large` |
 | 416 | (no body) range not satisfiable |
 | 422 | `not_fragmented` |
@@ -428,7 +428,7 @@ Events that are also stored in history (§5.4) carry `history_id`.
 | `moment_marked` | `moment_id`, `clip_ids` (sent once the post-window has been written) | yes |
 | `not_event` | `moved` (`{old_clip_id: new_clip_id}`) | yes |
 | `clip_saved` | `clip_id`, `category`. For Event, marked and Photo clips only: loop clips would be too chatty, and `sd` changes cover them | no |
-| `storage` | `level` (`warning`/`critical`), `reason` (`low_space`/`slow_writes`/`write_error`/`card_removed`/`needs_format`/`events_overwritten`), optional `free_bytes` | yes |
+| `storage` | `level` (`warning`/`critical`), `reason` (`low_space`/`slow_writes`/`write_error`/`card_removed`/`needs_format`/`events_overwritten`/`event_space_full`), optional `free_bytes` | yes |
 | `heat` | `step`, `previous_step`, `actions` | yes |
 | `power` | `change` (`acc_on`/`acc_off`/`parking_start`/`parking_end`/`battery_low`/`shutdown_pending`), optional `parking_in_s`, optional `shutdown_in_s` | yes |
 | `recording_error` | `message` | yes |
@@ -541,7 +541,7 @@ Parsing rules (core and camweb share them; vectors in `clip_names.json`):
 - `protected` is true for Event and marked clips; `reason` is `gsensor`, `parking`, `manual` or `marked`.
 - `hashed` is true when a manifest exists.
 
-`GET /api/v1/files/summary` → `[{"category":"Event","camera":"front","count":12,"bytes":2147483648}, …]`, as today.
+`GET /api/v1/files/summary` → `[{"category":"Event","camera":"front","count":12,"bytes":2147483648,"low_bytes":134217728}, …]`. `low_bytes` (additive, 24 Dec 2026) is the low-resolution copies of the same clips.
 
 ### 8.3 Thumbnails
 
@@ -646,6 +646,7 @@ Feature `clip_index`. `recorderd`'s clips are fragmented MP4 (`ftyp`, `moov`, th
 → 202 `{"moment_id": 7, "clip_ids_pending": true}`
 
 - The recorder protects every clip that overlaps `[at−pre_s, at+post_s]`. It moves them into `Event` with type code `EV`, as the stock recorder's locked clips, and hashes them (§9.3). The manifest and the files listing say `reason: "marked"` (Q5). A clip that is already an Event keeps its reason. Clip ids are final once moved: `moment_marked` and `GET /moments` name the `Event/EV…` ids.
+- 409 `event_space_full` (recorderd): the owner keeps old event clips and their share of the card is full (§10.1 "Card space"). The recording goes on in normal clips and nothing is protected.
 - When the post window has been written, the event `moment_marked` lists the final `clip_ids`.
 - A clip that is already an event stays `EV`.
 - `GET /api/v1/moments` lists them, newest first.
@@ -725,6 +726,7 @@ Manifest (`format: dtt-incident-manifest-v1`; example in `incident_manifest.json
 - `watermark` (group `Watermark`, `ON`/`OFF`, default `ON`, `apply: restart`): the DTT OS logo in the corner of every clip, front and rear; `OFF` leaves clips without a logo. The stock recorder reads it only when it starts, so a change takes effect the next time the camera starts. dtt-core: `SETTING_WATERMARK`, `watermark_on()`, `set_watermark(on)`.
 - `front_mode` (Phase 2, recorderd; group `Video`; `2160p30` default, `1440p30`; `1080p60` is not offered while it records at 30 fps, CAMERA-ISSUES R11; `apply: restart`): the front camera's resolution and frame rate. `restart` here means recorderd restarts its own pipeline; the camera does not reboot and the stock recorder is not involved. Phase 1 has no such id: the stock `VideoRes` has no 60 fps mode, so clients built from the schema never offer 1080p60 while the stock recorder records. The front bit rate (`front_bitrate_mbps`) is given as the 4K value and scaled to the mode (1080p60: 45 → 20 Mbit/s); the rear stays 1080p30. Status `cameras.front` then reports `resolution` `1920x1080` and `fps` 60.
 - Burn-in (Phase 2, recorderd; group `Burn-in`, all `apply: live`): `burnin_logo`, `burnin_datetime`, `burnin_speed`, `burnin_gps`, `burnin_background`, `burnin_date_format`, `burnin_time_format`, `burnin_speed_unit` (the stamp), and `burnin_performance` (bool, default `true`, additive 20 Dec 2026): while a Performance test is armed, waiting or timing, for 10 s after its result, and while a lap session is open, a card on the front main stream with the speed, the test name, its state, the timer in hundredths, the result with its quality, split times of distance tests, and for laps the lap clock, the delta to the reference, last and best (§17, recorderd/README.md "Burn-in"). Cardv boots have none of these ids.
+- Card space (recorderd; group `Card space`, all `apply: live`; additive 24 Dec 2026): `card_event_percent` and `card_parking_percent` (0, 5, 10, 15, 20, 30, 40, 50; default 0), `card_event_full` and `card_parking_full` (`overwrite`, `keep`; defaults `keep` and `overwrite`). 0 is the rule without a share: event clips are never deleted, and parking clips are looped with normal ones. With a share, `overwrite` deletes the oldest clips of that kind to make room for a new one, and `keep` never deletes any: while the share is full, or normal clips are down to the last ten minutes, new ones are saved as normal clips; an impact then sends `gsensor` with an empty `clip_ids`, marks get 409 `event_space_full`, and one `storage` event says `event_space_full`. Refused (`invalid_value`): the two above 80 % together, and `card_parking_full: keep` without a share for event clips. Before recording would stop for want of space, the oldest parking and then event clips of an `overwrite` share go, whatever their share. Only recorderd's own clips count. Making a share smaller deletes clips, so clients ask first. Cardv boots have none of these ids: the stock recorder has no such setting (its own shares are fixed inside it), and it is not patched.
 - There are no driver-assistance settings (ADAS, lane departure, forward collision, car-ahead-moved): the camera's ADAS is not used.
 - Speed-camera alerts (group `Speed cameras`, all `apply: live`, §18): `speedcam_alerts`, `speedcam_volume`, `speedcam_types`, `speedcam_speak_when_speaker_off`, `speedcam_overspeed`, `speedcam_overspeed_tolerance`, `speedcam_rest_reminder`.
 - The camera's own screen (group `Camera screen`, both `apply: live`, with the stock recorder and with recorderd): `driving_view` (label "Screen while driving"; `live`, `speed`, `clock`, `off`; default `live`): what the screen shows while the car moves; `driving_keys` (label "Buttons while driving"; `hidden`, `shown`; default `hidden`): with `shown` the driving views also carry the four key labels, each `SAVE` because every key saves the moment while moving (owner, 20 Dec 2026). The screen (shell) owns them; camweb validates and forwards them (CONTRACTS "shell socket"), and the screen changes at once. While the screen does not answer, `GET` leaves the group out and a `PATCH` naming them fails with 503 `camera_unavailable` before anything is applied.
@@ -781,6 +783,15 @@ The camera speaks its prompts from one voice pack. Firmware carries a built-in E
 - `DELETE /api/v1/voice/pack` → 200 with the `GET` document, the built-in pack active again. Also what *Factory reset* does.
 - Mode, volume and the parked warning stay ordinary settings (§10.1): `voice.mode`, `voice.volume`, `voice.deter`.
 - The app keeps the camera in its own language unless the owner picked a voice by hand: English means the built-in pack, any other language the pack the app carries for it.
+
+### 10.7 Start picture
+
+The owner's picture on the camera's screen while it starts, in place of the DTT OS start screen (feature `start_picture`, with either recorder). The phone crops and converts it; the camera takes only the finished file (CONTRACTS "Start picture", 688,148 bytes).
+
+- `GET /api/v1/start-picture` → `{"id": "085a965d", "width": 896, "height": 512, "bytes": 688148}`. `id` is the checksum in the file's header; `null` means the DTT OS start screen.
+- `PUT /api/v1/start-picture`, body the file (`Content-Type: application/octet-stream`, signed like any body, §4) → 200 with the `GET` document. The camera checks length, header and checksum before it writes anything, then replaces the old picture atomically; the same picture again is a 200 with nothing written. 400 `bad_picture` with `details.reason` (`length`, `header`, `size` or `checksum`); 413 `too_large`.
+- `DELETE /api/v1/start-picture` → 200 with the `GET` document. *Factory reset* removes the picture too.
+- It shows from the next start. The bootloader's own logo comes first, for as long as it always has: the camera's screen program starts only once recording runs, and nothing here writes the bootloader's partitions.
 
 ---
 
@@ -859,6 +870,7 @@ The Go camweb's `PUT /api/firmware` (staging a vendor `FW_DR2800.bin` for the bo
 | `GET /api/v1/network`, `PUT`/`DELETE /api/v1/network/home`, `POST /api/v1/network/hotspot/rotate` | auth (rotate: hotspot only) | 10.4 |
 | `GET /api/v1/clients`, `DELETE /api/v1/clients/{kid}` | auth | 10.5 |
 | `GET /api/v1/voice`, `PUT /api/v1/voice/pack`, `DELETE /api/v1/voice/pack` | auth | 10.6 |
+| `GET`, `PUT`, `DELETE /api/v1/start-picture` | auth | 10.7 |
 | `GET /api/v1/update`, `PUT`/`GET`/`DELETE /api/v1/update/package/{sha256}`, `POST /api/v1/update/install` | auth | 11 |
 | `GET /api/v1/performance`, `/performance/presets`, `PUT /api/v1/performance/test`, `POST /api/v1/performance/arm`, `/cancel`, `/speed/reset`, `PUT /api/v1/performance/gps` | auth | 17.1–17.3, 17.7 |
 | `POST`/`DELETE /api/v1/performance/lap/line`, `POST /api/v1/performance/lap/start`, `/lap/stop`, `PUT`/`DELETE /api/v1/performance/lap/reference` | auth | 17.5 |

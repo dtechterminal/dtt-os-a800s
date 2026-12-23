@@ -107,6 +107,7 @@ pub fn static_code(code: &str) -> (u16, &'static str) {
         ("unknown_setting", 400),
         ("not_found", 404),
         ("protected", 409),
+        ("event_space_full", 409),
         ("file_in_use", 409),
         ("conflict", 409),
         ("busy", 409),

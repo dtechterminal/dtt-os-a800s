@@ -868,6 +868,39 @@ says since when the first reason has held; Android 17 also the total time per re
 job's life (`getPendingJobReasonStats`, API 37). Android 10–13: only WorkManager's state and next
 run time. Neither history nor totals survive a reboot.
 
+## Card space, start picture, settings kept on the phone
+
+**Card space** (Settings › Recording; `ui/settings/CardSpaceScreen.kt`, rules in `camera/logic/CardSpace.kt`)
+shows what normal, event and parking clips take (`files/summary`, read when the page opens and
+after a change) and sets recorderd's shares (docs/API.md §10.1 "Card space"). It asks before a
+change that makes the camera delete clips. The stock recorder has no such setting, so there the page
+shows the use only and says why.
+
+**Start picture** (Settings › Camera screen; `StartPictureScreen.kt`, `camera/logic/StartPictureFile.kt`):
+a photo from Android's picker, cropped to the panel's shape, dithered to 4 bits a colour and sent as
+the finished file (docs/API.md §10.7).
+
+**The camera's settings on the phone** (`data/SettingsKeeper.kt`, `camera/logic/SettingsBackup.kt`).
+What happens to what the owner set on the camera:
+
+| | Settings, pairings, start picture |
+|---|---|
+| DTT update over the air | kept: only the other slot, and `/pkg`, are written |
+| DTT image installed from the card | kept: our images never write UBI (tools/fwpack/README.md), where `/data` and the stock settings are |
+| Card formatted or replaced | kept: none of them is on the card |
+| Factory reset | erased, on purpose; the camera gets a new id |
+| The original firmware's card, then DTT again | erased: the vendor's image erases UBI (docs/PLAN.md §8) |
+
+For the last two, and for a replaced camera, the phone keeps a copy in its private files
+(`files/camera-settings/`, never in a backup, never on the card): every on/off, choice and number
+setting, and the start picture it sent. Free text, and any id that sounds like a password, network
+name or key, is left out; so are the home Wi-Fi and the pairings. When a camera with another id
+connects and differs, the app asks once whether to bring them back; nothing comes back by itself,
+and the old copy stays until that is answered. The voice and the speed-camera list are not in the
+copy because the app sends them again anyway. What is set only on the camera's own screen (its
+sleep time, the parking guard; `/data/shell.json`, `/data/powerd.json`) is not in the API and so
+not in the copy: a factory reset leaves it alone, the original firmware's card erases it.
+
 ## Clip downloads and the gallery
 
 `phone/src/main/kotlin/dtt/a800s/transfer/`. Viewer › Save (front + rear, or one), *Gallery*,

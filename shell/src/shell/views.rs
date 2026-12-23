@@ -1692,14 +1692,20 @@ impl Shell {
     /// boot screen's tiny-skia shapes).
     pub(super) fn build(&self) -> (Vec<Widget>, Rgba, bool) {
         let (w, bg) = self.build_screen();
-        (w, bg, self.overlay() == Some(Overlay::Boot))
+        let boot = self.overlay() == Some(Overlay::Boot) && self.comp.picture().is_none();
+        (w, bg, boot)
     }
 
     fn build_screen(&self) -> (Vec<Widget>, Rgba) {
         match self.overlay() {
             Some(Overlay::Shutdown) => return (self.shutdown_view(), dots::GROUND),
             Some(Overlay::Boot) => {
-                let (steps, progress, caption, _) = self.boot_view();
+                let (steps, progress, caption, ready) = self.boot_view();
+                if let Some(crc) = self.comp.picture() {
+                    let late = !ready && self.boot_elapsed() >= super::BOOT_PICTURE_MS;
+                    let caption = late.then_some(caption);
+                    return (screens::start_picture(crc, caption), screens::BOOT_BG);
+                }
                 return (screens::boot(&steps, progress, caption), screens::BOOT_BG);
             }
             Some(Overlay::Approval) => return (self.approval_view(), dots::GROUND),

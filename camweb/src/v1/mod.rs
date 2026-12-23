@@ -25,6 +25,7 @@ pub mod performance;
 pub mod recorder;
 pub mod screen;
 pub mod speedcams;
+pub mod startpic;
 pub mod store;
 pub mod update;
 pub mod updater;
@@ -88,6 +89,7 @@ pub const FEATURES_PHASE1: &[&str] = &[
     "clients",
     "speedcams",
     "diagnostics",
+    "start_picture",
 ];
 /// Every v1 feature (mock mode simulates the ones Phase 1 lacks).
 pub const FEATURES_ALL: &[&str] = &[
@@ -112,6 +114,7 @@ pub const FEATURES_ALL: &[&str] = &[
     "telemetry",
     "speedcams",
     "diagnostics",
+    "start_picture",
 ];
 
 /// How v1 is set up for this process.
@@ -1270,6 +1273,10 @@ pub fn routes(state: &AppState, r: &mut Router) {
     r.route(g.clone(), "/api/v1/voice", Blocking(voice::status));
     r.route(Method::PUT, "/api/v1/voice/pack", Async(voice::install));
     r.route(Method::DELETE, "/api/v1/voice/pack", Blocking(voice::reset));
+    const PICTURE: &str = "/api/v1/start-picture";
+    r.route(g.clone(), PICTURE, Blocking(startpic::status));
+    r.route(Method::PUT, PICTURE, Async(startpic::install));
+    r.route(Method::DELETE, PICTURE, Blocking(startpic::reset));
     r.route(g.clone(), "/api/v1/speedcams", Blocking(speedcams::status));
     r.route(Method::PUT, "/api/v1/speedcams", Async(speedcams::install));
     r.route(

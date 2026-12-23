@@ -118,6 +118,9 @@ pub enum Kind {
         /// Quiet margin inside the square.
         quiet: i32,
     },
+    /// The owner's start picture ([`crate::startpic`], [`Compositor::set_picture`]), full
+    /// screen, by its checksum.
+    Picture(u32),
     /// Rounded rectangle drawn by tiny-skia (menu screens only).
     Shape {
         /// Colour.
@@ -162,6 +165,7 @@ pub struct Compositor {
     prev: Vec<Widget>,
     prev_bg: Option<Rgba>,
     qr: Option<(String, qrcodegen::QrCode)>,
+    picture: Option<crate::startpic::StartPicture>,
     /// Counters.
     pub stats: Stats,
 }
@@ -190,6 +194,16 @@ pub(crate) fn merge(mut rects: Vec<Rect>) -> Vec<Rect> {
 }
 
 impl Compositor {
+    /// The picture [`Kind::Picture`] draws; `None` frees it.
+    pub fn set_picture(&mut self, p: Option<crate::startpic::StartPicture>) {
+        self.picture = p;
+    }
+
+    /// Its checksum.
+    pub fn picture(&self) -> Option<u32> {
+        self.picture.as_ref().map(|p| p.crc)
+    }
+
     /// Forgets the previous frame, so the next composition redraws everything.
     pub fn invalidate(&mut self) {
         self.prev.clear();
@@ -309,6 +323,11 @@ impl Compositor {
             }
             Kind::Hazard { a, b, stripe } => c.fill_stripes(r, Rect::screen(), *stripe, *a, *b),
             Kind::QrSquare { payload, quiet } => self.draw_qr_square(c, r, payload, *quiet),
+            Kind::Picture(crc) => {
+                if let Some(p) = self.picture.as_ref().filter(|p| p.crc == *crc) {
+                    p.draw(c);
+                }
+            }
             Kind::Shape { color, radius } => {
                 let clip = c.clip();
                 let mut pm = c.pixmap();

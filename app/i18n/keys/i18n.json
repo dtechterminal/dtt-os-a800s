@@ -74,7 +74,9 @@
  "How far over the camera's limit you can be before the warning.": "KnownTexts.kt",
  "Impact sensitivity while driving": "KnownTexts.kt",
  "Impact sensitivity while parked": "KnownTexts.kt",
+ "Impacts, also while parked, and moments you save. Normal recording gets the rest.": "KnownTexts.kt",
  "Keep GPS logs": "KnownTexts.kt",
+ "Keep them, save new ones as normal clips": "KnownTexts.kt",
  "Light frequency (anti-flicker)": "KnownTexts.kt",
  "Live": "KnownTexts.kt",
  "Longest exposure": "KnownTexts.kt",
@@ -86,6 +88,7 @@
  "Never": "KnownTexts.kt",
  "Never louder than the camera's speaker volume. With the speaker off, alerts are on the screen only unless \"Speak alerts with the speaker off\" is on.": "KnownTexts.kt",
  "Night": "KnownTexts.kt",
+ "No limit, never deleted": "KnownTexts.kt",
  "Noise reduction": "KnownTexts.kt",
  "None (outlined text)": "KnownTexts.kt",
  "Off": "KnownTexts.kt",
@@ -112,6 +115,7 @@
  "Screen off after": "KnownTexts.kt",
  "Screen only": "KnownTexts.kt",
  "Screen while driving": "KnownTexts.kt",
+ "Shared with normal recording": "KnownTexts.kt",
  "Sharper": "KnownTexts.kt",
  "Sharpness": "KnownTexts.kt",
  "Shorter keeps moving things sharper at night but makes the picture darker.": "KnownTexts.kt",
@@ -150,6 +154,9 @@
  "Web UI on home Wi-Fi": "KnownTexts.kt",
  "What the camera's screen shows while the car moves: the road with the time and speed, a large speed, a large clock, or nothing. Any button still saves the moment.": "KnownTexts.kt",
  "When the camera's speaker is off, speed camera alerts are still spoken, quietly: at the Low speaker level, or the alert volume if that is lower. The speaker setting stays off.": "KnownTexts.kt",
+ "When the space for event clips is full": "KnownTexts.kt",
+ "When the space for parking clips is full": "KnownTexts.kt",
  "While a Performance test is armed or timing, for 10 s after its result, and during lap timing: speed, timer, result and laps on the front video.": "KnownTexts.kt",
- "Wi-Fi on at startup": "KnownTexts.kt"
+ "Wi-Fi on at startup": "KnownTexts.kt",
+ "With space of their own, driving never overwrites parking clips.": "KnownTexts.kt"
 }

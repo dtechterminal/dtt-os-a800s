@@ -61,6 +61,7 @@ Names every component and the app agree on. Change them here first. The API that
 | SD card root | `/mnt/mmc` | recorderd, camweb |
 | Recording folders | `Normal`, `Event`, `Parking`, `Lapse`, `Photo`, each with `Front` and `Back`. Low-res copies in `.s_Front` (`.s_Back` where written) | recorderd, camweb |
 | Thumbnail sidecar (new) | `<Category>/.t_<Front\|Back>/<clip name without extension>.jpg`: hardware JPEG taken at clip start. recorderd writes it once it is encoded (off the card writer, up to 1.5 s later), so a clip that just opened may have none yet; a whole-camera stop in that time leaves the clip without one. A thumbnail is always beside its clip: it is written before recorderd moves or deletes the clip set (Not an event, delete, format), never after | recorderd, camweb |
+| Card space | The owner's shares for event and parking clips (`card_event_*`, `card_parking_*`, API.md §10.1; recorderd only, `recorderd/src/cardspace.rs`). Without one, the loop's own rules below |
 | Loop free space | The loop keeps 64 MB plus 1.5 clip sets free and stops recording only below the 64 MB floor (`sd.loop_ok`, `storage` event `low_space`). Beyond that it works toward 5 % of the card free (of the quota with `--sd-quota-mb`), one clip set per pass, and only while ten minutes of closed loop clip sets stay on the card (10 sets of 1 min clips; space the recording itself needs is taken regardless). Missing the reserve is neither a warning nor a stop: a card that other files hold short of it records on, with `pipeline.loop.reserve_held` and one activity entry `loop` per card. The reserve is not in `status.sd`: recorderd shows it in `pipeline.loop.reserve_bytes` | recorderd |
 | Incident hash sidecar (new) | `<Category>/.h_<Front\|Back>/<clip name>.manifest.json` and `.manifest.sig` (64-byte Ed25519 signature) | recorderd, camweb, core |
 | Incident journal (new) | `<Category>/.h_<Front\|Back>/<clip name>.manifest.partial`: JSON lines (header, then one fragment record per hashed fragment) while a protected clip is being written; replaced by the signed manifest when the clip closes, or completed and signed at the next start after a power cut. camweb ignores it | recorderd |
@@ -133,6 +134,15 @@ Unix stream sockets under `/tmp`, mode 0600, one command per line (at most 256 b
 | Keys | `soc:adc-keys` evdev device (`/dev/input/event0`); four soft keys under the screen, left to right `k1`=139 (KEY_MENU), `k2`=103 (KEY_UP), `k3`=108 (KEY_DOWN), `k4`=28 (KEY_ENTER), and power = 116 (KEY_POWER; the stock UI powers off on it). Bench injection: `echo <code> 255 > /sys/devices/soc0/soc/soc:adc-keys/virtual_input` (0 release, 1 press, 2 long, 255 press and release). docs/CAMERA-ISSUES.md U3 | shell, powerd |
 | shell settings | `/data/shell.json`: `driving_view` (`live`/`speed`/`clock`/`off`; the old `full`/`minimal` read as `live`/`speed`), `driving_keys` (`hidden`, default: no key labels while moving; `shown`: the key row on the driving views, SAVE on every key), `screen_off_s`, `speed_unit`, `forget_all_hold` (S10, off), `forget_all_key`, `keymap`, `backlight`. Only the shell writes it | shell |
 | shell socket | `/run/dtt/shell.sock` (`shell run --socket`, from `dtt-ui`; default `/tmp/shell.sock`), mode 0660, group `dtt-ctl`: one line in, one JSON line back. `settings` → `{"ok":true,"values":{"driving_view":"live","driving_keys":"hidden"}}`; `setting <id> <value>` for those two ids → `{"ok":true}` (saved to `/data/shell.json` and on the screen at once) or `{"ok":false,"error":"unknown_setting"\|"invalid_value"\|"internal","message":…}` with nothing changed. camweb forwards API.md §10.1's group `Camera screen` here (`-shell-socket`) | shell, camweb |
+
+## Start picture
+
+| Identifier | Value | Used by |
+|---|---|---|
+| Start picture file | `/data/camweb/start-picture.bin` (0600), written whole and atomically by camweb (API.md §10.7), read once by the shell at its start, after recording runs; missing or bad: the DTT OS start screen | app, camweb, shell |
+| Format | `DTTPIC01` + u16 LE width 896 + u16 LE height 512 + u32 LE CRC-32 (IEEE) of the pixels + 4 zero bytes, then 688,128 bytes: rows from the top, 4 bits per colour, two pixels in three bytes `R0G0 B0R1 G1B1` (first named in the high nibble). 688,148 bytes in all | app (`StartPictureFile.kt`), camweb (`v1/startpic.rs`), shell (`startpic.rs`) |
+| Shape | The panel shows 896×512 stretched over 854×480 pixels: crop the photo at 854:480, then scale to 896×512 | app, shell |
+| Test picture | Pixel (x, y) = R `x/56`, G `y/32`, B `(x+y) mod 16` (integers): CRC-32 `085a965d`; tested on all three sides | app, camweb, shell |
 
 ## Voice prompts (UI-13)
 
