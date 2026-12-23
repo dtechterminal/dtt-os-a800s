@@ -142,6 +142,34 @@ pub fn boot(steps: &[(Icon, Step)], progress: f32, status: &str) -> Vec<Widget> 
     out
 }
 
+/// The owner's start picture in place of the boot screen, with what the camera still waits for
+/// at the bottom when that takes long.
+pub fn start_picture(crc: u32, caption: Option<&str>) -> Vec<Widget> {
+    let mut out = vec![Widget::new(Rect::screen(), Kind::Picture(crc))];
+    if let Some(s) = caption {
+        let s = text::fit(Font::M22, s, W - 160);
+        let w = text::measure(Font::M22, &s) + 48;
+        let pill = Rect::new((W - w) / 2, 444, w, 44);
+        out.push(Widget::new(
+            pill,
+            Kind::Fill {
+                color: BOOT_BG,
+                radius: 22,
+            },
+        ));
+        out.push(Widget::new(
+            pill,
+            Kind::Text {
+                font: Font::M22,
+                color: BOOT_WHITE,
+                text: s,
+                align: Align::Center,
+            },
+        ));
+    }
+    out
+}
+
 // ------------------------------------------------------------------ MISC update pictures
 
 /// The pictures U-Boot shows from MISC besides the power-on logo (`config.ini` `[LOGO]`

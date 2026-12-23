@@ -50,7 +50,7 @@ pub use types::{
     Settings, Still, Thumbnail, TimeSet, TransferProgress, UpdateCurrent, UpdateStaged,
     UpdateStatus, UpdateUploadOutcome, UploadProgress,
 };
-pub use types::{ActiveVoicePack, BuiltinVoicePack, VoiceStatus};
+pub use types::{ActiveVoicePack, BuiltinVoicePack, StartPicture, VoiceStatus};
 pub use types::{SpeedcamSource, SpeedcamStatus, SpeedcamVoicePack, SpeedcamVoiceStatus};
 
 /// Live-view framing constants and the frame decoder (§7).
@@ -2006,6 +2006,27 @@ impl ApiClient {
     /// `DELETE /api/v1/voice/pack`: the built-in pack speaks again.
     pub fn voice_reset(&self) -> Result<VoiceStatus, ClientError> {
         self.json_call("DELETE", &["voice", "pack"], &[], None)
+    }
+
+    // ----------------------------------------------------------- start picture
+
+    /// `GET /api/v1/start-picture` (§10.7, feature `start_picture`).
+    pub fn start_picture(&self) -> Result<StartPicture, ClientError> {
+        self.json_call("GET", &["start-picture"], &[], None)
+    }
+
+    /// `PUT /api/v1/start-picture`: the picture the camera shows while it starts, ready to
+    /// draw (CONTRACTS "Start picture"). 400 `bad_picture` when it is not exactly that.
+    pub fn start_picture_set(&self, file: &[u8]) -> Result<StartPicture, ClientError> {
+        let mut r = Req::new("PUT", api_path(&["start-picture"]));
+        r.body = file;
+        r.binary = true;
+        read_json(self.signed_call(&r)?)
+    }
+
+    /// `DELETE /api/v1/start-picture`: the DTT OS start screen again.
+    pub fn start_picture_reset(&self) -> Result<StartPicture, ClientError> {
+        self.json_call("DELETE", &["start-picture"], &[], None)
     }
 
     // --------------------------------------------------------------- speedcams

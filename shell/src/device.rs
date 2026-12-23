@@ -773,6 +773,8 @@ pub struct Config {
     pub settings: PathBuf,
     /// The zone file camweb keeps (CONTRACTS "Camera clock"; read every 2 s).
     pub zone_file: PathBuf,
+    /// The owner's start picture ([`crate::startpic`]), which camweb keeps.
+    pub start_picture: PathBuf,
     /// The shell's own socket (the app's display settings through camweb).
     pub socket: PathBuf,
     /// Frame buffer format.
@@ -794,6 +796,7 @@ impl Default for Config {
             speedcam: "/tmp/speedcam.sock".into(),
             settings: "/data/shell.json".into(),
             zone_file: "/data/camweb/utc_offset_s".into(),
+            start_picture: "/data/camweb/start-picture.bin".into(),
             socket: "/tmp/shell.sock".into(),
             format: PixelFormat::Argb4444,
         }
@@ -897,7 +900,10 @@ pub fn run(cfg: Config) -> io::Result<()> {
     let mut sup_check = Instant::now();
     shell.set_utc_offset(read_zone(&cfg.zone_file));
     let mut zone_check = Instant::now() + ZONE_POLL;
-    shell.show_boot(now(start));
+    // The boot screen's time runs from before the read: a picture never makes it longer.
+    let begun = now(start);
+    shell.set_start_picture(crate::startpic::StartPicture::read(&cfg.start_picture));
+    shell.show_boot(begun);
     shell.on_timer(now(start));
     let mut evbuf = vec![0u8; EVENT_SIZE * 32];
     loop {

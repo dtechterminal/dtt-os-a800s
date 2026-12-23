@@ -357,7 +357,7 @@ view).
 
 Simulator script lines: `at <ms> key k1|k2|k3|k4|power [hold_ms]`, `at <ms> status <json>`,
 `at <ms> event <json>`, `at <ms> sample <json>` (a perfd live sample), `at <ms> phone-pair <name> <check>`, `at <ms> phone-fail`,
-`at <ms> down|up camweb|recorderd|powerd|perfd`, `at <ms> boot`, `at <ms> snap <name>`,
+`at <ms> down|up camweb|recorderd|powerd|perfd`, `at <ms> boot`, `at <ms> boot picture`, `at <ms> snap <name>`,
 `at <ms> shell-ctl <line>` (a line on the shell socket, as camweb sends it: `setting driving_keys shown`). The fake camweb behaves like the
 display-file contract (countdown, new code after a failure, `closing` after approval).
 
@@ -370,6 +370,13 @@ system are done when the shell runs; the memory card, camera, recording and Wi-F
 the status feeds; then "Ready". It gives way to the start check 1 s after ready (at least
 2.5 s after start), stops waiting for Wi-Fi after 12 s, gives up after 30 s, and any key skips
 it (the key does nothing else). Approval and shutdown overlays still take precedence.
+
+**The owner's start picture** (`src/startpic.rs`, CONTRACTS "Start picture") takes the boot
+screen's place when `/data/camweb/start-picture.bin` is a good one: same time on screen, same
+keys, no steps. When the start takes over 8 s a pill at the bottom says what it waits for. The
+file is read and checked once (688 KB, before the first frame; the time counts as part of the
+boot screen's), drawn once, and its memory is freed with the boot screen. The shell starts only
+when recording runs, so a picture cannot delay it; the bootloader's logo still comes first.
 
 The power-on logo U-Boot shows from MISC is the same screen at its first step
 (`screens::boot_logo`), so the shell continues it: `shell-sim --uboot-logo OUT.jpg` writes it as

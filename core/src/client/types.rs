@@ -364,6 +364,9 @@ pub struct FolderSummary {
     pub count: u64,
     /// Total size.
     pub bytes: u64,
+    /// Size of the low-resolution companions, not in `bytes` (0 from an older camera).
+    #[serde(default)]
+    pub low_bytes: u64,
 }
 
 /// Why one entry of a batch failed.
@@ -719,6 +722,21 @@ pub struct VoiceStatus {
     /// Largest pack the camera takes.
     #[serde(default)]
     pub max_bytes: u64,
+}
+
+/// `GET /api/v1/start-picture` (§10.7), also returned by setting and removing it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct StartPicture {
+    /// The checksum of the owner's picture; `None`: the DTT OS start screen.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Pixels the camera wants.
+    pub width: u32,
+    /// See `width`.
+    pub height: u32,
+    /// The length of the file.
+    pub bytes: u64,
 }
 
 /// One source of a speed-camera list (`dtt-speedcams` v1 `sources`), as the phone credited it.

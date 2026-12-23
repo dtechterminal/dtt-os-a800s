@@ -784,6 +784,15 @@ The camera speaks its prompts from one voice pack. Firmware carries a built-in E
 - Mode, volume and the parked warning stay ordinary settings (§10.1): `voice.mode`, `voice.volume`, `voice.deter`.
 - The app keeps the camera in its own language unless the owner picked a voice by hand: English means the built-in pack, any other language the pack the app carries for it.
 
+### 10.7 Start picture
+
+The owner's picture on the camera's screen while it starts, in place of the DTT OS start screen (feature `start_picture`, with either recorder). The phone crops and converts it; the camera takes only the finished file (CONTRACTS "Start picture", 688,148 bytes).
+
+- `GET /api/v1/start-picture` → `{"id": "085a965d", "width": 896, "height": 512, "bytes": 688148}`. `id` is the checksum in the file's header; `null` means the DTT OS start screen.
+- `PUT /api/v1/start-picture`, body the file (`Content-Type: application/octet-stream`, signed like any body, §4) → 200 with the `GET` document. The camera checks length, header and checksum before it writes anything, then replaces the old picture atomically; the same picture again is a 200 with nothing written. 400 `bad_picture` with `details.reason` (`length`, `header`, `size` or `checksum`); 413 `too_large`.
+- `DELETE /api/v1/start-picture` → 200 with the `GET` document. *Factory reset* removes the picture too.
+- It shows from the next start. The bootloader's own logo comes first, for as long as it always has: the camera's screen program starts only once recording runs, and nothing here writes the bootloader's partitions.
+
 ---
 
 ## 11. Updates (D5)
@@ -861,6 +870,7 @@ The Go camweb's `PUT /api/firmware` (staging a vendor `FW_DR2800.bin` for the bo
 | `GET /api/v1/network`, `PUT`/`DELETE /api/v1/network/home`, `POST /api/v1/network/hotspot/rotate` | auth (rotate: hotspot only) | 10.4 |
 | `GET /api/v1/clients`, `DELETE /api/v1/clients/{kid}` | auth | 10.5 |
 | `GET /api/v1/voice`, `PUT /api/v1/voice/pack`, `DELETE /api/v1/voice/pack` | auth | 10.6 |
+| `GET`, `PUT`, `DELETE /api/v1/start-picture` | auth | 10.7 |
 | `GET /api/v1/update`, `PUT`/`GET`/`DELETE /api/v1/update/package/{sha256}`, `POST /api/v1/update/install` | auth | 11 |
 | `GET /api/v1/performance`, `/performance/presets`, `PUT /api/v1/performance/test`, `POST /api/v1/performance/arm`, `/cancel`, `/speed/reset`, `PUT /api/v1/performance/gps` | auth | 17.1–17.3, 17.7 |
 | `POST`/`DELETE /api/v1/performance/lap/line`, `POST /api/v1/performance/lap/start`, `/lap/stop`, `PUT`/`DELETE /api/v1/performance/lap/reference` | auth | 17.5 |

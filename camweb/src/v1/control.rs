@@ -613,6 +613,7 @@ pub fn factory_reset(v1: &V1, caller: &str) -> Value {
         log(&format!("factory reset: {e}"));
     }
     super::voice::factory_reset(v1);
+    super::startpic::factory_reset(v1);
     v1.speedcams.erase();
     let identity = store::load_identity(&v1.store)
         .inspect_err(|e| log(&format!("factory reset: new identity: {e}")))

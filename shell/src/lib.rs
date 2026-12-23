@@ -21,6 +21,7 @@ pub mod png_out;
 pub mod screens;
 pub mod shell;
 pub mod sim;
+pub mod startpic;
 pub mod text;
 #[cfg(feature = "sim")]
 pub mod watermark;

@@ -135,6 +135,15 @@ Unix stream sockets under `/tmp`, mode 0600, one command per line (at most 256 b
 | shell settings | `/data/shell.json`: `driving_view` (`live`/`speed`/`clock`/`off`; the old `full`/`minimal` read as `live`/`speed`), `driving_keys` (`hidden`, default: no key labels while moving; `shown`: the key row on the driving views, SAVE on every key), `screen_off_s`, `speed_unit`, `forget_all_hold` (S10, off), `forget_all_key`, `keymap`, `backlight`. Only the shell writes it | shell |
 | shell socket | `/run/dtt/shell.sock` (`shell run --socket`, from `dtt-ui`; default `/tmp/shell.sock`), mode 0660, group `dtt-ctl`: one line in, one JSON line back. `settings` → `{"ok":true,"values":{"driving_view":"live","driving_keys":"hidden"}}`; `setting <id> <value>` for those two ids → `{"ok":true}` (saved to `/data/shell.json` and on the screen at once) or `{"ok":false,"error":"unknown_setting"\|"invalid_value"\|"internal","message":…}` with nothing changed. camweb forwards API.md §10.1's group `Camera screen` here (`-shell-socket`) | shell, camweb |
 
+## Start picture
+
+| Identifier | Value | Used by |
+|---|---|---|
+| Start picture file | `/data/camweb/start-picture.bin` (0600), written whole and atomically by camweb (API.md §10.7), read once by the shell at its start, after recording runs; missing or bad: the DTT OS start screen | app, camweb, shell |
+| Format | `DTTPIC01` + u16 LE width 896 + u16 LE height 512 + u32 LE CRC-32 (IEEE) of the pixels + 4 zero bytes, then 688,128 bytes: rows from the top, 4 bits per colour, two pixels in three bytes `R0G0 B0R1 G1B1` (first named in the high nibble). 688,148 bytes in all | app (`StartPictureFile.kt`), camweb (`v1/startpic.rs`), shell (`startpic.rs`) |
+| Shape | The panel shows 896×512 stretched over 854×480 pixels: crop the photo at 854:480, then scale to 896×512 | app, shell |
+| Test picture | Pixel (x, y) = R `x/56`, G `y/32`, B `(x+y) mod 16` (integers): CRC-32 `085a965d`; tested on all three sides | app, camweb, shell |
+
 ## Voice prompts (UI-13)
 
 | Identifier | Value | Used by |
