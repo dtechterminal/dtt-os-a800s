@@ -1273,7 +1273,7 @@ The camera never sends a position, a destination or a route to anyone, never log
 - `moving`: `true` at 2 m/s and more (the GPS mux), `false` below, `null` without a fix or a mux. Only `true` refuses card writes. `position`: the same fix (at most 10 s old), for the phone to start a route from, `null` without one; the camera hands it to the paired phone only, as the status document's `gps` section does with recorderd.
 - `upload`: the pack being sent or checked, else `null`. `state` `receiving`, `verifying` (the camera is reading it back) or `failed` with `error` `bad_pack` (not a pack, a wrong checksum), `wrong_id` (the file's id is not the one in the path) or `unreadable`. A failed upload is removed and stays listed until the next one starts.
 - `route`: the route the camera holds (its pack, number of edges, driving time), else `null`.
-- `guidance`: where the drive stands (docs/NAVIGATION.md "The `nav` section": `state`, `turn`, `exit`, `dist_m`, `road`, `left_m`, `left_s`), `null` while nothing follows the route.
+- `guidance`: where the drive stands (docs/NAVIGATION.md "The `nav` section": `state`, `turn`, `exit`, `dist_m`, `road`, `left_m`, `left_s`), `null` while nothing follows the route (no route, or the first seconds after one was sent). `state` is `on`, `off` (off the route, looking for a way back), `arrived` or `lost`: the camera cannot use the map or the route (the card or the pack is gone or damaged, or the route does not fit the pack) and has stopped guiding; only `state` is there then. A client treats a state it does not know as no guidance.
 
 ### 20.2 Packs: `PUT`/`DELETE /api/v1/nav/packs/{id}`
 
@@ -1290,7 +1290,7 @@ The camera never sends a position, a destination or a route to anyone, never log
 
 ### 20.3 The route: `PUT`/`DELETE /api/v1/nav/route`
 
-`PUT /api/v1/nav/route`, body the route (`dtt_nav::session::encode`: `DTTRTE01`, the pack's id, where on the first and last edge it starts and ends, the driving time, the edge numbers, CRC-32; 44 bytes and 4 per edge, at most 50,000 edges, `Content-Type: application/octet-stream`, signed) → 200 with the §20.1 document. It replaces the route being driven; guidance starts with the next GPS fix. Allowed while moving: it is not a card write.
+`PUT /api/v1/nav/route`, body the route (`dtt_nav::session::encode`: `DTTRTE01`, the pack's id, where on the first and last edge it starts and ends, the driving time, the edge numbers, CRC-32; 44 bytes and 4 per edge, at most 50,000 edges, `Content-Type: application/octet-stream`, signed) → 200 with the §20.1 document. It replaces the route being driven; guidance starts within about 5 s, with a GPS fix. Allowed while moving: it is not a card write.
 
 - 400 `bad_route` with `details.reason`: `format` (not a route, wrong CRC, no or too many edges), `map` (the pack cannot be opened) or `impossible` (an edge that is not in the pack, edges that do not follow each other, a forbidden turn). Nothing more is said or logged about why.
 - 409 `pack_missing` (`details.pack`): no pack with the route's id is on the card. The phone sends the pack, then the route.

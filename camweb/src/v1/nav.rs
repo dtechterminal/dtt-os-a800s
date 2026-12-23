@@ -2,7 +2,8 @@
 //!
 //! camweb keeps the map packs on the card (`<card>/.dtt-maps/<id>.dttmap`) and the route being
 //! driven in memory (`/tmp/nav/route.bin`). It never draws, matches or speaks: the shell reads
-//! the packs and the route, the follower reads the route.
+//! the packs, the follower (speedcamd) reads the route and the pack and says where the drive
+//! stands (`guidance`, from its file in RAM).
 //!
 //! - **The card is not written while the car moves.** An upload or a removal asks the GPS mux
 //!   for the speed first (`409 moving` at 2 m/s and up). Without a mux or a fix the car counts
@@ -70,6 +71,8 @@ pub struct Cfg {
     /// Who writes the card: on the camera only root may, so `camweb mapstore` does
     /// ([`crate::mapstore`]).
     pub store: Store,
+    /// The follower's `nav` section (speedcamd's `/tmp/nav-follow/guidance.json`).
+    pub guidance_file: PathBuf,
 }
 
 impl Cfg {
@@ -83,6 +86,7 @@ impl Cfg {
                 socket: mapstore::SOCKET.into(),
                 supervisor: Some(super::performance::SUPERVISOR_SOCKET.into()),
             },
+            guidance_file: GUIDANCE_FILE.into(),
         }
     }
 
@@ -93,6 +97,7 @@ impl Cfg {
             gps_socket: None,
             max_bytes: None,
             store: Store::Direct,
+            guidance_file: data_dir.join("nav").join("guidance.json"),
         }
     }
 }
@@ -260,6 +265,57 @@ fn route_summary(v1: &V1) -> Option<Value> {
     })
 }
 
+/// Where the follower writes its `nav` section (speedcam::guide, RAM).
+pub const GUIDANCE_FILE: &str = "/tmp/nav-follow/guidance.json";
+/// The follower writes it again every 5 s at least; older than this, nothing follows the route.
+const GUIDANCE_FRESH_S: u64 = 15;
+
+/// The follower's section, checked field by field: the file is another process's.
+fn guidance(v1: &V1) -> Option<Value> {
+    use std::io::Read as _;
+    let f = std::fs::File::open(&v1.cfg.nav.guidance_file).ok()?;
+    let m = f.metadata().ok()?;
+    let age = m.modified().ok()?.elapsed().unwrap_or_default();
+    if m.len() > 4096 || age.as_secs() > GUIDANCE_FRESH_S {
+        return None;
+    }
+    let mut text = String::new();
+    f.take(4096).read_to_string(&mut text).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    let state = v["state"].as_str()?;
+    if !["on", "off", "arrived", "lost"].contains(&state) {
+        return None;
+    }
+    let num = |k: &str| {
+        v[k].as_f64()
+            .filter(|n| n.is_finite() && *n >= 0.0)
+            .unwrap_or(0.0)
+    };
+    let mut out = json!({
+        "state": state,
+        "route": v["route"].as_u64().unwrap_or(0),
+        "left_m": num("left_m").round(),
+        "left_s": num("left_s").round(),
+    });
+    if let Some(turn) = v["turn"]
+        .as_str()
+        .filter(|t| t.len() <= 16 && t.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+    {
+        out["turn"] = json!(turn);
+        out["exit"] = json!(v["exit"].as_u64().unwrap_or(0).min(99));
+        out["dist_m"] = json!(num("dist_m").round());
+        let road: String = v["road"]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(120)
+            .collect();
+        out["road"] = json!(road);
+    }
+    Some(out)
+}
+
 fn document(v1: &V1) -> Value {
     let all = entries(v1);
     let mut packs: Vec<&PackInfo> = Vec::new();
@@ -278,6 +334,7 @@ fn document(v1: &V1) -> Value {
         .sum();
     let card = v1.dev.sd_mounted();
     let at = fix(v1);
+    let route = route_summary(v1);
     let upload = v1.nav.lock().upload.clone().map(|u| {
         json!({
             "id": u.id, "size": u.size, "received_bytes": u.received,
@@ -303,9 +360,10 @@ fn document(v1: &V1) -> Value {
             "course_deg": f.course,
         })),
         "upload": upload,
-        "route": route_summary(v1),
-        // The follower's `nav` section once it runs (docs/NAVIGATION.md "Camera processes").
-        "guidance": Value::Null,
+        // The follower's `nav` section (docs/NAVIGATION.md "Camera processes"), to the paired
+        // phone only; never logged. Null while nothing follows a route.
+        "guidance": route.as_ref().and_then(|_| guidance(v1)),
+        "route": route,
     })
 }
 

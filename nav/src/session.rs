@@ -189,6 +189,12 @@ impl Navigator {
         &self.plan
     }
 
+    /// The route edge the car was on at the last fix that was on the route.
+    pub fn edge(&self) -> u32 {
+        let i = self.follow.edge_index(&self.plan);
+        self.route.edges[i.min(self.route.edges.len() - 1)]
+    }
+
     fn tick(&self, state: State, at_m: f64) -> Tick {
         let left_m = (self.plan.length_m - at_m).max(0.0);
         let share = if self.plan.length_m > 0.0 {

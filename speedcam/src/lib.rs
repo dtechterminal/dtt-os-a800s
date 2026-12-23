@@ -11,12 +11,14 @@
 //! - [`sim`]: bench test tracks (`--sim-track`).
 //!
 //! Camera side (Linux): [`player`] (the recorder's speaker: cardv's FIFO or recorderd's audio
-//! socket), [`feed`] (the socket the screen reads) and [`daemon`] (speedcamd).
+//! socket), [`feed`] (the socket the screen reads), [`guide`] (turn-by-turn guidance along the
+//! route the phone sent) and [`daemon`] (speedcamd).
 
 pub mod daemon;
 pub mod engine;
 pub mod feed;
 pub mod geo;
+pub mod guide;
 pub mod index;
 pub mod player;
 pub mod rest;

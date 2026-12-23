@@ -427,6 +427,52 @@ fn a_route_is_checked_against_its_map() {
     );
     assert_eq!(std::fs::read(&file).unwrap(), bytes);
 
+    // The follower's section is passed on while it is fresh, checked field by field.
+    let section = file.with_file_name("guidance.json");
+    assert_eq!(c.nav_status().expect("status").guidance, None);
+    std::fs::write(
+        &section,
+        r#"{"state":"on","route":3,"turn":"left","exit":0,"dist_m":300,"road":"A\u0007 Street","left_m":1840,"left_s":262,"more":"x"}"#,
+    )
+    .unwrap();
+    let g = c.nav_status().expect("status").guidance.expect("guiding");
+    assert_eq!(
+        (
+            g.state.as_str(),
+            g.turn.as_deref(),
+            g.dist_m,
+            g.road.as_str()
+        ),
+        ("on", Some("left"), 300.0, "A Street")
+    );
+    assert_eq!((g.left_m, g.left_s, g.route), (1840.0, 262.0, 3));
+    std::fs::write(
+        &section,
+        r#"{"state":"lost","route":0,"left_m":0,"left_s":0}"#,
+    )
+    .unwrap();
+    let g = c.nav_status().expect("status").guidance.expect("ended");
+    assert_eq!((g.state.as_str(), g.turn), ("lost", None));
+    for bad in [r#"{"state":"flying"}"#, "not json", ""] {
+        std::fs::write(&section, bad).unwrap();
+        assert_eq!(c.nav_status().expect("status").guidance, None, "{bad}");
+    }
+    // A file the follower left behind long ago says nothing.
+    std::fs::write(
+        &section,
+        r#"{"state":"on","route":3,"left_m":5,"left_s":1}"#,
+    )
+    .unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    std::fs::File::options()
+        .write(true)
+        .open(&section)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    assert_eq!(c.nav_status().expect("status").guidance, None);
+    std::fs::remove_file(&section).unwrap();
+
     // Refused ones leave the route that is there.
     let pid: [u8; 16] = Pack::open(pack.clone(), 16).unwrap().header.id;
     let mut damaged = bytes.clone();

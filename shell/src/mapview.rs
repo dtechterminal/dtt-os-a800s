@@ -41,7 +41,7 @@ pub trait Opener: Send {
 
 /// Where the route being driven is kept.
 pub enum RouteAt {
-    /// A file (the camera's `/tmp/nav/route.bin`).
+    /// A file (the camera's `/tmp/nav-follow/route.bin`, the route as the follower drives it).
     File(PathBuf),
     /// In memory (tests, the simulator).
     Bytes(Vec<u8>),

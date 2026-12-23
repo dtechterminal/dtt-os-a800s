@@ -170,6 +170,7 @@ fa نقشهٔ این منطقه را از برنامه بفرستید.
 
 == MAP NOT READABLE
 @ nav_word
+@ nav_state
 hi नक्शा पढ़ा नहीं गया
 es MAPA ILEGIBLE
 pt MAPA ILEGÍVEL

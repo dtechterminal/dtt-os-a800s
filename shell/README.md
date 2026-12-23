@@ -178,8 +178,9 @@ not answer.
   `--maps DIR` (default `/mnt/mmc/.dtt-maps`), at most once a second, and only while shown. It is
   opaque, so the video layer is off while it shows; recording goes on.
 - **Guidance** shows over the map when a `nav` status section arrives: distance and manoeuvre,
-  the road, what is left, and the route's line (from `/tmp/nav/route.bin`). Nothing on the camera
-  sends that section yet.
+  the road, what is left, and the route's line (from the follower's
+  `/tmp/nav-follow/route.bin`). speedcamd sends that section (docs/NAVIGATION.md "Camera
+  processes"); its state `lost` shows as "MAP NOT READABLE".
 - **Compass**: the GPS course in degrees and words with the speed. Under 1.5 m/s the last
   heading is held and the screen says so; the camera has no magnetometer.
 - Simulator: `shell-sim shell/sim/nav.script OUT --maps DIR` and

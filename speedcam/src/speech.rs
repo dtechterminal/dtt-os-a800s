@@ -132,6 +132,11 @@ impl Voice {
         &self.pack.id
     }
 
+    /// The pack has the clip `id` (the guidance clips are optional).
+    pub fn has(&self, id: &str) -> bool {
+        self.pack.header.clips.iter().any(|c| c.id == id)
+    }
+
     pub fn label(&self) -> &str {
         &self.pack.header.label
     }
@@ -192,6 +197,11 @@ impl ClipTimes {
         clips_in(a, &self.order)
     }
 
+    /// The pack has every one of `ids`.
+    pub fn has_all(&self, ids: &[String]) -> bool {
+        ids.iter().all(|i| self.samples.contains_key(i))
+    }
+
     /// How long `a` takes to say, gaps included, seconds.
     pub fn seconds_for(&self, a: &Announcement) -> f64 {
         self.seconds_of(&self.clips(a))
@@ -247,6 +257,16 @@ fn over_chime() -> Vec<i16> {
         tone(&mut v, 1480.0, 110, 0.7);
         tone(&mut v, 988.0, 110, 0.7);
     }
+    v
+}
+
+/// Guidance without its clips (an older voice pack, or none): two soft rising tones, unlike a
+/// camera alert. It says "look at the screen", not which way.
+pub fn nav_chime() -> Vec<i16> {
+    let mut v = Vec::new();
+    tone(&mut v, 587.0, 160, 0.5);
+    silence(&mut v, 40);
+    tone(&mut v, 880.0, 220, 0.5);
     v
 }
 

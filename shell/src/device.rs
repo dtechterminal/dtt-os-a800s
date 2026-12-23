@@ -905,7 +905,9 @@ pub fn run(cfg: Config) -> io::Result<()> {
     // no pack until then.
     let opener = crate::mapview::Routed(
         crate::mapview::DirOpener(cfg.maps.clone()),
-        crate::mapview::RouteAt::File("/tmp/nav/route.bin".into()),
+        // The route the follower drives (speedcamd, `speedcam::guide`): the phone's, or the
+        // one found after a wrong turn.
+        crate::mapview::RouteAt::File("/tmp/nav-follow/route.bin".into()),
     );
     match crate::mapview::Engine::threaded(Box::new(opener)) {
         Ok(e) => shell.set_map_engine(e),
