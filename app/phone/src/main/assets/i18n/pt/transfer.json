@@ -1,0 +1,18 @@
+{
+ "Clip downloads": "Downloads de clipes",
+ "Not saved: the connection to the camera dropped": "Não salvo: a conexão com a câmera caiu",
+ "Paused while the camera records": "Pausado enquanto a câmera grava",
+ "Progress while clips are saved from the camera, and the result.": "Progresso ao salvar clipes da câmera e o resultado.",
+ "Save cancelled": "Salvamento cancelado",
+ "Save failed ({0})": "Falha ao salvar ({0})",
+ "Saved {0} file to the gallery||Saved {0} files to the gallery": "{0} arquivo salvo na galeria||{0} arquivos salvos na galeria",
+ "Saved {0} file to the phone||Saved {0} files to the phone": "{0} arquivo salvo no celular||{0} arquivos salvos no celular",
+ "Saving clips": "Salvando clipes",
+ "Saving front": "Salvando a dianteira",
+ "Saving in the background. You can leave the app: the notification shows the progress.": "Salvando em segundo plano. Você pode sair do app: a notificação mostra o progresso.",
+ "Saving rear": "Salvando a traseira",
+ "Saving to the gallery": "Salvando na galeria",
+ "Saving to the phone": "Salvando no celular",
+ "Starting…": "Iniciando…",
+ "Waiting for the camera to come back": "Aguardando a câmera voltar"
+}

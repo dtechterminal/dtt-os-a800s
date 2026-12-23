@@ -1,0 +1,21 @@
+{
+ "A permission changed": "Uma permissão mudou",
+ "A process it needs ended": "Um processo necessário foi encerrado",
+ "Crashed": "O app falhou",
+ "Crashed (native code)": "O app falhou (código nativo)",
+ "Ended by the system": "Encerrado pelo sistema",
+ "Ended while frozen": "Encerrado enquanto estava congelado",
+ "Failed to start": "Falha ao iniciar",
+ "Not responding (ANR)": "O app não respondia (ANR)",
+ "Over Android's memory limit for the app": "Passou do limite de memória do Android para o app",
+ "Reason {0}": "Motivo {0}",
+ "Stopped by a signal": "Interrompido por um sinal",
+ "Stopped by you (Force stop)": "Interrompido por você (Forçar parada)",
+ "Stopped by you (task manager)": "Interrompido por você (gerenciador de tarefas)",
+ "The app closed itself": "O app se fechou",
+ "The app was disabled": "O app foi desativado",
+ "The app was updated": "O app foi atualizado",
+ "The phone ran low on memory": "O celular ficou com pouca memória",
+ "The system saw unusual resource use": "O sistema detectou uso incomum de recursos",
+ "Used too much of the phone's resources": "Usou recursos demais do celular"
+}
