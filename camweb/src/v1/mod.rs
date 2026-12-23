@@ -363,6 +363,8 @@ pub struct V1 {
     /// Simulated recorder SD write latency (mock). recorderd's own word for a slow card is in
     /// `lengths` ([`crate::lengths::Lengths::slow`]).
     pub sd_latency_ms: AtomicU64,
+    /// When the status sampler last ran, and the readers' way to ask for a round.
+    pub sampling: events::Sampling,
     /// The clip lengths known so far, for the listing (§8.2).
     pub lengths: Arc<crate::lengths::Lengths>,
     /// The link to perfd ([`performance`]).
@@ -484,6 +486,7 @@ impl V1 {
             index_walk: Arc::default(),
             rec_stopped: AtomicBool::new(false),
             sd_latency_ms: AtomicU64::new(0),
+            sampling: events::Sampling::default(),
             lengths: Arc::default(),
             perf_link: performance::Link::default(),
             loopback_is_hotspot: AtomicBool::new(true),

@@ -114,11 +114,8 @@ The app asks GitHub for the latest release of `dtechterminal/dtt-os-a800s`
 - Each asset's download URL is in the GitHub release's `assets[]` by name; the app checks
   `size` and `sha256` before using a file.
 
-**While the repository is private** (until the owner's car test) the unauthenticated API
-returns 404 for it, so the app finds no release; install APKs by hand meanwhile. Nothing changes
-when the repository becomes public: the same URL then answers, and the workflow also starts
-attesting build provenance (it skips attestations on a private repository, which this plan
-does not support for them).
+The repository is public, so the unauthenticated API answers, and the workflow attests build
+provenance (it skips attestations on a private repository).
 
 `tools/release/check-release-json.py release.json DIR` checks a file and its assets against this
 format; the workflow runs it before publishing.

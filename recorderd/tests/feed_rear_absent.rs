@@ -45,7 +45,7 @@ impl VideoSource for Burst {
             stream: self.stream,
             pts_us: self.n * 40_000,
             key: self.n % 25 == 1,
-            data: vec![0; self.size],
+            data: vec![0; self.size].into(),
         }))
     }
 }

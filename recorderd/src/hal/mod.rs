@@ -12,8 +12,11 @@
 
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 use dtt_core::media::Camera;
+
+use crate::nalus::{LayoutStat, NalUnits};
 
 #[cfg(unix)]
 pub mod devices;
@@ -76,8 +79,8 @@ impl StreamId {
     }
 }
 
-/// One encoded H.265 access unit, as `MI_VENC_GetStream` delivers it: Annex-B NAL units
-/// (start codes included). Key frames carry VPS, SPS and PPS in front of the IRAP slice.
+/// One encoded H.265 access unit. Key frames carry VPS, SPS and PPS in front of the IRAP
+/// slice.
 #[derive(Debug, Clone)]
 pub struct AccessUnit {
     /// Which stream.
@@ -86,8 +89,8 @@ pub struct AccessUnit {
     pub pts_us: u64,
     /// IRAP picture (IDR/CRA/BLA): a clip or a live viewer may start here.
     pub key: bool,
-    /// Annex-B bytes.
-    pub data: Vec<u8>,
+    /// The NAL units, in the one buffer the clip and live view share.
+    pub data: NalUnits,
 }
 
 /// Static facts of a video stream.
@@ -284,8 +287,11 @@ pub struct RingStat {
     pub copied_bytes: u64,
     /// Time spent copying them, ns (the ring is the encoder's memory, maybe uncached).
     pub copy_ns: u64,
-    /// Time spent looking for a key NAL unit in what was copied, ns.
+    /// Time spent finding the NAL units in what was copied and writing their lengths, the
+    /// scans that check the layout included ([`crate::nalus`]), ns.
     pub scan_ns: u64,
+    /// Where the NAL units came from, and what the checks found.
+    pub layout: LayoutStat,
     /// How the source was asked to copy ([`RingRead`]).
     pub read: RingRead,
     /// Whether it reads through the cached mapping now: asked for, the three `MI_SYS`
@@ -329,6 +335,10 @@ pub trait VideoSource: Send {
     fn ring(&self) -> Option<RingStat> {
         None
     }
+    /// How long the next calls may leave access units in the ring once it has been emptied
+    /// (`feed_batch_ms`; zero: each is handed out as it comes). A source without a ring has
+    /// nothing to leave there.
+    fn batch(&mut self, _limit: Duration) {}
 }
 
 /// A source of encoded or PCM audio.
@@ -338,6 +348,9 @@ pub trait AudioSource: Send {
     /// The next frame (blocking); `None` at the end. An error is retried like a video
     /// source's ([`VideoSource::next_au`]).
     fn next_frame(&mut self) -> io::Result<Option<AudioFrame>>;
+    /// The feed left the source unread for a while (sound recording off, `mic_idle`) and
+    /// reads on: what has waited in it since is old sound, not to be handed out.
+    fn resumed(&mut self) {}
 }
 
 /// The hardware JPEG encoder (on the I6E: an `MI_VENC` channel in JPEG mode fed from a VPE
@@ -585,6 +598,11 @@ pub trait Storage: Send + Sync {
             "this storage cannot be formatted",
         ))
     }
+    /// Makes what 70mai's recorder needs to accept the card, where it is missing, so that a
+    /// start with it as the fallback records. Only on a card that is wholly recorderd's.
+    fn stock_layout(&self) -> io::Result<()> {
+        Ok(())
+    }
     /// Told after each step of the card writer that changes what is on the card for certain,
     /// so a test can model a power cut at every step and check the order of the writes, and
     /// after each step of its paced write-back, which changes nothing that is certain. The
@@ -686,12 +704,12 @@ pub enum VideoLayout {
     #[serde(rename = "rear")]
     Rear,
     /// Video layer off: the shell's opaque views cover the picture (menus, the Speed and Clock
-    /// views). The picture keeps flowing at the full rate, since the shell's frame buffer
-    /// reaches the panel only with the video frames.
+    /// views). The picture keeps flowing (`tune.rs` `display_off_fps`), since the shell's frame
+    /// buffer reaches the panel only with the video frames.
     #[serde(rename = "off")]
     Off,
     /// The panel is off (blanked): video layer off and the preview fed at a few frames a second
-    /// (`hal::panel`). Any other layout brings the full rate back.
+    /// (`hal::panel`). Any other layout brings its own rate back.
     #[serde(rename = "sleep")]
     Sleep,
 }

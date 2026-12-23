@@ -5,7 +5,7 @@
 //! Later measurements depend on these and none of them can be seen from the car: the card's
 //! I/O scheduler, the CPU clock governor and its limits, the `vm.dirty_*` write-back limits,
 //! the options the card is really mounted with, the FAT cluster size, whether the kernel
-//! keeps `schedstat` (the per-thread CPU figures are 10 ms ticks without it), what 1,000
+//! keeps `schedstat` (the kernel threads' CPU figures are 10 ms ticks without it), what 1,000
 //! clock reads cost (a syscall each without a vDSO clock), and how long a `statvfs` of the
 //! card took at the start. Linux reads the whole FAT for the first one after a mount; this
 //! one need not be the first (on the camera the launcher runs `df /mnt/mmc` in the background

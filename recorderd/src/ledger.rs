@@ -51,6 +51,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use serde_json::{Value, json};
 
 use crate::hal::{Clock, RingRead, RingStat};
+use crate::nalus::LayoutStat;
 use crate::pipeline::{AUDIO_SLOT, FEED_SLOTS, SLOTS, feed_slot_name, slot_name};
 
 /// A ledger line at most this often (and one at the stop).
@@ -392,6 +393,9 @@ pub enum FeedState {
     Retrying = 3,
     /// The engine queue is gone.
     Closed = 4,
+    /// The source is left unread on purpose: the microphone while sound recording is off
+    /// (`mic_idle`). `Running` again with the next frame.
+    Idle = 5,
 }
 
 impl FeedState {
@@ -403,6 +407,7 @@ impl FeedState {
             Self::Ended => "ended",
             Self::Retrying => "retrying",
             Self::Closed => "closed",
+            Self::Idle => "idle",
         }
     }
 
@@ -412,6 +417,7 @@ impl FeedState {
             2 => Self::Ended,
             3 => Self::Retrying,
             4 => Self::Closed,
+            5 => Self::Idle,
             _ => Self::None,
         }
     }
@@ -424,6 +430,7 @@ pub struct FeedCounters {
     fed: AtomicU64,
     bytes: AtomicU64,
     unrecorded: AtomicU64,
+    kept: AtomicU64,
     errors: AtomicU64,
     ring_bytes: AtomicU64,
     ring_frames: AtomicU64,
@@ -447,6 +454,8 @@ pub struct FeedCounters {
     mapped_bytes: AtomicU64,
     verify_ns: AtomicU64,
     mismatches: AtomicU64,
+    /// [`LayoutStat::words`].
+    layout: [AtomicU64; LayoutStat::WORDS],
     /// 0 too early to say, 1 the number never moves, 2 it moves.
     seq_known: AtomicU8,
     seq_gaps: AtomicU64,
@@ -470,6 +479,7 @@ impl FeedCounters {
             fed: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
             unrecorded: AtomicU64::new(0),
+            kept: AtomicU64::new(0),
             errors: AtomicU64::new(0),
             ring_bytes: AtomicU64::new(0),
             ring_frames: AtomicU64::new(0),
@@ -492,6 +502,7 @@ impl FeedCounters {
             mapped_bytes: AtomicU64::new(0),
             verify_ns: AtomicU64::new(0),
             mismatches: AtomicU64::new(0),
+            layout: [const { AtomicU64::new(0) }; LayoutStat::WORDS],
             seq_known: AtomicU8::new(0),
             seq_gaps: AtomicU64::new(0),
             seq_missing: AtomicU64::new(0),
@@ -511,6 +522,17 @@ impl FeedCounters {
     /// never a drop ([`crate::runner`]).
     pub fn unrecorded(&self) {
         self.unrecorded.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A frame of a rear camera that is not recorded stayed in the feed (`engine_batch_ms`,
+    /// [`crate::runner`]): counted here in place of by the engine.
+    pub fn kept(&self) {
+        self.kept.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Frames counted with [`FeedCounters::kept`].
+    pub fn kept_frames(&self) -> u64 {
+        self.kept.load(Ordering::Relaxed)
     }
 
     /// `(unrecorded, fed)` for the ledger, read in that order. A reader that takes the queue's
@@ -577,6 +599,7 @@ impl FeedCounters {
             mapped_bytes: r(&self.mapped_bytes),
             verify_ns: r(&self.verify_ns),
             mismatches: r(&self.mismatches),
+            layout: LayoutStat::from_words(std::array::from_fn(|i| r(&self.layout[i]))),
             seq_known: match self.seq_known.load(Ordering::Relaxed) {
                 0 => None,
                 v => Some(v == 2),
@@ -709,7 +732,7 @@ pub struct FeedSnap {
     pub copied_bytes: u64,
     /// Time that copy took, ns.
     pub copy_ns: u64,
-    /// Time the key NAL unit search took, ns.
+    /// Time spent finding the NAL units and writing their lengths, ns.
     pub scan_ns: u64,
     /// How the source was asked to copy.
     pub read: RingRead,
@@ -732,6 +755,8 @@ pub struct FeedSnap {
     /// Packs whose cached bytes were not the direct ones, where the two were compared: two
     /// lines of every pack, or every byte with [`RingRead::Verify`].
     pub mismatches: u64,
+    /// Where the NAL units came from, and what the checks found.
+    pub layout: LayoutStat,
     /// Whether the encoder numbers its frames ([`SeqTrack::known`]).
     pub seq_known: Option<bool>,
     /// Jumps in the frame numbers.
@@ -804,6 +829,7 @@ impl FeedSnap {
             "duplicates": self.duplicates,
             "empty_wakes": self.empty_wakes,
             "read": read,
+            "layout": self.layout.json(),
             "seq": seq,
             "pts": self.pts.json(),
             "capture_ms": if self.capture.n == 0 { Value::Null } else { self.capture.json(true) },
@@ -834,6 +860,8 @@ pub struct FeedProbe {
     pts: PtsSteps,
     /// The source's last call failed ([`FeedState::Retrying`]).
     retrying: bool,
+    /// The source is not being read ([`FeedState::Idle`]).
+    idle: bool,
 }
 
 impl FeedProbe {
@@ -849,6 +877,7 @@ impl FeedProbe {
             seq: SeqTrack::default(),
             pts: PtsSteps::new(fps),
             retrying: false,
+            idle: false,
         }
     }
 
@@ -872,7 +901,7 @@ impl FeedProbe {
     /// decoder's no-signal picture).
     pub fn took(&mut self, pts_us: u64, bytes: usize, ring: Option<RingStat>, judged: bool) {
         let c = self.c;
-        if std::mem::take(&mut self.retrying) {
+        if std::mem::take(&mut self.retrying) | std::mem::take(&mut self.idle) {
             c.state.store(FeedState::Running as u8, Ordering::Relaxed);
         }
         c.fed.fetch_add(1, Ordering::Relaxed);
@@ -925,6 +954,14 @@ impl FeedProbe {
         }
     }
 
+    /// The source is not read from here until its next frame, on purpose: that frame follows no
+    /// other, so the pause is no gap.
+    pub fn paused(&mut self) {
+        self.pts.reset();
+        self.idle = true;
+        self.c.state.store(FeedState::Idle as u8, Ordering::Relaxed);
+    }
+
     /// The thread leaves.
     pub fn ended(&self, state: FeedState) {
         self.c.state.store(state as u8, Ordering::Relaxed);
@@ -971,6 +1008,9 @@ impl FeedProbe {
         c.verify_ns.store(r.verify_ns, Ordering::Relaxed);
         c.mismatches
             .store(u64::from(r.mismatches), Ordering::Relaxed);
+        for (a, v) in c.layout.iter().zip(r.layout.words()) {
+            a.store(v, Ordering::Relaxed);
+        }
     }
 }
 
@@ -1043,6 +1083,8 @@ pub struct Row {
     pub queue_drops: u64,
     /// Frames of a rear camera that is not recorded, discarded at a full queue.
     pub unrecorded: u64,
+    /// The same kept in the feed (`engine_batch_ms`): the engine never saw them.
+    pub kept: u64,
     /// Taken from the queue by the engine.
     pub received: u64,
     /// Not put into a clip, by [`Skip`].
@@ -1073,7 +1115,7 @@ impl Row {
     /// In the engine queue, or in the feed thread's hands on the way there.
     pub fn in_queue(&self) -> u64 {
         self.fed
-            .saturating_sub(self.queue_drops + self.unrecorded + self.received)
+            .saturating_sub(self.queue_drops + self.unrecorded + self.kept + self.received)
     }
 
     /// In the card writer's queue.
@@ -1090,6 +1132,7 @@ impl Row {
     /// Not recorded by design: nothing was being recorded for this stream then.
     pub fn not_recorded(&self) -> u64 {
         self.unrecorded
+            + self.kept
             + Skip::ALL
                 .iter()
                 .filter(|s| !s.is_loss())
@@ -1145,6 +1188,7 @@ impl Row {
             fed: d(self.fed, b.fed),
             queue_drops: d(self.queue_drops, b.queue_drops),
             unrecorded: d(self.unrecorded, b.unrecorded),
+            kept: d(self.kept, b.kept),
             received: d(self.received, b.received),
             skipped: std::array::from_fn(|i| d(self.skipped[i], b.skipped[i])),
             admitted: d(self.admitted, b.admitted),
@@ -1181,6 +1225,7 @@ impl Row {
         };
         let mut not_recorded = by(false);
         not_recorded.insert("queue_full".into(), json!(self.unrecorded));
+        not_recorded.insert("kept_in_feed".into(), json!(self.kept));
         let mut dropped = by(true);
         dropped.insert("queue".into(), json!(self.queue_drops));
         dropped.insert("clip_lost".into(), json!(self.clip_lost));
@@ -1342,6 +1387,7 @@ mod tests {
             seq: SeqTrack::default(),
             pts: PtsSteps::new(30.0),
             retrying: false,
+            idle: false,
         };
         // A source that says nothing about its ring (the simulation): the direct read.
         probe.took(1000, 100, None, true);
@@ -1363,9 +1409,22 @@ mod tests {
             inv_max_ns: 912_345,
             maps: 31,
             mapped_bytes: 4_149_248,
+            layout: LayoutStat {
+                trusted: 900,
+                checked: 67,
+                scanned: 67,
+                ..LayoutStat::default()
+            },
             ..RingStat::default()
         };
         probe.took(34_333, 100, Some(ring), true);
+        assert_eq!(
+            c.snapshot().json()["layout"],
+            json!({
+                "mode": "trust", "trusted": 900, "checked": 67, "fallbacks": 0,
+                "mismatches": 0, "scanning": false, "scanned": 67, "rebuilt": 0,
+            })
+        );
         assert_eq!(
             c.snapshot().json()["read"],
             json!({
@@ -1402,6 +1461,39 @@ mod tests {
         );
     }
 
+    /// The microphone left unread (`mic_idle`): the state says so until the next frame, and
+    /// the pause is neither a gap nor a new frame rate.
+    #[test]
+    fn a_pause_of_the_source_is_no_gap() {
+        let c: &'static FeedCounters = Box::leak(Box::default());
+        let mut probe = FeedProbe {
+            slot: 0,
+            c,
+            clock: None,
+            seq: SeqTrack::default(),
+            pts: PtsSteps::new(0.0),
+            retrying: false,
+            idle: false,
+        };
+        let mut t = 0;
+        for _ in 0..3 {
+            for _ in 0..20 {
+                t += 64_000;
+                probe.took(t, 2048, None, true);
+            }
+            // (This probe did not come from `new`, which says `Running` at first.)
+            assert_ne!(c.snapshot().state, FeedState::Idle);
+            probe.paused();
+            assert_eq!(c.snapshot().json()["state"], "idle");
+            t += 60_000_000;
+        }
+        probe.took(t, 2048, None, true);
+        assert_eq!(c.snapshot().state, FeedState::Running);
+        let s = c.snapshot();
+        assert_eq!((s.fed, s.pts.gaps, s.pts.missing), (61, 0, 0), "{s:?}");
+        assert_eq!((s.pts.back, s.pts.rate_changes), (0, 0), "{s:?}");
+    }
+
     /// A feed publishes what its source says of itself when it starts
     /// ([`FeedProbe::source`]): status names the read that was asked for, whether the
     /// mapping is there and the ring's size before the stream's first access unit, and for
@@ -1417,6 +1509,7 @@ mod tests {
             seq: SeqTrack::default(),
             pts: PtsSteps::new(25.0),
             retrying: false,
+            idle: false,
         };
         probe.source(&RingStat {
             capacity_bytes: 4_147_200,

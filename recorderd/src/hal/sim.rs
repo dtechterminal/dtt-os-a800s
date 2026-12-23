@@ -17,6 +17,7 @@ use super::{
     StreamId, StreamInfo, VideoLayout, VideoOut, VideoSource,
 };
 use crate::h265;
+use crate::nalus::NalUnits;
 
 /// ffmpeg used to make test media (`FFMPEG` overrides).
 pub fn ffmpeg() -> PathBuf {
@@ -347,7 +348,7 @@ pub fn access_units(stream: &[u8]) -> Vec<(bool, Vec<u8>)> {
 /// Replays an H.265 file in a loop with timestamps at the nominal frame rate.
 pub struct FileVideoSource {
     info: StreamInfo,
-    aus: Arc<Vec<(bool, Vec<u8>)>>,
+    aus: Vec<(bool, NalUnits)>,
     i: usize,
     frame: u64,
     end_us: u64,
@@ -366,7 +367,10 @@ impl FileVideoSource {
         duration_us: u64,
     ) -> io::Result<Self> {
         let bytes = std::fs::read(path)?;
-        let aus = access_units(&bytes);
+        let aus: Vec<(bool, NalUnits)> = access_units(&bytes)
+            .into_iter()
+            .map(|(key, data)| (key, data.into()))
+            .collect();
         let (width, height) = aus
             .iter()
             .find(|a| a.0)
@@ -385,7 +389,7 @@ impl FileVideoSource {
                 width,
                 height,
             },
-            aus: Arc::new(aus),
+            aus,
             i: 0,
             frame: 0,
             end_us: start_us + duration_us,

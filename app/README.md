@@ -875,7 +875,7 @@ attached (or has another size), is dropped and the rest still counts (`ReleaseIn
 
 | | |
 |---|---|
-| **404** | "No releases yet", quietly: not an error, no notification, no backoff (the repository is private until the owner's car test) |
+| **404** | "No releases yet", quietly: not an error, no notification, no backoff |
 | **304** | the stored index stands; `release.json` is not fetched again |
 | **403 / 429** | GitHub's limit (60 requests an hour per address unauthenticated): `retry-after`, else `x-ratelimit-reset` when `x-ratelimit-remaining` is 0, else at least an hour; no request before then, Check now included |
 | **When** | WorkManager daily (`dtt-updates`: network connected, battery not low); once after the app starts when the last check is 6 h old (`dtt-updates-start`); Check now (at most once a minute). Errors are retried with WorkManager's backoff from 1 h |
@@ -938,8 +938,7 @@ an APK entry that is never newer. The simulated camera resumes uploads, refuses 
 not above its own, and can fail or roll back an install (`FakeCameraRepository.nextInstallOutcome`).
 
 Permissions: `REQUEST_INSTALL_PACKAGES` (full flavour), `<queries>` for `<package>.live`. No new
-runtime permission. Not verifiable here: everything against a real release (the repository is
-private), PackageInstaller on a phone, and a real camera install. See docs/APP-E2E.md step 9.
+runtime permission. Not verified yet: PackageInstaller on a phone, and a real camera install. See docs/APP-E2E.md step 9.
 
 ## Android Auto
 

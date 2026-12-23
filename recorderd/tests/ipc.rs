@@ -69,6 +69,7 @@ fn reference_client() {
             live: engine.live.clone(),
             stills,
             lab_stall: None,
+            lab_tune: None,
         },
     )
     .unwrap();
@@ -152,7 +153,7 @@ fn reference_client() {
     );
     let st = c.request(&json!({"op": "status", "detail": true}));
     let p = &st["status"]["pipeline"];
-    for k in ["threads", "feeds", "preflight"] {
+    for k in ["threads", "feeds", "preflight", "tune"] {
         assert!(p.get(k).is_some(), "{k}: {p}");
     }
     assert!(
@@ -340,6 +341,7 @@ fn a_live_viewer_joining_mid_gop_starts_from_the_cached_gop() {
             live: engine.live.clone(),
             stills,
             lab_stall: None,
+            lab_tune: None,
         },
     )
     .unwrap();
@@ -449,6 +451,7 @@ fn lab_card_stall_only_in_a_run_started_for_it() {
                 live: engine.live.clone(),
                 stills,
                 lab_stall,
+                lab_tune: None,
             },
         )
         .unwrap();
@@ -501,6 +504,83 @@ fn lab_card_stall_only_in_a_run_started_for_it() {
     assert!(r["held_ms"].as_u64().unwrap() >= 80);
 }
 
+/// `lab_tune` (README "Switches for the CPU work"): refused by a recorder that was not started
+/// for a bench run; in one that was, it shows every switch with the counters, and sets a list
+/// whole or not at all.
+#[test]
+fn lab_tune_only_in_a_run_started_for_it() {
+    use recorderd::tune::{Ae, Tune};
+    // Not the process's switches: other tests run beside this one.
+    static SWITCHES: Tune = Tune::new();
+    let dir = tempdir("ipc-tune");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let env = recorderd::simulation::build(&common::spec(4), &sd, &data).unwrap();
+    let engine = env.engine;
+    let serve = |lab_tune: Option<&'static Tune>| {
+        let sock = socket_path();
+        let (tx, rx) = queue();
+        let stills = Arc::new(StillCache::new(
+            engine.jpeg(),
+            engine.clock(),
+            engine.shared.clone(),
+        ));
+        let server = Server::start(
+            &sock,
+            Ctx {
+                tx,
+                bus: engine.bus.clone(),
+                live: engine.live.clone(),
+                stills,
+                lab_stall: None,
+                lab_tune,
+            },
+        )
+        .unwrap();
+        (server, rx, sock)
+    };
+
+    let (_plain, _rx1, sock) = serve(None);
+    let mut c = Client::connect(&sock);
+    for req in [
+        json!({"op": "lab_tune", "set": "ae=pace"}),
+        json!({"op": "lab_tune"}),
+    ] {
+        let r = c.request(&req);
+        assert_eq!(r["error"]["code"], "unavailable", "{r}");
+    }
+
+    SWITCHES.add_counters("ae", || json!({"runs": 25}));
+    let (_lab, _rx2, sock) = serve(Some(&SWITCHES));
+    let mut c = Client::connect(&sock);
+    let shown = |ae: &str, fps: u32, mic: u32| {
+        json!({
+            "ok": true,
+            "values": {"ae": ae, "display_fps": fps, "display_off_fps": 30,
+                       "engine_batch_ms": 0, "mic_idle": mic, "feed_batch_ms": 0},
+            "counters": {"ae": {"runs": 25}},
+        })
+    };
+    let r = c.request(&json!({"op": "lab_tune"}));
+    assert_eq!(r, shown("off", 30, 0));
+    let r = c.request(&json!({"op": "lab_tune", "set": "ae=rest,display_fps=15"}));
+    assert_eq!(r, shown("rest", 15, 0));
+    assert_eq!((SWITCHES.ae(), SWITCHES.display_fps()), (Ae::Rest, 15));
+    for bad in [
+        json!("mic_idle=1,display_fps=4"),
+        json!("rear_fps=5"),
+        json!(""),
+        json!(15),
+        json!({"ae": "off"}),
+        json!(null),
+    ] {
+        let r = c.request(&json!({"op": "lab_tune", "set": bad}));
+        assert_eq!(r["error"]["code"], "invalid_value", "{r}");
+    }
+    let r = c.request(&json!({"op": "lab_tune", "set": "mic_idle=1"}));
+    assert_eq!(r, shown("rest", 15, 1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Line mode, as shell uses it (CONTRACTS "Local services"): one command per line, one JSON
 /// line back; `subscribe` streams a snapshot of recorderd's sections, then changes and events.
 #[test]
@@ -527,6 +607,7 @@ fn line_mode_for_shell() {
             live: engine.live.clone(),
             stills,
             lab_stall: None,
+            lab_tune: None,
         },
     )
     .unwrap();
@@ -598,12 +679,16 @@ fn line_mode_for_shell() {
         rear_switches: 0,
         slow: true,
         sleeps: 1,
+        fps: 5,
+        rear_fps: 25,
+        rate_error: None,
     });
     let st = call("status");
     assert_eq!(st["display"]["out"]["stalls"], 2, "{st}");
     assert_eq!(st["display"]["out"]["preview"], "running", "{st}");
     assert_eq!(st["display"]["out"]["rear"], "ready", "{st}");
     assert_eq!(st["display"]["out"]["slow"], true, "{st}");
+    assert_eq!(st["display"]["out"]["fps"], 5, "{st}");
     let r = call("video sideways");
     assert_eq!(
         (r["ok"].clone(), r["error"].clone()),
@@ -680,6 +765,7 @@ fn silent_connections_and_huge_requests_do_not_hold_the_socket() {
                 engine.shared.clone(),
             )),
             lab_stall: None,
+            lab_tune: None,
         },
     )
     .unwrap();

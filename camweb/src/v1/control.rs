@@ -62,6 +62,7 @@ pub fn hotspot(v1: &V1, g: &super::Inner) -> HotspotInfo {
 
 /// `GET /api/v1/status`.
 pub fn status(s: &AppState, _: &Req) -> HResult {
+    super::events::fresh_blocking(&s.v1);
     ok(&s.v1.full_status())
 }
 
@@ -114,6 +115,7 @@ pub fn live(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFut 
         if cam != "front" && cam != "rear" {
             return Err(not_found("camera is front or rear"));
         }
+        super::events::fresh(&s.v1).await;
         let rear = cam == "rear";
         let rear_state = |g: &super::Inner| -> Option<String> {
             g.hub.status.cameras.as_ref()?.rear.as_ref()?.state.clone()

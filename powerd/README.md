@@ -190,6 +190,14 @@ JSON line per reply:
 A subscriber more than 64 KB behind is dropped. camweb maps the sections into `GET /status` and
 the events WebSocket, and stores `heat`/`power` events in its history.
 
+## Reading the sensors
+
+External power and ignition are read 4 times a second, the rest once a second. The sysfs files stay
+open and are read again at offset 0, which asks the driver again (22 Dec 2026; before, each
+read walked the path's nine directories and links). A read that fails or gives no number, as after a driver was unloaded,
+opens the path anew, now and at every later read until it gives a number again; a driver that is
+loaded late is found the same way (`open_files_follow_the_drivers`).
+
 ## Measurements
 
 Peak RSS 2.0 MiB on macOS arm64 (release, fake sysfs tree, one subscriber). The ARMv7 binary is

@@ -331,6 +331,13 @@ pub struct Config {
     pub live: Arc<LiveHub>,
 }
 
+/// [`crate::hal::Storage::stock_layout`]; a card without it still records with recorderd.
+fn make_stock_layout(storage: &dyn crate::hal::Storage) {
+    if let Err(e) = storage.stock_layout() {
+        eprintln!("recorderd: the 70mai recorder's marks on the card: {e}");
+    }
+}
+
 /// The background part of a card recovery that has not reported yet.
 struct PendingRecovery {
     /// The card as it was before this run wrote anything.
@@ -1372,6 +1379,8 @@ impl Engine {
             storage: Some(storage.clone()),
             hasher: Some(link.clone()),
             writeback: cfg.writeback,
+            stage: crate::stage::global(),
+            direct_behind: None,
         };
         let (io, io_events) = if cfg.writer_thread {
             Io::thread(env)?
@@ -1500,6 +1509,7 @@ impl Engine {
             cfg,
         };
         e.mount()?;
+        crate::runner::set_sound_recorded(e.settings.audio);
         e.apply_tuning();
         e.apply_rates();
         e.check_quota();
@@ -1541,7 +1551,26 @@ impl Engine {
     /// Rear presence debounce times and picture guard ([`crate::presence`]; tests).
     pub fn set_rear_presence(&mut self, cfg: PresenceConfig) {
         self.rear = Presence::new(cfg);
+        self.rear_to_feeds();
+        crate::runner::set_rear_absent(None);
+    }
+
+    /// Tells the feeds what the engine wants of the rear frames ([`crate::runner`]): whether
+    /// they are recorded, and whether it waits for one though they are not (a rear stream
+    /// with a fault, which only a frame ends).
+    fn rear_to_feeds(&self) {
         crate::runner::set_rear_recorded(self.rear.records());
+        let fault = self.faults.keys().any(|s| s.camera == Camera::Rear);
+        crate::runner::set_rear_awaited(fault);
+    }
+
+    /// Whether the next input must not wait for the end of a batch (`engine_batch_ms`,
+    /// [`crate::runner::run_threads`]), whatever it is: the card writer has a step of a
+    /// request (a delete, Not an event, a mark, a photo), whose result is taken and whose
+    /// next step is queued with an input; or an impact has begun, and the sample that ends
+    /// its peak window protects the clips.
+    pub fn takes_each_input(&self) -> bool {
+        self.card_tasks > 0 || !self.requests.is_empty() || self.detector.in_impact()
     }
 
     /// Where the voice prompts go.
@@ -1874,6 +1903,7 @@ impl Engine {
         self.log_recovery(&report, &completed);
         let sets = crate::storage::scan_names(&root);
         self.next_index = crate::storage::next_index(&sets);
+        make_stock_layout(self.storage.as_ref());
         Ok(())
     }
 
@@ -1892,12 +1922,14 @@ impl Engine {
         let (tx, rx) = mpsc::channel();
         let (root2, snap2, mark2) = (root.to_owned(), snap.clone(), mark.clone());
         let (key, clock) = (self.key.clone(), self.clock.clone());
+        let storage = self.storage.clone();
         let spawned = std::thread::Builder::new()
             .name("card-recovery".into())
             .spawn(move || {
                 crate::sys::set_thread_nice(10);
                 // It reads whole clips while the first ones of this run are written.
                 crate::sys::set_io_priority(crate::sys::IoPriority::BestEffortLow);
+                make_stock_layout(storage.as_ref());
                 let _ = tx.send(recover_snapshot(
                     &root2,
                     &snap2,
@@ -2253,9 +2285,13 @@ impl Engine {
             Input::RearSignal(t, status) => {
                 self.now = self.now.max(t);
                 let recorded = self.rear.records();
+                // What the feed counted without sending it (`engine_batch_ms`).
+                self.rear
+                    .note_bytes(crate::runner::take_rear_kept_bytes() as usize);
                 let change = self.rear.sample(self.now, status);
                 // A rear that is not recorded uses no queue budget (crate::runner).
-                crate::runner::set_rear_recorded(self.rear.records());
+                self.rear_to_feeds();
+                crate::runner::set_rear_absent(self.rear.absent().then_some(t));
                 if recorded && !self.rear.records() {
                     self.close_rear();
                 }
@@ -2433,6 +2469,7 @@ impl Engine {
                         last_restart_us: last_restart,
                     },
                 );
+                self.rear_to_feeds();
             }
             if restart_due {
                 self.counters.restarts += 1;
@@ -2459,6 +2496,9 @@ impl Engine {
             if let Some(w) = self.writers.get_mut(&s) {
                 w.idle = Skip::NoFile;
             }
+            // The next frame written follows no other, also when the frames until then stay
+            // in the feed.
+            self.ledger.streams[slot(s)].file_pts.reset();
         }
     }
 
@@ -2529,6 +2569,7 @@ impl Engine {
             );
             // Rejoin with a new clip set (this stream's file of the current set is closed).
             self.force_rotate = true;
+            self.rear_to_feeds();
         }
         // Live view has this access unit already: the feed of its stream published it before
         // it came into the queue (crate::live).
@@ -2662,7 +2703,7 @@ impl Engine {
             }
         };
         self.step("fragment", t);
-        // The cut alone, apart from the access unit's conversion that `fragment` also holds.
+        // The cut alone, apart from the rest of `push_video` that `fragment` also holds.
         if let Some(ms) = cut {
             self.steps.note("cut", ms);
         }
@@ -4577,7 +4618,8 @@ impl Engine {
     /// diagnostics bundle's `recorderd.json`, the bench report): the writer's histograms, its
     /// slowest op of each kind and its `writev` counters, the engine's steps each with its
     /// own times, the ledger by reason with the files' continuity, the feeds' counters, what
-    /// the live streams' feeds published, per-thread CPU and the preflight.
+    /// the live streams' feeds published, the switches of the CPU work, per-thread CPU and the
+    /// preflight.
     pub fn pipeline_detail(&self) -> Value {
         self.pipeline_json(true)
     }
@@ -4638,6 +4680,7 @@ impl Engine {
                 "budget_bytes": crate::runner::QUEUE_BYTES,
             },
             "writer": writer,
+            "stage": crate::stage::global().map(|s| s.json()),
             "engine": {
                 "slowest": self.stall.0.json(),
                 "recent_slowest": self.stall.1.json(),
@@ -4673,8 +4716,8 @@ impl Engine {
             "feed_errors": crate::ledger::feed_errors_json(&self.feed_failures()),
         });
         if detail {
-            // Each named step's own times: `fragment` is one access unit into its clip (its
-            // conversion to a sample, and the cut when one is due), `cut` the cut alone.
+            // Each named step's own times: `fragment` is one access unit into its clip (with
+            // the cut when one is due), `cut` the cut alone.
             v["engine"]["steps"] = self.steps.json();
             // The feeds' counters are process-wide: only an engine fed by them shows them.
             v["feeds"] = if self.ledger.feeds {
@@ -4695,6 +4738,8 @@ impl Engine {
             v["live"] = self.live.status();
             // The thumbnail helper: what it encoded, and its longest encode.
             v["thumbs"] = self.thumbs.status();
+            // The switches of the CPU work as they are now, and what they count.
+            v["tune"] = crate::tune::TUNE.status();
             v["threads"] = json!(*self.shared.threads.lock().expect("threads"));
             v["preflight"] = json!(
                 self.preflight
@@ -4721,18 +4766,20 @@ impl Engine {
     fn ledger_row(&self, i: usize) -> Row {
         let stream = VIDEO_STREAMS[i];
         let l = &self.ledger.streams[i];
-        let (queue_drops, unrecorded, fed) = if self.ledger.feeds {
+        let (queue_drops, kept, unrecorded, fed) = if self.ledger.feeds {
             let dropped = QUEUE_DROPS.snapshot()[i].0;
+            let kept = FEEDS[i].kept_frames();
             let (unrecorded, fed) = FEEDS[i].flow();
-            (dropped, unrecorded, fed)
+            (dropped, kept, unrecorded, fed)
         } else {
-            (0, 0, l.received)
+            (0, 0, 0, l.received)
         };
         let f = self.io.frames(stream);
         Row {
             fed,
             queue_drops,
             unrecorded,
+            kept,
             received: l.received,
             skipped: l.skipped,
             admitted: l.admitted,
@@ -5075,6 +5122,8 @@ impl Engine {
             }
             Command::SettingsPatch { values, by } => match self.settings.patch(&values) {
                 Ok(changed) => {
+                    // Before the save: a setting that could not be saved counts all the same.
+                    crate::runner::set_sound_recorded(self.settings.audio);
                     if let Err(e) = self
                         .settings
                         .save(&self.cfg.data_dir.join("recorderd.json"))
@@ -5639,6 +5688,8 @@ impl Engine {
             "reset_settings" => {
                 let old = self.settings.values();
                 self.settings = Settings::default();
+                // Before the save: a setting that could not be saved counts all the same.
+                crate::runner::set_sound_recorded(self.settings.audio);
                 if let Err(e) = self
                     .settings
                     .save(&self.cfg.data_dir.join("recorderd.json"))

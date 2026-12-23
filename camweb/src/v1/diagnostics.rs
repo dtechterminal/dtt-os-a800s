@@ -161,6 +161,7 @@ pub fn build(s: &AppState, boots: usize) -> (String, Vec<u8>) {
     };
 
     put_json(&mut files, "versions.json", versions(v1, cfg));
+    super::events::fresh_blocking(v1);
     put_json(
         &mut files,
         "status.json",

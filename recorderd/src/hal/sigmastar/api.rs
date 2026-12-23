@@ -160,6 +160,8 @@ mi_api! {
     MI_VENC_GetStream(u32, *mut VencStream, i32);
     MI_VENC_ReleaseStream(u32, *mut VencStream);
     MI_VENC_RequestIdr(u32, u8);
+    MI_VENC_GetMaxStreamCnt(u32, *mut u32);
+    MI_VENC_SetMaxStreamCnt(u32, u32);
     MI_VENC_GetJpegParam(u32, *mut VencJpegParam);
     MI_VENC_SetJpegParam(u32, *const VencJpegParam);
     MI_VENC_GetRcParam(u32, *mut c_void);

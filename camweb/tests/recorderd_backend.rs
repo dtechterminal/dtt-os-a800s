@@ -194,6 +194,15 @@ fn fake_recorderd() -> FakeRecorderd {
     }
 }
 
+/// Polls until `ok`, at most 10 s.
+fn until(what: &str, mut ok: impl FnMut() -> bool) {
+    let t0 = std::time::Instant::now();
+    while !ok() {
+        assert!(t0.elapsed().as_secs() < 10, "timed out: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 fn ops(f: &FakeRecorderd) -> Vec<String> {
     f.requests
         .lock()
@@ -369,6 +378,145 @@ fn a_hot_camera_refuses_updates_and_keeps_live_view() {
         serde_json::to_value(&t).unwrap(),
         json!({"step": 2, "step_name": "hot", "soc_c": 80.0,
                "actions": ["screen_dim", "live_off", "downloads_paused"]})
+    );
+}
+
+/// A camera whose clock GPS has set and that nobody looks at: the sampler rests, and what
+/// clients see is as if it had not. A status, an update and a new events connection read fresh
+/// state; a resumed connection gets the clips saved meanwhile; the history has the card's
+/// removal; the windows close on time (the 1 s ticker).
+#[test]
+fn the_sampler_rests_while_nobody_looks_and_clients_do_not_notice() {
+    use dtt_core::events::{EventKind, MessageType, ResumeCursor};
+    let f = fake_recorderd();
+    f.gps_sets.store(1, Ordering::SeqCst);
+    let ts = test_server_opts(Opts {
+        recorderd: Some(f.socket.clone()),
+        ..Opts::default()
+    });
+    let v1 = &ts.state.v1;
+    let p = ts.pair("phone");
+    let s = ts.signer(&p.kid, p.key);
+    until("the clock is GPS's", || v1.time_valid(&v1.lock()));
+    let rounds = || ops(&f).iter().filter(|o| *o == "status").count();
+    // Rounds over 6 s: three when the sampler runs, at most the one under way when it rests.
+    let rounds_in_6_s = || {
+        let n = rounds();
+        std::thread::sleep(std::time::Duration::from_secs(6));
+        rounds() - n
+    };
+    let n = rounds_in_6_s();
+    assert!(n <= 1, "{n} rounds with nobody connected");
+
+    // GET /status: the rear camera that came meanwhile.
+    *f.rear.lock().unwrap() = Some(json!({"state": "ok"}));
+    let rear = |st: dtt_core::events::Status| st.cameras?.rear?.state;
+    assert_eq!(
+        rear(p.client.status().expect("status")).as_deref(),
+        Some("ok")
+    );
+    // An update to a camera that got hot meanwhile.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    f.heat.store(2, Ordering::SeqCst);
+    let pkg = [5u8; 100];
+    let path = format!(
+        "/api/v1/update/package/{}?offset=0&size=100",
+        dtt_core::encoding::sha256_hex(&pkg)
+    );
+    let r = ts.signed(&s, "PUT", &path, Some(&pkg), &[]);
+    assert_eq!(r.status, 503, "{}", r.text());
+    f.heat.store(0, Ordering::SeqCst);
+
+    // A connected events client: the sampler runs, and its changes are pushed.
+    let mut ws = p.client.open_events(None).expect("events");
+    let mut cur = ResumeCursor::default();
+    cur.on_message(&ws.next_message().expect("snapshot"));
+    let n = rounds();
+    until("rounds with a client", || rounds() >= n + 3);
+    *f.rear.lock().unwrap() = Some(json!({"state": "absent"}));
+    loop {
+        let m = ws.next_message().expect("message");
+        cur.on_message(&m);
+        if let Some(Ok(st)) = m.status()
+            && rear(st).as_deref() == Some("absent")
+        {
+            break;
+        }
+    }
+    ws.close();
+    drop(ws);
+    until("the client is gone", || v1.lock().hub.connections() == 0);
+    let n = rounds_in_6_s();
+    assert!(n <= 1, "{n} rounds after the client left");
+
+    // Nobody there: the card is taken out and put back, then an event clip is saved while the
+    // sampler rests again.
+    ts.mock.set_sd_mounted(false);
+    until("the removal is in the history", || {
+        v1.lock()
+            .hub
+            .history
+            .iter()
+            .any(|e| e["reason"] == "card_removed")
+    });
+    ts.mock.set_sd_mounted(true);
+    let sd = || v1.lock().hub.status.sd.clone().and_then(|s| s.state);
+    until("the card is back", || sd().as_deref() == Some("ok"));
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    let ev = ts.dir.path().join("sd/Event/Front");
+    std::fs::create_dir_all(&ev).unwrap();
+    std::fs::write(ev.join("EV20991217-101642-000999F.mp4"), b"x").unwrap();
+    let mut ws = p.client.open_events(Some(&cur)).expect("resume");
+    let first = ws.next_message().expect("resumed");
+    assert_eq!(first.msg_type, MessageType::Resumed, "{first:?}");
+    let clip = "Event/EV20991217-101642-000999";
+    let replayed = (0..first.replay.expect("replay"))
+        .map(|_| ws.next_message().expect("replayed"))
+        .filter_map(|m| m.event().and_then(Result::ok))
+        .any(|e| matches!(e.kind, EventKind::ClipSaved { clip_id, .. } if clip_id == clip));
+    assert!(replayed, "the clip saved meanwhile is replayed");
+    ws.close();
+    drop(ws);
+
+    // The windows close with nobody connected.
+    camweb::v1::pairing::open_login(v1);
+    let shown = || {
+        let t = std::fs::read(ts.dir.path().join("display.json")).unwrap();
+        serde_json::from_slice::<Value>(&t).unwrap()["web_login"]["state"].clone()
+    };
+    assert_eq!(shown(), "open");
+    v1.lock().login.as_mut().unwrap().expires = std::time::Instant::now();
+    until("the window closes", || shown() == "closed");
+}
+
+/// A sampling round that hangs (recorderd does not answer) holds a reader up for a second or
+/// so, not for the round's own time-outs, and the state before it is served.
+#[test]
+fn a_hanging_round_does_not_hold_up_a_status() {
+    let f = fake_recorderd();
+    f.gps_sets.store(1, Ordering::SeqCst);
+    *f.rear.lock().unwrap() = Some(json!({"state": "ok"}));
+    let ts = test_server_opts(Opts {
+        recorderd: Some(f.socket.clone()),
+        ..Opts::default()
+    });
+    let v1 = &ts.state.v1;
+    let p = ts.pair("phone");
+    until("the clock is GPS's", || v1.time_valid(&v1.lock()));
+    // Longer than a round's distance: the sampler rests.
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    let n = ops(&f).len();
+    let hold = f.rear.lock().unwrap();
+    let t0 = std::time::Instant::now();
+    let st = p.client.status().expect("status");
+    let took = t0.elapsed();
+    assert_eq!(ops(&f).last().map(String::as_str), Some("status"));
+    assert_eq!(ops(&f).len(), n + 1, "one round was asked for");
+    drop(hold);
+    assert!(took.as_secs() < 4, "{took:?}");
+    assert_eq!(
+        st.cameras.unwrap().rear.unwrap().state.as_deref(),
+        Some("ok")
     );
 }
 
@@ -883,6 +1031,30 @@ fn clip_lengths_wait_for_the_card_recorderd_reports() {
     let (st, _) = camweb::v1::events::sample(&ts.state.v1, &mut sm);
     assert_eq!(st.sd.unwrap().state.as_deref(), Some("ok"));
     assert!(!lengths.reading());
+}
+
+/// Nobody looks at the status, so the sampler rests; but clips wait for a slow card, and that it
+/// has recovered is only in the status.
+#[test]
+fn the_sampler_runs_while_clip_lengths_wait() {
+    let f = fake_recorderd();
+    f.gps_sets.store(1, Ordering::SeqCst);
+    let ts = test_server_opts(Opts {
+        recorderd: Some(f.socket.clone()),
+        ..Opts::default()
+    });
+    let v1 = &ts.state.v1;
+    let p = ts.pair("phone");
+    until("the clock is GPS's", || v1.time_valid(&v1.lock()));
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    *f.sd.lock().unwrap() = Some("slow");
+    p.client.status().expect("status");
+    until("the card is slow", || !v1.lengths.reading());
+    v1.lengths
+        .want(vec![ts.dir.path().join("NO20261217-101500-000001F.mp4")]);
+    *f.sd.lock().unwrap() = Some("ok");
+    until("the lengths know", || v1.lengths.reading());
+    until("the thread is done", || !v1.lengths.busy());
 }
 
 /// Which clips may still grow goes by what recorderd says of its recording, not by the stock

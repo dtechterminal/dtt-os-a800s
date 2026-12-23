@@ -624,6 +624,99 @@ fn stock_mode_sd_install_sets_the_media_heap() {
     );
 }
 
+/// `dtt-emu verify`'s check of the environment after an SD install takes the media heap that
+/// the image's own script sets, and nothing else in `bootargs`.
+#[test]
+fn the_environment_check_takes_only_the_scripts_media_heap() {
+    let stock = "ubi.mtd=UBI,2048 initrd=0x21000000,0x900000 LX_MEM=0x1ffe0000 mma_heap=mma_heap_name0,miu=0,sz=0x17E9C000 mma_heap=mma_heap_ipu,miu=0,sz=0x164000 loglevel=0 $(mtdparts)";
+    let d = tempfile::tempdir().unwrap();
+    let f = flash(d.path());
+    let mut env = camera_env();
+    env.insert("bootargs".into(), stock.replace("$(mtdparts)", CAMERA));
+    // As 70mai's own update left them.
+    env.insert("initrd_block".into(), "110".into());
+    env.insert("initrd_high".into(), "0x21000000".into());
+    save(&f, &env);
+    let env0 = UBoot::power_on(&f).unwrap().env;
+    let slot = slot_image(0x3800, 6);
+    let check = |env1: &EnvVars, img: &[u8]| {
+        let script = fwpack::image::parse(img).unwrap().script;
+        emu::verify::sd_env_check(&env0, env1, &script, img)
+    };
+
+    let a = fwpack::bootenv::heap_bootargs(stock, 0x1000_0000).unwrap();
+    let heap = image_with(
+        "20261221110000",
+        &slot,
+        &fwpack::bootenv::BootEnv::Stock { bootargs: Some(a) },
+    );
+    sd_install(&f, &heap);
+    let env1 = UBoot::power_on(&f).unwrap().env;
+    assert_ne!(env1["bootargs"], env0["bootargs"]);
+    let (ok, what, diff) = check(&env1, &heap);
+    assert!(ok, "{what}\n{diff}");
+    assert!(what.ends_with(", media heap 0x10000000"), "{what}");
+    // Another size than the script's, another change beside it, mtdparts: refused.
+    for (k, from, to) in [
+        ("bootargs", "sz=0x10000000", "sz=0x17E9C000"),
+        ("bootargs", "sz=0x164000", "sz=0x165000"),
+        ("bootargs", "loglevel=0", "loglevel=7"),
+        ("mtdparts", "9m(rootfs)", "8m(rootfs)"),
+    ] {
+        let mut e = env1.clone();
+        let v = e[k].replace(from, to);
+        assert_ne!(v, e[k]);
+        e.insert(k.into(), v);
+        assert!(!check(&e, &heap).0, "{k}: {to}");
+    }
+    // A script whose other arguments are not the camera's: refused, though all is as it says.
+    let other = stock.replace("loglevel=0", "loglevel=7");
+    let a = fwpack::bootenv::heap_bootargs(&other, 0x1000_0000).unwrap();
+    let img = image_with(
+        "20261221120000",
+        &slot,
+        &fwpack::bootenv::BootEnv::Stock { bootargs: Some(a) },
+    );
+    let mut e = env1.clone();
+    e.insert(
+        "bootargs".into(),
+        env1["bootargs"].replace("loglevel=0", "loglevel=7"),
+    );
+    assert!(!check(&e, &img).0);
+
+    // An image that sets no heap keeps bootargs whole.
+    save(&f, &env);
+    let plain = image_with("20261221130000", &slot, &fwpack::bootenv::STOCK);
+    sd_install(&f, &plain);
+    let env1 = UBoot::power_on(&f).unwrap().env;
+    assert!(check(&env1, &plain).0);
+    let mut e = env1.clone();
+    e.insert(
+        "bootargs".into(),
+        env1["bootargs"].replace("sz=0x17E9C000", "sz=0x10000000"),
+    );
+    assert!(!check(&e, &plain).0);
+}
+
+/// The table `arm` is given is U-Boot's own with `customer` split for slot B.
+#[test]
+fn the_armed_table_is_the_cameras_with_customer_split() {
+    let (_, stock) = mtdparts::parse(CAMERA, nand::SIZE).unwrap();
+    let ours = format!("mtdparts={}", fwpack::bootenv::MTDPARTS);
+    let (_, armed) = mtdparts::parse(&ours, nand::SIZE).unwrap();
+    let t = |p: &[mtdparts::Part]| -> Vec<(String, u64, u64)> {
+        p.iter()
+            .map(|p| (p.name.clone(), p.offset, p.size))
+            .collect()
+    };
+    let mut want = t(&stock);
+    let c = want.iter().position(|p| p.0 == "customer").unwrap();
+    let end = want[c].1 + want[c].2;
+    want[c].2 -= 0x90_0000;
+    want.insert(c + 1, ("ROOTFS_B".into(), end - 0x90_0000, 0x90_0000));
+    assert_eq!(t(&armed), want);
+}
+
 /// After an SD reset the A/B machinery works as before: a trial of B (what the updater
 /// writes) boots B three times, then U-Boot falls back to slot A.
 #[test]

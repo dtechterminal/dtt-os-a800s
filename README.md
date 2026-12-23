@@ -243,7 +243,8 @@ says how they are made.
 ## Install
 
 > [!NOTE]
-> **The first public release isn't out yet.** Until then, [build from source](#build-from-source).
+> **Version 1.0.0 is the first public release.** Read [Status](#status) before you install it: some
+> parts have run only on our own camera, and some only in simulation.
 
 Two parts: DTT OS goes onto the camera **once by SD card**; after that the app keeps both itself and
 the camera up to date from this repository's [GitHub Releases](https://github.com/dtechterminal/dtt-os-a800s/releases).
@@ -380,7 +381,7 @@ Each component's own README states its status, how to build and test it, and the
 | Performance | 10 GPS positions a second measured on the camera; runs against a reference on the road are still to do |
 | Speed-camera alerts | Built and tested; the spoken distances still need checking on the road |
 | Parking guard, switching off with the ignition | Written and tested in simulation only |
-| Updates and releases | Signing, packages and the release workflow are built and tested; over-the-air camera updates are still to be proven on a camera. There is no public release yet: the first is 0.1.0 |
+| Updates and releases | Signing, packages and the release workflow are built and tested; over-the-air camera updates are still to be proven on a camera. The first public release is 1.0.0 |
 
 <!-- TODO(owner): refresh this table at each release. -->
 
@@ -416,6 +417,7 @@ Third-party material keeps its own licence:
 | Fonts: Google Sans and Google Sans Flex (app and camera screen), Roboto (camera screen) | SIL Open Font License 1.1; Roboto Apache-2.0 (texts in `shell/assets/fonts/` and the app's `assets/licenses/`) |
 | Voice clips, rendered with Kokoro-82M | Apache-2.0 ([voice/README.md](voice/README.md)) |
 | Map styles (`@versatiles/style`) and map data | MIT with CC0 metadata; map data © OpenStreetMap contributors, ODbL |
+| Our kernel modules (`os/board/a800s/modules/`, lab images only) | GPL-2.0, text in each module's `COPYING` |
 | GPL and other open-source components of the firmware image (Buildroot userland) | Their own licences, listed per release in `dtt-os-X.Y.Z-legal-manifest.csv`; their source archives are to be attached to each release |
 | Rust and Android dependencies | MIT, Apache-2.0 or BSD, with the exceptions in [docs/DECISIONS.md](docs/DECISIONS.md) (UniFFI, MPL-2.0) and [app/README.md › Licences](app/README.md#licences) |
 

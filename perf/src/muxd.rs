@@ -393,6 +393,11 @@ pub struct Stats {
 /// of the GPS delay (the smallest of the last 20); its accelerometer period is 31 ms.
 pub const CHIP_BATCH: Duration = Duration::from_millis(5);
 
+/// The same wait while nobody asks for more than 2 Hz ([`Mux::batch`]): nobody times anything
+/// then, and a burst every 500 ms is read in 2 or 3 reads. At 115200 baud 25 ms are at most 288
+/// bytes, well within the 4 KiB the tty keeps. A command or a new lease waits as long at most.
+pub const CHIP_BATCH_IDLE: Duration = Duration::from_millis(25);
+
 /// The mux loop state.
 pub struct Mux {
     uart: File,
@@ -752,7 +757,7 @@ impl Mux {
     }
 
     /// One poll round (at most `timeout_ms`). Returns whether the chip had data: a loop then
-    /// waits [`CHIP_BATCH`] before the next round.
+    /// waits [`Mux::batch`] before the next round.
     pub fn step(&mut self, timeout_ms: i32) -> bool {
         let mut fds = vec![
             libc::pollfd {
@@ -947,6 +952,16 @@ impl Mux {
         chip
     }
 
+    /// How long to wait after the chip had data: [`CHIP_BATCH`] while a client has a lease
+    /// above 2 Hz, else [`CHIP_BATCH_IDLE`].
+    pub fn batch(&self) -> Duration {
+        if self.rate > DEFAULT_HZ {
+            CHIP_BATCH
+        } else {
+            CHIP_BATCH_IDLE
+        }
+    }
+
     /// Runs until `stop` is set.
     pub fn run(&mut self, stop: &AtomicBool) {
         self.run_with(stop, std::thread::sleep);
@@ -956,7 +971,7 @@ impl Mux {
     fn run_with(&mut self, stop: &AtomicBool, mut rest: impl FnMut(Duration)) {
         while !stop.load(Ordering::Relaxed) {
             if self.step(500) {
-                rest(CHIP_BATCH);
+                rest(self.batch());
             }
         }
     }
@@ -1135,7 +1150,8 @@ mod tests {
     }
 
     /// A chip burst that trickles in a few characters at a time (as the camera's UART wakes a
-    /// reader every 2-3 characters) is read in a handful of rounds, not one per wake-up.
+    /// reader every 2-3 characters) is read in a handful of rounds, not one per wake-up;
+    /// with nobody asking for more than 2 Hz, in two or so.
     ///
     /// The line's time is the loop's own: while [`Mux::run`] waits after a read, the characters
     /// that 115200 baud brings in that time arrive, however long the test host takes. (With a
@@ -1148,6 +1164,23 @@ mod tests {
         let sock = std::env::temp_dir().join(format!("gps-mux-batch-{}.sock", std::process::id()));
         let mut mux = Mux::new(uart, None, &sock).unwrap();
         mux.step(10);
+        let mut c = UnixStream::connect(&sock).unwrap();
+        // The burst is about 22 ms on the wire: a read every 5 or 25 ms, and the first characters.
+        for (lease, wait, most) in [
+            ("rate 10\n", CHIP_BATCH, 6),
+            ("rate 0\n", CHIP_BATCH_IDLE, 3),
+        ] {
+            c.write_all(lease.as_bytes()).unwrap();
+            for _ in 0..5 {
+                mux.step(10);
+            }
+            assert_eq!(mux.batch(), wait);
+            read_a_burst(&mut mux, &mut chip, &line, most);
+        }
+    }
+
+    /// Sends three sentences and lets [`Mux::run`] read them, in `most` rounds.
+    fn read_a_burst(mux: &mut Mux, chip: &mut File, line: &File, most: u64) {
         let burst: String = (0..3)
             .map(|i| {
                 nmea::sentence(&format!(
@@ -1175,7 +1208,7 @@ mod tests {
                 std::thread::sleep(Duration::from_micros(100));
             }
         };
-        let before = mux.stats.wakeups;
+        let (before, lines) = (mux.stats.wakeups, mux.stats.lines);
         // The first characters wake the loop. After that only its own waits bring more.
         let (first, rest) = bytes.split_at(3);
         trickle(first);
@@ -1203,11 +1236,38 @@ mod tests {
         });
         drop(over);
         guard.join().unwrap();
-        assert_eq!(mux.stats.lines, 3);
-        // The burst is about 22 ms on the wire: a read every 5 ms, and the first characters.
+        assert_eq!(mux.stats.lines, lines + 3);
         let wakeups = mux.stats.wakeups - before;
-        assert!(wakeups <= 6, "{wakeups} wake-ups for one burst");
+        assert!(wakeups <= most, "{wakeups} wake-ups for one burst");
         assert_eq!(waits, wakeups, "one wait after each read");
+    }
+
+    /// The wait after a read is long only while nobody asks for more than 2 Hz: a lease makes it
+    /// short at once, and the end of the lease (or of its connection) long again.
+    #[test]
+    fn the_wait_after_a_read_follows_the_rate() {
+        let (_chip, uart, _p) = open_pty().unwrap();
+        let sock = std::env::temp_dir().join(format!("gps-mux-wait-{}.sock", std::process::id()));
+        let mut mux = Mux::new(uart, None, &sock).unwrap();
+        mux.step(10);
+        assert_eq!(mux.batch(), CHIP_BATCH_IDLE);
+        // Several epochs a second must still fit: 2 Hz is one every 500 ms.
+        assert!(CHIP_BATCH_IDLE < Duration::from_millis(100));
+        let mut wait_with = |c: &mut UnixStream, cmd: &str| {
+            c.write_all(cmd.as_bytes()).unwrap();
+            for _ in 0..5 {
+                mux.step(10);
+            }
+            mux.batch()
+        };
+        let mut always = UnixStream::connect(&sock).unwrap();
+        assert_eq!(wait_with(&mut always, "subscribe\n"), CHIP_BATCH_IDLE);
+        assert_eq!(wait_with(&mut always, "rate 2\n"), CHIP_BATCH_IDLE);
+        let mut perfd = UnixStream::connect(&sock).unwrap();
+        assert_eq!(wait_with(&mut perfd, "rate 10\n"), CHIP_BATCH);
+        assert_eq!(wait_with(&mut perfd, "rate 5\n"), CHIP_BATCH);
+        drop(perfd);
+        assert_eq!(wait_with(&mut always, "status\n"), CHIP_BATCH_IDLE);
     }
 
     /// Several clients at once, as perfd (on demand) and an always-on reader (a speed-camera
