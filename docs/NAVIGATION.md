@@ -285,7 +285,7 @@ Only the camera can prove:
   group, the `start:mapstore` rule, camweb reading the mux as a member of `gps`;
 - what an upload costs the recorder: 4 MiB chunks arrive at up to 9 MB/s and each is synced to
   the card the recorder is writing to (only while the car stands, but parked recording goes
-  on), then the whole file is read back once (about 10 s per 100 MB at card speed);
+  on), then the whole file is read back once (estimated 10 s per 100 MB; not measured);
 - that cardv tolerates packs up to the 192 MiB cap next to its own files (R16 says 500 MB of
   foreign files is the limit; the margin is ours);
 - the map and the heading under cardv, where the `gps` section lags about 4 s: the marker will
