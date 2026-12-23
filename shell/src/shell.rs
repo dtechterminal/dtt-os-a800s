@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 use crate::gfx::{Canvas, H, Rect, W};
+use crate::i18n::{self, Lang, tr, trn, tx};
 use crate::input::{Gesture, Gestures};
 use crate::model::{Approval, DisplayFile, DrivingView, Key, Settings, SpeedUnit, Status};
 use crate::widget::Compositor;
@@ -263,6 +264,8 @@ enum Act {
     Performance,
     /// Off → Speed → Speed + place → Place (camweb `SpeedStamp`, `GpsStamp`).
     CycleStamp,
+    /// The language of the camera's screens, the next in [`Lang::ALL`]; at once.
+    CycleLanguage,
     /// A recorderd on/off setting (camweb `setting <id> ON|OFF`), applied at once.
     ToggleCam(&'static str),
 }
@@ -270,10 +273,10 @@ enum Act {
 /// The speed and place stamps cardv burns into the clips, in the order the key cycles them:
 /// the label and (`SpeedStamp`, `GpsStamp`).
 const STAMPS: [(&str, (bool, bool)); 4] = [
-    ("Off", (false, false)),
-    ("Speed", (true, false)),
-    ("Speed + place", (true, true)),
-    ("Place", (false, true)),
+    (tx("Off"), (false, false)),
+    (tx("Speed"), (true, false)),
+    (tx("Speed + place"), (true, true)),
+    (tx("Place"), (false, true)),
 ];
 
 /// What was saved (the SAVED signal and the trip tape).
@@ -367,7 +370,7 @@ pub struct Now {
 /// Keep the screen on this long after a key press while parked.
 const PARK_WAKE_MS: u64 = 30_000;
 /// The hazard screen's reason for `sd.state` `error`.
-const CARD_ERROR: &str = "Card error";
+const CARD_ERROR: &str = tx("Card error");
 /// Seconds the power key is held to switch the camera off (powerd `shutdown`).
 const POWER_OFF_HOLD_S: u32 = 3;
 /// Results such as "Paired with …".
@@ -535,6 +538,7 @@ impl Shell {
         settings: Settings,
         settings_path: Option<PathBuf>,
     ) -> Shell {
+        i18n::set(settings.language);
         Shell {
             status: Status::default(),
             df: DisplayFile::default(),
@@ -801,8 +805,8 @@ impl Shell {
         {
             self.note(format!("settings save {}: {e}", p.display()));
             self.message(
-                "NOT SAVED",
-                "The setting could not be saved.",
+                tr("NOT SAVED"),
+                tr("The setting could not be saved."),
                 &[],
                 Some(RESULT_MS),
             );
@@ -1053,7 +1057,7 @@ impl Shell {
                 }
             }
             "clip_saved" if ev["category"] == "Photo" => {
-                self.photo_note = Some(("saved", now.mono_ms + NOTE_MS));
+                self.photo_note = Some((tx("saved"), now.mono_ms + NOTE_MS));
             }
             "clip_saved" if ev["category"] == "Event" => {
                 let recent = self
@@ -1067,8 +1071,8 @@ impl Shell {
             }
             "power" if ev["change"] == "battery_low" => {
                 self.message(
-                    "BATTERY LOW",
-                    "The camera battery is low.",
+                    tr("BATTERY LOW"),
+                    tr("The camera battery is low."),
                     &[],
                     Some(RESULT_MS),
                 );
@@ -1138,8 +1142,8 @@ impl Shell {
             // camweb without the approval step: closing means a phone confirmed.
             self.close_pairing_screens();
             self.message(
-                "PAIRED",
-                "The phone can now use the camera.",
+                tr("PAIRED"),
+                tr("The phone can now use the camera."),
                 &[],
                 Some(RESULT_MS),
             );
@@ -1152,9 +1156,9 @@ impl Shell {
                 && was_state == "open"
             {
                 self.message(
-                    "CLOSED",
-                    "Pairing closed.",
-                    &["The code expired or there were too many tries."],
+                    tr("CLOSED"),
+                    tr("Pairing closed."),
+                    &[tr("The code expired or there were too many tries.")],
                     Some(RESULT_MS),
                 );
             }
@@ -1185,21 +1189,21 @@ impl Shell {
         let name = views::name(&a.client_name);
         match a.state.as_str() {
             "approved" => self.message(
-                "PAIRED",
+                tr("PAIRED"),
                 &format!("“{name}”"),
-                &["The phone can now use the camera."],
+                &[tr("The phone can now use the camera.")],
                 Some(RESULT_MS),
             ),
             "denied" => self.message(
-                "NOT PAIRED",
+                tr("NOT PAIRED"),
                 &format!("“{name}”"),
-                &["It was not allowed."],
+                &[tr("It was not allowed.")],
                 Some(RESULT_MS),
             ),
             _ => self.message(
-                "TIMED OUT",
-                "Nobody pressed a key in time.",
-                &["Pair again from the phone."],
+                tr("TIMED OUT"),
+                tr("Nobody pressed a key in time."),
+                &[tr("Pair again from the phone.")],
                 Some(RESULT_MS),
             ),
         }
@@ -1437,10 +1441,10 @@ impl Shell {
             return None;
         }
         match self.status.sd.as_ref().map(|s| s.state.as_str()) {
-            Some("missing") => return Some("No card"),
+            Some("missing") => return Some(tx("No card")),
             Some("error") => return Some(CARD_ERROR),
-            Some("full") => return Some("Card full"),
-            Some("needs_format") => return Some("Card needs formatting"),
+            Some("full") => return Some(tx("Card full")),
+            Some("needs_format") => return Some(tx("Card needs formatting")),
             _ => {}
         }
         // Parked, the recorder may rest on purpose (parking guard).
@@ -1448,8 +1452,8 @@ impl Shell {
             return None;
         }
         match self.status.recording.as_ref().map(|r| r.state.as_str()) {
-            Some("stopped") => Some("Recording stopped"),
-            Some("error") => Some("Recorder error"),
+            Some("stopped") => Some(tx("Recording stopped")),
+            Some("error") => Some(tx("Recorder error")),
             _ => None,
         }
     }
@@ -1727,13 +1731,13 @@ impl Shell {
     /// Why the rear viewer cannot show now, if it cannot (the PHOTO key's note).
     fn rear_refusal(&self) -> Option<&'static str> {
         if !self.rear_ok() {
-            Some("no rear signal")
+            Some(tx("no rear signal"))
         } else if self.rear_unsupported {
-            Some("not available yet")
+            Some(tx("not available yet"))
         } else if self.no_picture() {
-            Some("no live picture")
+            Some(tx("no live picture"))
         } else if self.live_off() {
-            Some("off for heat")
+            Some(tx("off for heat"))
         } else {
             None
         }
@@ -1787,9 +1791,9 @@ impl Shell {
             self.set_top(Screen::Aim { rear: false });
         }
         let why = if e == "unsupported" {
-            "not available yet"
+            tx("not available yet")
         } else {
-            "no picture"
+            tx("no picture")
         };
         self.rear_note = Some((why, self.now.mono_ms + NOTE_MS));
     }
@@ -1805,9 +1809,9 @@ impl Shell {
                 self.saved_signal(Saved::Mark);
             }
             Err(_) => self.message(
-                "NOT SAVED",
-                "The recorder did not answer.",
-                &["Recording goes on as before."],
+                tr("NOT SAVED"),
+                tr("The recorder did not answer."),
+                &[tr("Recording goes on as before.")],
                 Some(RESULT_MS),
             ),
         }
@@ -1836,8 +1840,8 @@ impl Shell {
 
     fn photo(&mut self) {
         let note = match self.call(Service::Recorderd, "photo") {
-            Ok(_) => "taking",
-            Err(_) => "failed",
+            Ok(_) => tx("taking"),
+            Err(_) => tx("failed"),
         };
         self.photo_note = Some((note, self.now.mono_ms + NOTE_MS));
     }
@@ -1847,8 +1851,8 @@ impl Shell {
         let cmd = if on { "mic off" } else { "mic on" };
         if self.call(Service::Recorderd, cmd).is_err() {
             self.message(
-                "NOT CHANGED",
-                "The recorder did not answer.",
+                tr("NOT CHANGED"),
+                tr("The recorder did not answer."),
                 &[],
                 Some(RESULT_MS),
             );
@@ -1880,31 +1884,32 @@ impl Shell {
         match answer {
             Ok(v) => {
                 let n = v["revoked"].as_u64().unwrap_or(0);
-                let line = format!(
-                    "{n} {} signed out.",
-                    if n == 1 {
-                        "phone or browser"
-                    } else {
-                        "phones and browsers"
-                    }
+                let line = trn(
+                    n,
+                    "{0} phone or browser signed out.",
+                    "{0} phones and browsers signed out.",
+                    &[],
                 );
                 self.stack.retain(|s| !matches!(s, Screen::Phones { .. }));
                 let wifi: &[&str] = if v["rotated"] == true {
-                    &["The Wi-Fi password changed.", "Pair each phone again."]
+                    &[
+                        tr("The Wi-Fi password changed."),
+                        tr("Pair each phone again."),
+                    ]
                 } else {
                     &[
-                        "The Wi-Fi password did not change.",
-                        "To change it, do Forget all again.",
+                        tr("The Wi-Fi password did not change."),
+                        tr("To change it, do Forget all again."),
                     ]
                 };
-                self.message("FORGOTTEN", &line, wifi, None);
+                self.message(tr("FORGOTTEN"), &line, wifi, None);
             }
             Err(e) => {
                 let e = views::untrusted(&e);
                 self.message(
-                    "FAILED",
-                    "Forget all did not finish. Try again.",
-                    &["The Wi-Fi password may not have changed.", &e],
+                    tr("FAILED"),
+                    tr("Forget all did not finish. Try again."),
+                    &[tr("The Wi-Fi password may not have changed."), &e],
                     None,
                 )
             }
@@ -1919,15 +1924,15 @@ impl Shell {
             Ok(_) => {
                 self.refresh_clients();
                 self.message(
-                    "REMOVED",
+                    tr("REMOVED"),
                     &format!("“{name}”"),
-                    &["It can no longer use the camera."],
+                    &[tr("It can no longer use the camera.")],
                     Some(RESULT_MS),
                 );
             }
             Err(e) => {
                 let e = views::untrusted(&e);
-                self.message("FAILED", "It could not be removed.", &[&e], None)
+                self.message(tr("FAILED"), tr("It could not be removed."), &[&e], None)
             }
         }
     }
@@ -2109,7 +2114,12 @@ impl Shell {
                 }
                 Err(e) => {
                     let e = views::untrusted(&e);
-                    self.message("NOT AVAILABLE", "Pairing did not open.", &[&e], None)
+                    self.message(
+                        tr("NOT AVAILABLE"),
+                        tr("Pairing did not open."),
+                        &[&e],
+                        None,
+                    )
                 }
             },
             Act::Wifi => self.push(Screen::Wifi {
@@ -2117,7 +2127,7 @@ impl Shell {
             }),
             Act::Phones => match self.fetch_clients() {
                 Some(items) => self.push(Screen::Phones { items, sel: 0 }),
-                None => self.message("NOT AVAILABLE", "camweb did not answer.", &[], None),
+                None => self.message(tr("NOT AVAILABLE"), tr("camweb did not answer."), &[], None),
             },
             Act::LoginOpen => match self.call(Service::Camweb, "login-open") {
                 Ok(_) => {
@@ -2128,8 +2138,8 @@ impl Shell {
                 Err(e) => {
                     let e = views::untrusted(&e);
                     self.message(
-                        "NOT AVAILABLE",
-                        "Browser sign-in did not open.",
+                        tr("NOT AVAILABLE"),
+                        tr("Browser sign-in did not open."),
                         &[&e],
                         None,
                     )
@@ -2146,6 +2156,12 @@ impl Shell {
                     .position(|v| *v == self.settings.driving_view)
                     .unwrap_or(0);
                 self.settings.driving_view = all[(i + 1) % all.len()];
+                self.save_settings();
+            }
+            Act::CycleLanguage => {
+                let all = Lang::ALL;
+                self.settings.language = all[(self.settings.language as usize + 1) % all.len()];
+                i18n::set(self.settings.language);
                 self.save_settings();
             }
             Act::CycleScreenOff => {
@@ -2207,8 +2223,8 @@ impl Shell {
     fn not_changed(&mut self, e: &str) {
         let e = views::untrusted(e);
         self.message(
-            "NOT CHANGED",
-            "The camera did not take the setting.",
+            tr("NOT CHANGED"),
+            tr("The camera did not take the setting."),
             &[&e],
             None,
         )
@@ -2227,8 +2243,8 @@ impl Shell {
             .is_err()
         {
             self.message(
-                "NOT AVAILABLE",
-                "The power service did not answer.",
+                tr("NOT AVAILABLE"),
+                tr("The power service did not answer."),
                 &[],
                 Some(RESULT_MS),
             );
@@ -2447,5 +2463,7 @@ fn clock_text(local_s: i64) -> Option<String> {
     })
 }
 
+#[cfg(test)]
+mod language_tests;
 #[cfg(test)]
 mod tests;

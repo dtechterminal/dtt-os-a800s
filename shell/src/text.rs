@@ -20,11 +20,26 @@ pub fn measure(font: Font, s: &str) -> i32 {
             x += d.kern(p, ch);
         }
         if let Some(g) = glyph(font, ch) {
-            x += g.adv + d.track;
+            x += g.adv + d.track(ch);
         }
         prev = Some(ch);
     }
     x.round() as i32
+}
+
+/// Whether `font` has a glyph for every character of `s`.
+pub fn covers(font: Font, s: &str) -> bool {
+    s.chars().all(|c| font.data().glyph(c).is_some())
+}
+
+/// How far the ink of `s` reaches above and below its baseline, both positive.
+pub fn ink(font: Font, s: &str) -> (i32, i32) {
+    s.chars()
+        .filter_map(|c| glyph(font, c))
+        .fold((0, 0), |(up, down), g| {
+            let (y0, h) = (i32::from(g.y0), i32::from(g.h));
+            (up.max(-y0), down.max(y0 + h))
+        })
 }
 
 /// Ascent and descent (positive) in pixels.
@@ -46,7 +61,7 @@ pub fn draw(c: &mut Canvas, font: Font, x: i32, baseline: i32, s: &str, color: R
     let d = font.data();
     let mut pen = x as f32;
     let mut prev: Option<char> = None;
-    for ch in s.chars() {
+    for ch in crate::i18n::visual(s).chars() {
         if let Some(p) = prev {
             pen += d.kern(p, ch);
         }
@@ -61,7 +76,7 @@ pub fn draw(c: &mut Canvas, font: Font, x: i32, baseline: i32, s: &str, color: R
                     color,
                 );
             }
-            pen += g.adv + d.track;
+            pen += g.adv + d.track(ch);
         }
         prev = Some(ch);
     }
@@ -117,7 +132,13 @@ pub fn sanitize(s: &str, max: usize) -> String {
     let out: String = s
         .chars()
         .filter(|c| !c.is_control())
-        .map(|c| if d.glyph(c).is_some() { c } else { '?' })
+        .map(|c| {
+            if d.glyph(c).is_some() && !crate::i18n::is_word(c) {
+                c
+            } else {
+                '?'
+            }
+        })
         .take(max)
         .collect();
     let t = out.trim().to_string();

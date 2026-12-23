@@ -23,6 +23,7 @@
 
 use crate::assets::{Font, Icon};
 use crate::gfx::{H, Rect, Rgba, W};
+use crate::i18n::{self, places, tr};
 use crate::text;
 use crate::widget::{Kind, Widget};
 
@@ -101,7 +102,7 @@ pub fn width_f(font: Font, s: &str) -> f32 {
             x += d.kern(p, ch);
         }
         if let Some(g) = d.glyph(ch).or_else(|| d.glyph('?')) {
-            x += g.adv + d.track;
+            x += g.adv + d.track(ch);
         }
         prev = Some(ch);
     }
@@ -122,8 +123,10 @@ pub fn run_at(out: &mut Vec<Widget>, font: Font, x: f32, base: i32, s: &str, col
     let d = font.data();
     let x = x.round() as i32;
     let w = width(font, s);
-    let asc = d.ascent.ceil() as i32 + 2;
-    let desc = (-d.descent).ceil() as i32 + 2;
+    // Hindi and Persian reach further than the Latin ascent and descent.
+    let (up, down) = text::ink(font, s);
+    let asc = (d.ascent.ceil() as i32 + 2).max(up);
+    let desc = ((-d.descent).ceil() as i32 + 2).max(down);
     out.push(Widget::new(
         Rect::new(x - 8, base - asc, w + 16, asc + desc),
         Kind::Run {
@@ -141,6 +144,44 @@ pub fn run_right(out: &mut Vec<Widget>, font: Font, right: f32, top: f32, s: &st
     run(out, font, right - width_f(font, s), top, s, color);
 }
 
+/// The first of `fonts` (a place's styles, the wanted one first) that can draw all of `s` within
+/// `room`. When none can, `s` shortened with an ellipsis: names and other data only, every fixed
+/// text fits in every language (`i18n` tests).
+pub fn fitted(fonts: &[Font], s: &str, room: i32) -> (Font, String) {
+    let able = |f: &&Font| text::covers(**f, s);
+    match fonts.iter().filter(able).find(|f| width(**f, s) <= room) {
+        Some(f) => (*f, s.to_string()),
+        None => {
+            let f = fonts.iter().rfind(able).unwrap_or(&fonts[0]);
+            (*f, fit(*f, s, room))
+        }
+    }
+}
+
+/// One line of text in the first of `fonts` it fits, on the baseline of the first, in a place
+/// `room` wide from `x`: at its left edge, or at its right edge in Persian. Returns the width.
+pub fn run_in(
+    out: &mut Vec<Widget>,
+    fonts: &[Font],
+    x: f32,
+    room: i32,
+    top: f32,
+    s: &str,
+    color: Rgba,
+) -> i32 {
+    let (f, s) = fitted(fonts, s, room);
+    let w = width(f, &s);
+    let x = if i18n::rtl() {
+        x + (room - w) as f32
+    } else {
+        x
+    };
+    if !s.is_empty() {
+        run_at(out, f, x, baseline(fonts[0], top), &s, color);
+    }
+    w
+}
+
 /// `s` shortened with an ellipsis so it fits `max_w` in `font`.
 pub fn fit(font: Font, s: &str, max_w: i32) -> String {
     text::fit(font, s, max_w)
@@ -153,7 +194,13 @@ pub fn sanitize(font: Font, s: &str, max: usize) -> String {
     let out: String = s
         .chars()
         .filter(|c| !c.is_control())
-        .map(|c| if d.glyph(c).is_some() { c } else { '?' })
+        .map(|c| {
+            if d.glyph(c).is_some() && !i18n::is_word(c) {
+                c
+            } else {
+                '?'
+            }
+        })
         .take(max)
         .collect();
     let t = out.trim().to_string();
@@ -339,10 +386,14 @@ pub fn band(out: &mut Vec<Widget>, b: &Band) {
             let base = baseline(Font::Num40, mid(40.0));
             let mut x = right_edge;
             for (i, (label, value)) in v.iter().enumerate().rev() {
-                x -= width_f(Font::Num40, value);
-                run_at(out, Font::Num40, x, base, value, WORDS);
-                x -= 10.0 + width_f(Font::Caps20, label);
-                run_at(out, Font::Caps20, x, base, label, QUIET);
+                let mut pair = [(Font::Num40, value, WORDS), (Font::Caps20, label, QUIET)];
+                if i18n::rtl() {
+                    pair.reverse();
+                }
+                for (n, (font, s, c)) in pair.into_iter().enumerate() {
+                    x -= width_f(font, s) + if n > 0 { 10.0 } else { 0.0 };
+                    run_at(out, font, x, base, s, c);
+                }
                 if i > 0 {
                     x -= 28.0;
                 }
@@ -359,8 +410,8 @@ pub fn band(out: &mut Vec<Widget>, b: &Band) {
     }
     if let Some((t, c)) = &b.title {
         let x = MARGIN as f32 + cw + 28.0;
-        let t = fit(Font::Caps22, t, title_room as i32);
-        run(out, Font::Caps22, x, mid(22.0), &t, *c);
+        let (f, t) = fitted(places::TITLE.fonts, t, title_room as i32);
+        run_at(out, f, x, baseline(Font::Caps22, mid(22.0)), &t, *c);
     }
 }
 
@@ -448,11 +499,12 @@ pub fn keys(out: &mut Vec<Widget>, k: &Keys, ground: KeysGround) {
         let Some(key) = key else { continue };
         let x = i as i32 * COL_W + 26;
         let (wc, sc, bar) = bar_colors(key.tone, on_video);
-        let word = fit(Font::Key50, &key.word, COL_W - 48);
-        run(out, Font::Key50, x as f32, (top + 14) as f32, &word, wc);
+        let (kx, room) = (x as f32, COL_W - 48);
+        let word = places::KEY.fonts;
+        run_in(out, word, kx, room, (top + 14) as f32, &key.word, wc);
         if let Some(s) = &key.sub {
-            let s = fit(Font::Sub20, s, COL_W - 48);
-            run(out, Font::Sub20, x as f32, (top + 14 + 56) as f32, &s, sc);
+            let sub = places::SUB.fonts;
+            run_in(out, sub, kx, room, (top + 14 + 56) as f32, s, sc);
         }
         if let Some(c) = bar {
             rect(out, Rect::new(x, H - 6, COL_W - 50, 6), c);
@@ -517,13 +569,34 @@ pub fn back(word: &str) -> Option<Column> {
 /// The font a column's value is drawn in, and the text: Value72 when it fits `max_w` (and has
 /// every glyph), else Lead40, else Line23 shortened with an ellipsis.
 pub fn value_fit(v: &str, max_w: i32) -> (Font, String) {
-    for f in [Font::Value72, Font::Lead40] {
-        let d = f.data();
-        if v.chars().all(|c| d.glyph(c).is_some()) && width(f, v) <= max_w {
-            return (f, v.to_string());
+    fitted(places::VALUE.fonts, v, max_w)
+}
+
+/// The lines a column's text takes: one, or more when it is too long for the column.
+pub(crate) fn column_lines(s: &str) -> Vec<String> {
+    let f = places::LINE.fonts[0];
+    if width(f, s) <= places::LINE.room {
+        return vec![s.to_string()];
+    }
+    let mut lines = text::wrap(f, s, places::LINE.room);
+    // A number stays with its unit.
+    for i in 1..lines.len() {
+        if let Some((head, n)) = lines[i - 1].rsplit_once(' ')
+            && n.ends_with(|c: char| c.is_ascii_digit())
+        {
+            let moved = (head.to_string(), format!("{n} {}", lines[i]));
+            if width(f, &moved.1) <= places::LINE.room {
+                (lines[i - 1], lines[i]) = moved;
+            }
         }
     }
-    (Font::Line23, fit(Font::Line23, v, max_w))
+    // A dot between two facts is not needed where the line breaks.
+    let trim = |l: String| {
+        l.trim_start_matches("· ")
+            .trim_end_matches(" ·")
+            .to_string()
+    };
+    lines.into_iter().map(trim).collect()
 }
 
 /// A menu: four full-height columns under the band (`Dots-Menu`, `Dots-Setting`).
@@ -551,23 +624,17 @@ pub fn columns(out: &mut Vec<Widget>, b: &Band, cols: &[Option<Column>; 4]) {
             let (w, _, b) = bar_colors(col.tone, false);
             (w, b)
         };
-        let word = fit(Font::Key50, &col.word, COL_W - 48);
-        run(out, Font::Key50, x, top, &word, wc);
+        let room = COL_W - 48;
+        run_in(out, places::KEY.fonts, x, room, top, &col.word, wc);
         let body_top = top + 50.0 + 22.0;
         match &col.body {
             Body::None => {}
             Body::Value(v) => {
                 // Value72 holds `2160p`; anything longer steps down so it never crosses into
                 // the next column (car test, 20 Dec 2026), shortened as a last resort.
-                let (font, v) = value_fit(v, COL_W - 48);
-                run(
-                    out,
-                    font,
-                    x,
-                    body_top,
-                    &v,
-                    if chosen { GROUND } else { WORDS },
-                );
+                let (font, v) = value_fit(v, room);
+                let c = if chosen { GROUND } else { WORDS };
+                run_in(out, &[font], x, room, body_top, &v, c);
             }
             Body::Lines(lines) | Body::Options(lines, _) => {
                 // Line23 at line-height 1.15: the line box is 26.45 high; 10 between lines.
@@ -579,16 +646,20 @@ pub fn columns(out: &mut Vec<Widget>, b: &Band, cols: &[Option<Column>; 4]) {
                     Body::Options(_, i) => Some(*i),
                     _ => chosen.then_some(0),
                 };
+                let mut t = body_top + half;
                 for (n, l) in lines.iter().enumerate() {
-                    let t = body_top + n as f32 * (lh + 10.0) + half;
                     let c = match (chosen, lead == Some(n)) {
                         (true, true) => GROUND,
                         (true, false) => RULE,
                         (false, true) => WORDS,
                         (false, false) => LINES,
                     };
-                    let l = fit(Font::Line23, l, COL_W - 48);
-                    run(out, Font::Line23, x, t, &l, c);
+                    // The lines of one item are set solid, 10 pixels before the next item.
+                    for l in column_lines(l) {
+                        run_in(out, places::LINE.fonts, x, room, t, &l, c);
+                        t += lh;
+                    }
+                    t += 10.0;
                 }
             }
         }
@@ -598,7 +669,8 @@ pub fn columns(out: &mut Vec<Widget>, b: &Band, cols: &[Option<Column>; 4]) {
             (None, None) => None,
         };
         if let Some((l, c)) = label {
-            run(out, Font::Caps20, x, (H - 26 - 20) as f32, l, c);
+            let top = (H - 26 - 20) as f32;
+            run_in(out, places::STATUS.fonts, x, room, top, l, c);
         }
         if let Some(c) = bar {
             rect(out, Rect::new(cx + 26, H - 6, COL_W - 50, 6), c);
@@ -675,7 +747,7 @@ fn rear_frame(out: &mut Vec<Widget>, inset: Rect) {
         Font::Caps16,
         (inset.x + 12) as f32,
         (inset.y + 7) as f32,
-        "REAR",
+        tr("REAR"),
         WORDS,
     );
 }
@@ -768,10 +840,10 @@ fn note(out: &mut Vec<Widget>, s: &str, c: Rgba) {
 }
 
 fn note_at(out: &mut Vec<Widget>, s: &str, c: Rgba, top: f32) {
-    let s = fit(Font::Caps26, s, W - 2 * MARGIN);
-    let w = width_f(Font::Caps26, &s);
+    let (f, s) = fitted(places::NOTE.fonts, s, W - 2 * MARGIN);
+    let x = (W as f32 - width_f(f, &s)) / 2.0;
     // CSS centres the box, whose width includes the trailing letter spacing.
-    run(out, Font::Caps26, (W as f32 - w) / 2.0, top, &s, c);
+    run_at(out, f, x, baseline(Font::Caps26, top), &s, c);
 }
 
 /// Clock view (`Dots-Moving`, `Dots-MovingNight`): the time with the two dots as its colon.
@@ -844,9 +916,9 @@ pub fn speedcam_badge_w(distance_m: u32) -> i32 {
 
 fn badge_text(distance_m: u32) -> (String, &'static str) {
     if distance_m >= 1000 {
-        ("1".into(), "KM")
+        ("1".into(), tr("KM"))
     } else {
-        (distance_m.to_string(), "M")
+        (distance_m.to_string(), tr("M"))
     }
 }
 
@@ -895,9 +967,10 @@ pub struct Trip {
 /// under the tape only when stopped (parked, the guard line is there).
 fn trip_block(out: &mut Vec<Widget>, t: &Trip, ends: bool) {
     if let Some(l) = &t.line {
-        run(out, Font::Caps20, 32.0, 104.0, "THIS TRIP", QUIET);
-        let l = fit(Font::Lead46, l, W - 2 * MARGIN);
-        run(out, Font::Lead46, 32.0, 134.0, &l, WORDS);
+        let room = W - 2 * MARGIN;
+        let label = places::LABEL.fonts;
+        run_in(out, label, 32.0, room, 104.0, tr("THIS TRIP"), QUIET);
+        run_in(out, places::TRIP.fonts, 32.0, room, 134.0, l, WORDS);
     }
     let Some((start_label, start)) = &t.start else {
         return;
@@ -922,7 +995,7 @@ fn trip_block(out: &mut Vec<Widget>, t: &Trip, ends: bool) {
     }
     if ends {
         run(out, Font::Caps20, 32.0, 300.0, start_label, QUIET);
-        run_right(out, Font::Caps20, 864.0, 300.0, "NOW", QUIET);
+        run_right(out, Font::Caps20, 864.0, 300.0, tr("NOW"), QUIET);
     }
 }
 
@@ -955,10 +1028,10 @@ pub fn stopped(v: &Stopped) -> Vec<Widget> {
     if v.live {
         let mut smalls = Vec::new();
         if let Some(c) = &v.card {
-            smalls.push(format!("CARD {c}"));
+            smalls.push(format!("{} {c}", tr("CARD")));
         }
         if let Some(h) = &v.heat {
-            smalls.push(format!("HEAT {h}"));
+            smalls.push(format!("{} {h}", tr("HEAT")));
         }
         band(
             &mut out,
@@ -986,10 +1059,10 @@ pub fn stopped(v: &Stopped) -> Vec<Widget> {
     } else {
         let mut stats = Vec::new();
         if let Some(c) = &v.card {
-            stats.push(("CARD".to_string(), c.clone()));
+            stats.push((tr("CARD").to_string(), c.clone()));
         }
         if let Some(h) = &v.heat {
-            stats.push(("HEAT".to_string(), h.clone()));
+            stats.push((tr("HEAT").to_string(), h.clone()));
         }
         band(
             &mut out,
@@ -997,7 +1070,8 @@ pub fn stopped(v: &Stopped) -> Vec<Widget> {
         );
         trip_block(&mut out, &v.trip, true);
         if let Some((n, c)) = &v.note {
-            run(&mut out, Font::Caps20, 32.0, 340.0, n, *c);
+            let room = W - 2 * MARGIN;
+            run_in(&mut out, places::LABEL.fonts, 32.0, room, 340.0, n, *c);
         }
         keys(&mut out, &v.keys, KeysGround::Black);
     }
@@ -1025,14 +1099,15 @@ pub struct Parked {
 pub fn parked(v: &Parked) -> Vec<Widget> {
     let mut out = Vec::new();
     let mut b = Band::new(&v.clock, v.cams, BandGround::Ruled);
-    b.title = Some(("PARKED".into(), QUIET));
+    b.title = Some((tr("PARKED").into(), QUIET));
     if let Some(r) = &v.right {
         b.right = Right::Big(r.clone(), WORDS);
     }
     band(&mut out, &b);
     trip_block(&mut out, &v.trip, false);
     if let Some(g) = &v.guard_line {
-        run(&mut out, Font::Line24, 32.0, 322.0, g, LINES);
+        let room = W - 2 * MARGIN;
+        run_in(&mut out, places::GUARD.fonts, 32.0, room, 322.0, g, LINES);
     }
     keys(&mut out, &v.keys, KeysGround::Black);
     out
@@ -1077,26 +1152,51 @@ pub fn start_check(v: &StartCheck) -> Vec<Widget> {
         b.right = Right::Big(d.clone(), QUIET);
     }
     band(&mut out, &b);
-    for (i, (word, value, cam)) in [("FRONT", &v.front, v.cams[0]), ("REAR", &v.rear, v.cams[1])]
-        .into_iter()
-        .enumerate()
+    for (i, (word, value, cam)) in [
+        (tr("FRONT"), &v.front, v.cams[0]),
+        (tr("REAR"), &v.rear, v.cams[1]),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let y = 94 + 76 * i as i32;
         dot(&mut out, 32, y + 6, 52, 7, cam);
-        run(&mut out, Font::Key64, 108.0, y as f32, word, WORDS);
-        run_right(&mut out, Font::Line28, 864.0, (y + 18) as f32, value, LINES);
+        let word = {
+            let (f, s) = fitted(places::CHECK_CAMERA.fonts, word, places::CHECK_CAMERA.room);
+            run_at(
+                &mut out,
+                f,
+                108.0,
+                baseline(Font::Key64, y as f32),
+                &s,
+                WORDS,
+            );
+            width(f, &s)
+        };
+        let room = 864 - 108 - word - 28;
+        let (f, value) = fitted(places::CHECK_STATE.fonts, value, room);
+        let base = baseline(Font::Line28, (y + 18) as f32);
+        let x = 864.0 - width_f(f, &value);
+        run_at(&mut out, f, x, base, &value, LINES);
     }
     rect(&mut out, Rect::new(32, 254, 832, 2), RULE);
     for (i, r) in v.rows.iter().take(3).enumerate() {
         let top = 278.0 + 36.0 * i as f32;
         // Baseline-aligned on the 26-pixel value.
         let base = baseline(Font::Line26, top);
-        run_at(&mut out, Font::Caps20, 32.0, base, &r.label, QUIET);
-        let val = fit(Font::Line26, &r.value, 832 - 152);
-        run_at(&mut out, Font::Line26, 184.0, base, &val, WORDS);
+        let (f, label) = fitted(places::CHECK_LABEL.fonts, &r.label, 144);
+        let (vf, val) = fitted(places::CHECK_VALUE.fonts, &r.value, 832 - 152);
+        let (lx, vx) = if i18n::rtl() {
+            (864 - width(f, &label), 864 - 152 - width(vf, &val))
+        } else {
+            (32, 184)
+        };
+        run_at(&mut out, f, lx as f32, base, &label, QUIET);
+        run_at(&mut out, vf, vx as f32, base, &val, WORDS);
     }
     rect(&mut out, Rect::new(0, 420, W, 2), RULE);
-    run(&mut out, Font::Lead30w, 32.0, 448.0, &v.footer, WORDS);
+    let footer = places::CHECK_FOOTER.fonts;
+    run_in(&mut out, footer, 32.0, 832, 448.0, &v.footer, WORDS);
     rect(&mut out, Rect::new(24, 506, 848, 6), WORDS);
     out
 }
@@ -1121,30 +1221,24 @@ pub struct Saved {
 fn banner(out: &mut Vec<Widget>, field: Rgba, ink: Rgba, word: &str, line: &str, body: &str) {
     rect(out, Rect::new(0, BANNER_Y, W, BANNER_H), field);
     let top = BANNER_Y as f32;
-    run(out, Font::Key50, MARGIN as f32, top + 20.0, word, ink);
-    let x = MARGIN as f32 + width_f(Font::Key50, word) + 28.0;
-    let room = W - MARGIN - x as i32;
-    run(
-        out,
-        Font::Lead30,
-        x,
-        top + 10.0,
-        &fit(Font::Lead30, line, room),
-        ink,
-    );
-    run(
-        out,
-        Font::Line24,
-        x,
-        top + 50.0,
-        &fit(Font::Line24, body, room),
-        ink,
-    );
+    let (f, word) = fitted(places::BANNER_WORD.fonts, word, places::BANNER_WORD.room);
+    let w = width_f(f, &word);
+    let room = W - MARGIN - (MARGIN as f32 + w + 28.0) as i32;
+    // The word first in reading order: on the right in Persian.
+    let (wx, x) = if i18n::rtl() {
+        ((W - MARGIN) as f32 - w, MARGIN as f32)
+    } else {
+        (MARGIN as f32, MARGIN as f32 + w + 28.0)
+    };
+    run_at(out, f, wx, baseline(Font::Key50, top + 20.0), &word, ink);
+    let (lines, bodies) = (places::BANNER_LINE.fonts, places::BANNER_BODY.fonts);
+    run_in(out, lines, x, room, top + 10.0, line, ink);
+    run_in(out, bodies, x, room, top + 50.0, body, ink);
 }
 
 /// SAVED, drawn over the screen's widgets.
 pub fn saved(out: &mut Vec<Widget>, v: &Saved) {
-    banner(out, WORDS, GROUND, "SAVED", &v.line, &v.body);
+    banner(out, WORDS, GROUND, tr("SAVED"), &v.line, &v.body);
 }
 
 /// HOT (`Dots-Heat`, as a banner): an amber strip under the band for 4 s, over whatever screen
@@ -1196,36 +1290,26 @@ pub fn hazard(v: &Hazard) -> Vec<Widget> {
     rect(&mut out, panel, GROUND);
     let clock = v.clock.as_ref().map(|(h, m)| (h.as_str(), m.as_str()));
     clock_group(&mut out, 52.0, 46.0, clock, v.cams, QUIET);
+    let room = places::HAZARD_BODY.room;
     if v.hot {
-        let word = fit(Font::Head164, &v.word, panel.w - 36);
-        run(&mut out, Font::Head164, 48.0, 122.0, &word, HEAT);
-        run(&mut out, Font::Lead36, 52.0, 302.0, &v.reason, WORDS);
-        for (i, l) in v.body.iter().take(2).enumerate() {
-            run(
-                &mut out,
-                Font::Line28,
-                52.0,
-                360.0 + 40.0 * i as f32,
-                l,
-                WORDS,
-            );
-        }
+        let (word, reason, body) = (places::HOT.fonts, places::HOT_REASON.fonts, 360.0);
+        run_in(&mut out, word, 48.0, panel.w - 36, 122.0, &v.word, HEAT);
+        run_in(&mut out, reason, 52.0, room, 302.0, &v.reason, WORDS);
+        hazard_body(&mut out, room, body, &v.body);
     } else {
-        let word = fit(Font::Head130, &v.word, panel.w - 36);
-        run(&mut out, Font::Head130, 48.0, 136.0, &word, WORDS);
-        run(&mut out, Font::Lead46b, 52.0, 282.0, &v.reason, HAZARD);
-        for (i, l) in v.body.iter().take(2).enumerate() {
-            run(
-                &mut out,
-                Font::Line28,
-                52.0,
-                352.0 + 40.0 * i as f32,
-                l,
-                WORDS,
-            );
-        }
+        let (word, reason, body) = (places::HAZARD.fonts, places::HAZARD_REASON.fonts, 352.0);
+        run_in(&mut out, word, 48.0, panel.w - 36, 136.0, &v.word, WORDS);
+        run_in(&mut out, reason, 52.0, room, 282.0, &v.reason, HAZARD);
+        hazard_body(&mut out, room, body, &v.body);
     }
     out
+}
+
+fn hazard_body(out: &mut Vec<Widget>, room: i32, top: f32, lines: &[String]) {
+    for (i, l) in lines.iter().take(2).enumerate() {
+        let top = top + 40.0 * i as f32;
+        run_in(out, places::HAZARD_BODY.fonts, 52.0, room, top, l, WORDS);
+    }
 }
 
 /// What sits under the band on a page (`Dots-Pair`, `Dots-Share`, and the prompts built the same
@@ -1267,16 +1351,16 @@ pub struct Page {
 pub fn page(v: &Page) -> Vec<Widget> {
     let mut out = Vec::new();
     band(&mut out, &v.band);
-    let (line_font, line_top, x, body_top, step) = match &v.lead {
-        Lead::None => (Font::Lead40, 104.0, 32.0, 160.0, 36.0),
+    let (line_place, line_top, x, body_top, step) = match &v.lead {
+        Lead::None => (places::PAGE_LINE, 104.0, 32.0, 160.0, 36.0),
         Lead::Code(c) => {
             run(&mut out, Font::Code200, 28.0, 92.0, c, WORDS);
-            (Font::Lead34, 288.0, 32.0, 336.0, 36.0)
+            (places::CODE_LINE, 288.0, 32.0, 336.0, 36.0)
         }
         Lead::Word(w) => {
-            let w = fit(Font::Head130, w, W - 2 * MARGIN);
-            run(&mut out, Font::Head130, 26.0, 92.0, &w, WORDS);
-            (Font::Lead40, 236.0, 32.0, 292.0, 36.0)
+            let word = places::PAGE_WORD.fonts;
+            run_in(&mut out, word, 26.0, W - 2 * MARGIN, 92.0, w, WORDS);
+            (places::PAGE_LINE, 236.0, 32.0, 292.0, 36.0)
         }
         Lead::Qr { payload, headline } => {
             out.push(Widget::new(
@@ -1286,23 +1370,21 @@ pub fn page(v: &Page) -> Vec<Widget> {
                     quiet: 20,
                 },
             ));
-            let h = fit(Font::Head84, headline, W - 328 - MARGIN);
-            run(&mut out, Font::Head84, 328.0, 102.0, &h, WORDS);
-            (Font::Lead30, 202.0, 330.0, 256.0, 36.0)
+            let (word, room) = (places::QR_WORD.fonts, W - 328 - MARGIN);
+            run_in(&mut out, word, 328.0, room, 102.0, headline, WORDS);
+            (places::QR_LINE, 202.0, 330.0, 256.0, 36.0)
         }
     };
     let room = W - x as i32 - MARGIN;
     if let Some(l) = &v.line {
-        let l = fit(line_font, l, room);
-        run(&mut out, line_font, x, line_top, &l, WORDS);
+        run_in(&mut out, line_place.fonts, x, room, line_top, l, WORDS);
     }
     for (i, l) in v.body.iter().enumerate() {
         let top = body_top + step * i as f32;
         if top + 26.0 > KEYS_Y as f32 - 8.0 {
             break;
         }
-        let l = fit(Font::Line26, l, room);
-        run(&mut out, Font::Line26, x, top, &l, LINES);
+        run_in(&mut out, places::PAGE_BODY.fonts, x, room, top, l, LINES);
     }
     keys(&mut out, &v.keys, KeysGround::Black);
     out
@@ -1377,14 +1459,9 @@ pub fn aim(v: &Aim) -> Vec<Widget> {
     }
     band(&mut out, &b);
     rect(&mut out, Rect::new(0, 340, W, 172), SEE);
-    run(
-        &mut out,
-        Font::Caps20,
-        32.0,
-        356.0,
-        "KEEP THE HORIZON BETWEEN THE LINES",
-        WORDS,
-    );
+    let horizon = tr("KEEP THE HORIZON BETWEEN THE LINES");
+    let label = places::LABEL.fonts;
+    run_in(&mut out, label, 32.0, W - 2 * MARGIN, 356.0, horizon, WORDS);
     keys(&mut out, &v.keys, KeysGround::Video);
     out
 }
@@ -1405,7 +1482,7 @@ pub struct RearView {
 pub fn rear_view(v: &RearView) -> Vec<Widget> {
     let mut out = Vec::new();
     let mut b = Band::new(&v.clock, v.cams, BandGround::See);
-    b.title = Some(("REAR".into(), WORDS));
+    b.title = Some((tr("REAR").into(), WORDS));
     band(&mut out, &b);
     rect(&mut out, Rect::new(0, KEYS_Y, W, H - KEYS_Y), SEE);
     keys(&mut out, &v.keys, KeysGround::Video);

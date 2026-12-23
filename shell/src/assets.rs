@@ -33,6 +33,17 @@ pub struct Kern {
     pub k: i16,
 }
 
+/// A kerning pair with a letter outside Latin-1.
+#[derive(Debug)]
+pub struct FarKern {
+    /// Left character.
+    pub a: u16,
+    /// Right character.
+    pub b: u16,
+    /// Adjustment in 1/64 pixels (usually negative).
+    pub k: i16,
+}
+
 /// One text style: a font file at one pixel size.
 #[derive(Debug)]
 pub struct FontData {
@@ -48,6 +59,8 @@ pub struct FontData {
     pub glyphs: &'static [Glyph],
     /// Kerning pairs, sorted by `(a, b)`.
     pub kerns: &'static [Kern],
+    /// Kerning pairs with other letters, as the translations have them, sorted by `(a, b)`.
+    pub far_kerns: &'static [FarKern],
 }
 
 /// One icon bitmap.
@@ -79,10 +92,25 @@ impl FontData {
             .map(|i| &self.glyphs[i])
     }
 
+    /// Letter spacing after `ch`: none after a shaped word.
+    pub fn track(&self, ch: char) -> f32 {
+        if crate::i18n::is_word(ch) {
+            0.0
+        } else {
+            self.track
+        }
+    }
+
     /// Kerning between two characters.
     pub fn kern(&self, a: char, b: char) -> f32 {
         let (Ok(a), Ok(b)) = (u8::try_from(a), u8::try_from(b)) else {
-            return 0.0;
+            let (Ok(a), Ok(b)) = (u16::try_from(a as u32), u16::try_from(b as u32)) else {
+                return 0.0;
+            };
+            return self
+                .far_kerns
+                .binary_search_by(|k| (k.a, k.b).cmp(&(a, b)))
+                .map_or(0.0, |i| f32::from(self.far_kerns[i].k) / 64.0);
         };
         self.kerns
             .binary_search_by(|k| (k.a, k.b).cmp(&(a, b)))

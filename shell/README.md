@@ -109,7 +109,7 @@ and a way back, values in large type, the setting in force white with `IN USE`.
 | Camera › More › On the video | Logo (the DTT OS mark on the clips, camweb `watermark on/off`) · Speed (Off → Speed → Speed + place → Place: camweb `setting SpeedStamp …` and `setting GpsStamp …`) · Timing (recorder switch boots only: recorderd's performance card on the front video, `setting burnin_performance ON\|OFF`, applied at once; `–` in cardv boots) · Back. cardv reads the logo only when it starts, and nothing restarts it within a boot (R4); the stamps go to cardv as `MenuSet` like any camweb setting, but whether cardv redraws them before its next start is not verified, so after either change the band says AT NEXT START. No Time column: cardv has no switch for the date on the video |
 | Parking | Guard · Start (delay) · More (Limit, Wire) · Back (powerd settings) |
 | Phone | Pair · Wi-Fi (name, hotspot, password on request, sign in a browser) · More (Phones, Web sign-in, Hold) · Back |
-| Device | Card (facts) · Screen (View, Sleep, Unit) · More (Power and heat · Timing · More: Aim, About) · Back |
+| Device | Card (facts) · Screen (View, Sleep, Unit) · More (Power and heat · Timing · More: Aim, About, Language) · Back |
 | Device › More › Timing | Performance mode (API.md §17): `src/perf.rs`, its own module in the Two dots fonts and palette (`perf::style`). Live speed with max, average and GPS rate (the speed, the running timer and the lap clock follow every live sample, below); test picker (three presets in the display unit first, one per key); the test screen (STOP / SLOW DOWN / SPEED UP / NO GPS / CALIBRATE in amber, READY in green, live speed in blue while timing with the timer in tenths, the result in tenths with its quality); lap timing (line, lap clock in tenths, delta to the reference, last and best); history (perfd `results`). Four state lights in the top bar: GPS quality, waiting, armed, timing (white after a result); errors and confirmations show in the top bar for 3 s. Keys: Live: Test · Laps · History (hold: reset max and average) · Back. Test: Arm/Cancel · Tests · – · Back (Back disarms). Laps: Set line · Start/Stop · – · Back |
 
 **Speed camera ahead** (speedcamd's `speedcam` feed, speedcam/README.md): while it reports a
@@ -225,7 +225,7 @@ Everything outside the process is behind two traits, `Display` (frame buffer) an
 | perfd | `/tmp/perfd.sock` (`--perfd`) | `subscribe live` (reconnects quietly every 2 s while perfd is stopped: it runs on demand); `hold shell 30` every 10 s while a Performance screen shows, `release shell` when it closes (the hold is what keeps an on-demand perfd running; it exits 120 s after the last one); when the hold finds no perfd, the supervisor's `{"op":"start","name":"perfd"}` (at most every 10 s) and the hold again every second until it answers; `arm`, `cancel`, `line set`, `lap start\|stop`, `speed reset`, `results 8` | `performance` section, `sample` lines (speed, timer and lap drawn at once on the Live, Test and Laps views; the rest once a second), `performance_result` events (CONTRACTS "perfd socket") |
 | speedcamd | `/tmp/speedcam.sock` (`--speedcam`) | `subscribe` | `speedcam` section {`enabled`, `cameras`, `voice`, `gps`, `alert` {`distance_m`, `type`, `limit_kmh`} or null} (CONTRACTS "Speed cameras") |
 | Settings | `/data/shell.json` | read/write (atomic) | below |
-| Shell socket | `/tmp/shell.sock` (`--socket`; the image: `/run/dtt/shell.sock`, mode 0660, group `dtt-ctl`) | serves | `settings` → `{"ok":true,"values":{"driving_view","driving_keys"}}`, `setting <id> <value>` → `{"ok":true}` or `{"ok":false,"error":"unknown_setting"\|"invalid_value"\|"internal"}`, saved and on the screen at once (`src/shell/remote.rs`). camweb forwards the app's *Camera screen* settings here, so this file keeps one writer. Polled with the keys and feeds; a client has 200 ms to send its line |
+| Shell socket | `/tmp/shell.sock` (`--socket`; the image: `/run/dtt/shell.sock`, mode 0660, group `dtt-ctl`) | serves | `settings` → `{"ok":true,"values":{"driving_view","driving_keys","language"}}`, `setting <id> <value>` → `{"ok":true}` or `{"ok":false,"error":"unknown_setting"\|"invalid_value"\|"internal"}`, saved and on the screen at once (`src/shell/remote.rs`). camweb forwards the app's *Camera screen* settings here, so this file keeps one writer. Polled with the keys and feeds; a client has 200 ms to send its line |
 
 **Leaving the screen.** `shell run` clears the overlay (zeros over `/dev/fb0`, both pages: cardv's live view alone) on every way out: an error return, a panic (hook), SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE (in the handler, then the default action) and SIGTERM, SIGINT or SIGHUP (the loop stops, then the process ends by that signal as before). Only SIGKILL leaves the last frame; the next start draws over it. So `dtt-ui` `exec`s the shell (os/README.md "Fail-safe"). Tests: `tests/overlay_exit.rs`.
 
@@ -264,9 +264,62 @@ and runs as its own process and supervisor service (`shell stockbridge`).
 
 Settings (`/data/shell.json`): `driving_view` (`live`/`speed`/`clock`/`off`; files with the old
 `full`/`minimal` read as `live`/`speed`; also from the app), `driving_keys` (`hidden`/`shown`,
-from the app only; files without it read as `hidden`), `screen_off_s`, `speed_unit`
+from the app only; files without it read as `hidden`), `language` ("Languages"; also from
+the app; `en` by default and for a value this version does not know), `screen_off_s`, `speed_unit`
 (`kmh`/`mph`), `forget_all_hold` (S10, **false**), `forget_all_key` (`k3`), `keymap`
 (`[[code, "k1"], …]`), `backlight` (path of a `brightness` file for `screen_dim`, none by default).
+
+## Languages
+
+English, Hindi, Spanish, Brazilian Portuguese, Russian, Turkish, Polish and Persian, the app's
+list: *Device › More › More › Language* (each press the next one) or the setting `language` (shell
+socket, camweb, the app). It applies at once. The boot screen, the watermark and the MISC pictures
+stay as they are.
+
+**In code** the English text is the key (`src/i18n.rs`):
+
+```rust
+use crate::i18n::{places, tr, trf, trn, tx};
+tr("PHOTO")                                      // &'static str
+trf("Card {0}%", &[&62])                         // values
+trn(n, "{0} try left", "{0} tries left", &[])    // plurals; {0} is n
+const WHY: &str = tx("no picture");              // marks a text that tr() gets later
+tr("STOP@lap")                                   // one English word, two translations: only STOP shows
+let (font, text) = dots::fitted(places::LINE.fonts, tr("Card"), room); // or dots::run_in
+```
+
+**A new text** goes into `i18n/*.txt` (a new screen may bring its own file; all are read), with the
+places it shows at and an example of its widest values, then the seven translations:
+
+```text
+== Card {0}%
+@ line 100
+hi …
+es …
+```
+
+A place (`i18n/places.txt`) is a width in pixels, a number of lines and the text styles to try
+there, the wanted one first: a translation that does not fit takes the next, smaller one. A text not
+in the files shows in English, and `cargo test -p shell` fails on it. The tests check that every
+text has every language, the same values and the right plural forms, that it fits its places, and
+that every screen of both simulator scripts, in every language, has all its characters, shortens
+nothing and lays no text over another. See one with
+`shell-sim SCRIPT OUTDIR --settings '{"language":"ru"}'`; a few are in [`screens/languages/`](screens/languages/).
+
+**Characters.** build.rs renders for each style just the characters its texts need, plus the whole
+Polish, Turkish and Russian alphabets in the styles that show names (`build_i18n.rs`). So a value
+that is not an example's kind (letters where the example has digits) needs its own place line.
+Hindi and Persian are shaped at build time, each syllable or letter form as one glyph under a
+private-use character; the camera draws them like any other character. Persian lines are put in drawing order as they
+are drawn (`i18n::visual`) and sit at the right edge of their place; the keys and columns keep
+their places, because the keys under them do. Digits are Latin in every language, and speed and
+size units stay km/h and GB except in Russian.
+
+**Costs** (24 Dec 2026, the camera's release build with powerd, before and after): the binary grows
+from 1,770,628 to 2,926,300 bytes, 1,155,672 more in RAM (the root file system is a ramfs), and by
+468,642 bytes gzipped in the slot. Of the added bitmaps Hindi takes about 400 KB, Persian 220 KB,
+Russian 180 KB, the Latin languages 80 KB. The heap and the work per frame do not change with the
+language: a text is one hash and one binary search over about 440 keys.
 
 ## S10: hold to forget all
 
@@ -318,7 +371,14 @@ Budget: 8 MB (PLAN §7). Expected on the camera: heap about 1.8 MiB plus the tou
   `app/phone/src/main/res/font/google_sans_flex.ttf`, from Google Fonts), OFL-1.1
   (`assets/fonts/OFL-GoogleSansFlex.txt`), the camera's typeface; opsz, wdth and wght stay
   variable. Subset with fontTools 4.69.1 `Subsetter`: U+0020-007E, U+00A0-00FF,
-  U+2013/2014/2018/2019/201C/201D/2022/2026/2039/203A/2212, `kern` and `tnum` kept, no hinting.
+  U+2013/2014/2018/2019/201C/201D/2022/2026/2039/203A/2212 and the Polish and Turkish letters,
+  `kern` and `tnum` kept, no hinting.
+- `assets/fonts/RobotoFlex-cyrillic.ttf` (Roboto Flex 3.200, Russian), `NotoSansDevanagari-dtt.ttf`
+  (Noto Sans Devanagari 2.007, Hindi) and `Vazirmatn-dtt.ttf` (Vazirmatn 33.003, Persian): from
+  `google/fonts` at commit `ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9` (24 Dec 2026), all OFL-1.1
+  without reserved font names (`assets/fonts/OFL-{RobotoFlex,NotoSansDevanagari,Vazirmatn}.txt`).
+  Subset with fontTools 4.69.1 by `assets/fonts/subset.py`, which also makes the Google Sans Flex
+  one. Only build.rs reads the font files; the camera gets the bitmaps.
 - `assets/fonts/Roboto-{Medium,Bold}-subset.ttf` (boot screen and MISC pictures): Roboto 2.138 (`googlefonts/roboto` release
   v2.138, `roboto-unhinted.zip`), Apache-2.0 (`assets/fonts/LICENSE`). Subset with fontTools 4.69.1:
   `pyftsubset Roboto-X.ttf --unicodes="U+0020-007E,U+00A0-00FF,U+2013,U+2014,U+2018,U+2019,U+201C,U+201D,U+2022,U+2026,U+2212" --layout-features=kern --no-hinting --desubroutinize`.
@@ -346,6 +406,7 @@ pre-rendered glyphs · `src/widget.rs` widgets and the damage-tracking composito
 pictures · `src/shell.rs` navigation, keys, redraw policy, traits · `src/shell/views.rs` state to
 screens · `src/gallery.rs` the boards with their sample values (simulator only) ·
 `src/input.rs` short/long/hold gestures · `src/model.rs` status sections, display file, settings · `src/shell/remote.rs` the shell socket's commands ·
+`src/i18n.rs` the user's language, `i18n/` its texts ·
 `src/device.rs` frame buffer, evdev, sockets, main loop · `src/sim.rs` fakes, script runner,
 bench · `src/png_out.rs` simulator PNGs and the U-Boot logo · `src/jpeg.rs` baseline JPEG
 encoder for that logo (simulator only, T.81 Annex K tables) · `src/perf.rs` Performance screens
@@ -400,8 +461,10 @@ own (G2's MI_DISP work) before they are seen.
 
 ## Limitations
 
-- Client names outside Latin-1 show as `?` (only a Latin-1 subset is built in; the large styles
-  carry fewer characters, and anything they cannot draw is `?` too).
+- Names of phones and networks show Latin-1, Polish, Turkish and Russian letters. Anything else
+  shows as `?`, Hindi and Persian letters too: those need shaping, which only build.rs does
+  ("Languages").
+- Error details from other services (the last line of a FAILED page) stay English.
 - The QR payload in the simulator is illustrative; camweb defines the real one.
 - `wifi-details`: when neither camweb nor the netd feed answers, the passphrase shows "Not available".
 - recorderd and netd sockets are proposals; in Phase 1 stockbridge serves them, otherwise both

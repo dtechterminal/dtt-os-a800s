@@ -11,6 +11,7 @@ pub mod dots;
 #[cfg(feature = "sim")]
 pub mod gallery;
 pub mod gfx;
+pub mod i18n;
 pub mod input;
 #[cfg(feature = "sim")]
 pub mod jpeg;
