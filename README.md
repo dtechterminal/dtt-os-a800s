@@ -66,9 +66,9 @@ record, and little else. DTT OS keeps the 4K front and 1080p rear recording and 
 
 | | Stock (2.2.31ww) | DTT OS | |
 |---|---|---|:-:|
-| **Recording** | 4K front, 1080p rear | The same, from our own open recorder | 🟡 |
+| **Recording** | 4K front, 1080p rear | The same; 1.0.0 uses the stock recorder, our own open one follows | 🟡 |
 | **Rear camera** | – | Nothing in DTT OS switches it off: not heat, not a full card, not parking | ✅ |
-| **Proof of an event** | Event clips | Event clips hashed as they are written and signed by the camera, so an edit shows | 🟡 |
+| **Proof of an event** | Event clips | Event clips hashed as they are written and signed by the camera, so an edit shows (needs our recorder: not in use in 1.0.0) | 🟡 |
 | **On your clips** | 70mai's logo above the date | The DTT OS mark or none; speed and place if you want them | ✅ |
 | **Camera screen** | The stock menus | Live, Speed, Clock or Off while driving; any key saves the moment | ✅ |
 | **Live view** | In the 70mai app | In our app, with picture-in-picture; the phone keeps its own internet | ✅ |
@@ -243,8 +243,11 @@ says how they are made.
 ## Install
 
 > [!NOTE]
-> **Version 1.0.0 is the first public release.** Read [Status](#status) before you install it: some
-> parts have run only on our own camera, and some only in simulation.
+> **Version 1.0.0 is the first public release, and it records with the stock recorder.** Our own
+> recorder is in the image but can't be switched on from the app or the camera yet; it becomes the
+> default once its road checks are done. Until then, signed event clips and whatever else needs our
+> recorder don't apply. Read [Status](#status) too: some parts have run only on our own camera, and
+> some only in simulation.
 
 Two parts: DTT OS goes onto the camera **by SD card**, and the app onto your phone. The app then keeps
 itself up to date from this repository's [GitHub Releases](https://github.com/dtechterminal/dtt-os-a800s/releases).
@@ -383,7 +386,7 @@ Each component's own README states its status, how to build and test it, and the
 | Part | State |
 |---|---|
 | Camera system | Runs on our test camera every day: our init, Wi-Fi, API, screen, power and heat |
-| `recorderd` | Records front 4K and rear 1080p on our test camera. The drive of 20 December had choppy clips; the causes are fixed and a second drive is due. The images still start with the stock recorder unless it is switched on |
+| `recorderd` | Records front 4K and rear 1080p on our test camera. The drive of 20 December had choppy clips; the causes are fixed and a second drive is due. Release 1.0.0 records with the stock recorder |
 | Android app | Runs on a phone (Galaxy S23 Ultra) with a real camera |
 | Android Auto | Ran in a real car on 20 December, with choppy video. The causes are fixed and a second drive is due |
 | Performance | 10 GPS positions a second measured on the camera; runs against a reference on the road are still to do |
