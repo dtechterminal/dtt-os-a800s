@@ -1,0 +1,16 @@
+{
+ "No camera link": "Нет связи с регистратором",
+ "No clip {0}.": "Нет ролика {0}.",
+ "No device key from pairing to verify the clips with": "Нет ключа устройства, полученного при привязке, чтобы проверить ролики",
+ "No key for signed calls": "Нет ключа для подписанных запросов",
+ "Only event and marked clips carry proof.": "Подтверждение подлинности есть только у роликов событий и отмеченных роликов.",
+ "Request signing failed ({0})": "Не удалось подписать запрос ({0})",
+ "The camera did not answer in time": "Регистратор не ответил вовремя",
+ "The camera did not finish checking the package": "Регистратор не закончил проверку пакета",
+ "The camera link was closed": "Связь с регистратором закрыта",
+ "The camera refused the package": "Регистратор не принял пакет",
+ "The download was stopped": "Скачивание остановлено",
+ "The package on the phone does not match its SHA-256": "Пакет на телефоне не совпадает со своим SHA-256",
+ "The upload was stopped": "Отправка остановлена",
+ "Unknown pairing session": "Неизвестный сеанс привязки"
+}

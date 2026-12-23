@@ -1,0 +1,18 @@
+{
+ "Clip downloads": "Скачивание роликов",
+ "Not saved: the connection to the camera dropped": "Не сохранено: пропала связь с регистратором",
+ "Paused while the camera records": "На паузе, пока регистратор пишет",
+ "Progress while clips are saved from the camera, and the result.": "Ход сохранения роликов с регистратора и его результат.",
+ "Save cancelled": "Сохранение отменено",
+ "Save failed ({0})": "Не удалось сохранить ({0})",
+ "Saved {0} file to the gallery||Saved {0} files to the gallery": "{0} файл сохранён в галерею||{0} файла сохранено в галерею||{0} файлов сохранено в галерею",
+ "Saved {0} file to the phone||Saved {0} files to the phone": "{0} файл сохранён на телефон||{0} файла сохранено на телефон||{0} файлов сохранено на телефон",
+ "Saving clips": "Ролики сохраняются",
+ "Saving front": "Сохраняем: передняя",
+ "Saving in the background. You can leave the app: the notification shows the progress.": "Сохраняем в фоне. Можно выйти из приложения: ход виден в уведомлении.",
+ "Saving rear": "Сохраняем: задняя",
+ "Saving to the gallery": "Сохраняется в галерею",
+ "Saving to the phone": "Сохраняется на телефон",
+ "Starting…": "Начинаем…",
+ "Waiting for the camera to come back": "Ждём, пока регистратор снова будет на связи"
+}
