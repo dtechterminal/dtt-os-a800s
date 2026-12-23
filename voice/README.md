@@ -70,6 +70,49 @@ Licences (checked 20 Dec 2026): the Kokoro-82M weights are Apache-2.0 (model car
 (GPL-3.0) as its fallback phonemiser at render time only: nothing of it is in the clips, the repo
 or the camera.
 
+## Driving prompts: clip ids
+
+What speedcamd, and turn-by-turn guidance, can say. All of it is in **one pack per language**, the
+*driving pack* (`voicegen --set speedcam`, `voice/packs/speedcam-<lang>.dttvoice`): the app pushes
+it with `PUT /api/v1/speedcams/voice`, the camera keeps it as `/data/speedcams/voice.dttvoice`. So
+there is one language choice, one upload and one file for the speed cameras, the two warnings and
+the guidance. The prompt pack (`catalog.toml`) is another pack and has none of these.
+
+The 45 `sc_*` ids are required (`dtt_core::speedcams::VOICE_CLIPS`), as before. The ids below are
+**optional** for the camera (`dtt_core::voicepack::DRIVING_EXTRA_CLIPS`): firmware from before them
+takes the pack and ignores them, and a camera with an older pack does not have them, so **ask the
+pack before you say one** (`Voice::render` gives `None`) and fall back to a chime or silence.
+
+| Id | English |
+|---|---|
+| `overspeed` | Watch your speed. |
+| `rest_reminder` | You have been driving for a long time. Please take a break. |
+| `nav_in_<metres>`: 50, 100, 150, 200, 250, 300, 400, 500, 600, 700, 800, 900, 1000, 1500, 2000, 3000, 5000, 10000 | In three hundred metres, / In one and a half kilometres, |
+| `nav_left`, `nav_right` | turn left. |
+| `nav_slight_left`, `nav_slight_right` | turn slightly left. |
+| `nav_sharp_left`, `nav_sharp_right` | turn sharply left. |
+| `nav_keep_left`, `nav_keep_right` | keep left. |
+| `nav_exit` | take the exit. |
+| `nav_roundabout_1` … `nav_roundabout_8` | at the roundabout, take the first exit. |
+| `nav_roundabout` | enter the roundabout. (exit unknown, or above 8) |
+| `nav_uturn` | make a U-turn. |
+| `nav_continue` | continue straight. |
+| `nav_arriving` | you will reach your destination. (after a distance) |
+| `nav_arrive` | You have arrived. (on its own) |
+| `nav_rerouted` | Route recalculated. (on its own) |
+| `nav_then` | then |
+
+**Joining**, the same in every language, so guidance needs no `order`:
+
+```text
+[nav_in_<metres>] <manoeuvre> [nav_then [nav_in_<metres>] <manoeuvre>]
+"In three hundred metres," "turn left." "then" "at the roundabout, take the second exit."
+```
+
+A manoeuvre is any of `nav_left` … `nav_arriving`. Pick the nearest distance that is in the list;
+there is no clip for others. The words for numbers, cases and plurals are inside the clips, never
+put together from digits.
+
 ## Making the clips
 
 `tools/voicegen` renders only the clips whose text or voice changed. It runs on a computer, never on the camera.
