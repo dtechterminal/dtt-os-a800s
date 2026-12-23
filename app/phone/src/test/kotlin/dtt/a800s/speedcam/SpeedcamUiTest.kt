@@ -90,11 +90,16 @@ class SpeedcamUiTest {
     fun theCamerasSpeedcamSettings() {
         val specs = dtt.a800s.camera.fake.FakeData(Instant.ofEpochMilli(now), zone).schema
         assertEquals(
-            listOf("speedcam_alerts", "speedcam_volume", "speedcam_speak_when_speaker_off", "speedcam_types"),
+            listOf(
+                "speedcam_alerts", "speedcam_volume", "speedcam_speak_when_speaker_off", "speedcam_types",
+                "speedcam_overspeed", "speedcam_overspeed_tolerance", "speedcam_rest_reminder",
+            ),
             specs.filter { SpeedcamSettings.owns(it.id) }.map { it.id },
         )
         assertTrue(SpeedcamSettings.isLevel(specs.first { it.id == "speedcam_volume" }), "0…100 in tens is a slider")
+        assertTrue(SpeedcamSettings.isLevel(specs.first { it.id == "speedcam_overspeed_tolerance" }))
         assertFalse(SpeedcamSettings.isLevel(specs.first { it.id == "speedcam_types" }))
+        assertFalse(SpeedcamSettings.isLevel(specs.first { it.id == "speedcam_rest_reminder" }), "Off is not a number")
         assertFalse(SpeedcamSettings.isLevel(specs.first { it.id == "ScreenTimeout" }), "30, 60, 300, 0 is not rising")
     }
 

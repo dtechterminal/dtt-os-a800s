@@ -17,15 +17,16 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::assets::Font;
+use crate::dots;
 use crate::gfx::{Rect, Rgba, W};
+use crate::i18n::{self, Lang, Place, places, tr, trf, trn, tx};
 use crate::model::{Key, SpeedUnit};
 use crate::text;
 use crate::widget::{Align, Kind, Widget};
 
 /// Fonts and colours of the Performance screens (the only place they are chosen).
 pub mod style {
-    use super::{Font, Rgba};
-    use crate::dots;
+    use super::{Font, Rgba, dots};
 
     // Colours: the Two dots palette (`crate::dots`), plus the three state colours of API.md
     // §17.4, snapped to three-digit hex so they sit exactly on ARGB4444.
@@ -87,9 +88,9 @@ impl Test {
     /// `0–100 km/h`.
     pub fn label(&self) -> String {
         let (f, u) = if self.unit.as_deref() == Some("mph") {
-            (0.44704, "mph")
+            (0.44704, tr("mph"))
         } else {
-            (1.0 / 3.6, "km/h")
+            (1.0 / 3.6, tr("km/h"))
         };
         format!(
             "{}–{} {u}",
@@ -375,14 +376,14 @@ pub type PresetChoice = (&'static str, &'static str, &'static str, &'static str)
 pub fn presets(unit: SpeedUnit) -> [PresetChoice; 3] {
     match unit {
         SpeedUnit::Kmh => [
-            ("0_100_kmh", "0–100", "km/h", "Acceleration"),
-            ("100_0_kmh", "100–0", "km/h", "Braking"),
-            ("0_60_mph", "0–60", "mph", "Acceleration"),
+            ("0_100_kmh", "0–100", tx("km/h"), tx("Acceleration")),
+            ("100_0_kmh", "100–0", tx("km/h"), tx("Braking")),
+            ("0_60_mph", "0–60", tx("mph"), tx("Acceleration")),
         ],
         SpeedUnit::Mph => [
-            ("0_60_mph", "0–60", "mph", "Acceleration"),
-            ("60_0_mph", "60–0", "mph", "Braking"),
-            ("0_100_kmh", "0–100", "km/h", "Acceleration"),
+            ("0_60_mph", "0–60", tx("mph"), tx("Acceleration")),
+            ("60_0_mph", "60–0", tx("mph"), tx("Braking")),
+            ("0_100_kmh", "0–100", tx("km/h"), tx("Acceleration")),
         ],
     }
 }
@@ -390,13 +391,13 @@ pub fn presets(unit: SpeedUnit) -> [PresetChoice; 3] {
 /// Short text for a perfd error code.
 pub fn error_text(code: &str) -> &'static str {
     match code {
-        "no_fix" => "No GPS fix yet",
-        "no_heading" => "Drive a little first",
-        "no_line" => "Set the start line first",
-        "no_session" => "No lap session",
-        "busy" => "Stop the lap session first",
-        "heat" => "Too hot for tests",
-        _ => "Performance not available",
+        "no_fix" => tx("No GPS fix yet"),
+        "no_heading" => tx("Drive a little first"),
+        "no_line" => tx("Set the start line first"),
+        "no_session" => tx("No lap session"),
+        "busy" => tx("Stop the lap session first"),
+        "heat" => tx("Too hot for tests"),
+        _ => tx("Performance not available"),
     }
 }
 
@@ -413,7 +414,9 @@ pub fn on_key(view: &View, key: Key, long: bool, m: &Model, unit: SpeedUnit) -> 
     match (view, key) {
         (View::Live, Key::K1) => vec![Effect::Push(View::Pick)],
         (View::Live, Key::K2) => vec![Effect::Push(View::Laps)],
-        (View::Live, Key::K3) if long => vec![send("speed reset", Some("Max and average reset"))],
+        (View::Live, Key::K3) if long => {
+            vec![send("speed reset", Some(tx("Max and average reset")))]
+        }
         (View::Live, Key::K3) => vec![Effect::History],
         (View::Pick, Key::K1 | Key::K2 | Key::K3) => {
             let i = match key {
@@ -432,7 +435,7 @@ pub fn on_key(view: &View, key: Key, long: bool, m: &Model, unit: SpeedUnit) -> 
         (View::Test, Key::K2) => vec![send("cancel", None), Effect::Replace(View::Pick)],
         // Leaving the test screen disarms it, so nothing locks clips unseen.
         (View::Test, Key::K4) => vec![send("cancel", None), Effect::Pop],
-        (View::Laps, Key::K1) => vec![send("line set", Some("Start line set"))],
+        (View::Laps, Key::K1) => vec![send("line set", Some(tx("Start line set")))],
         (View::Laps, Key::K2) => {
             let on = m
                 .section
@@ -441,7 +444,7 @@ pub fn on_key(view: &View, key: Key, long: bool, m: &Model, unit: SpeedUnit) -> 
                 .and_then(|l| l.state.as_deref())
                 .is_some_and(|s| s != "off");
             if on {
-                vec![send("lap stop", Some("Session saved"))]
+                vec![send("lap stop", Some(tx("Session saved")))]
             } else {
                 vec![send("lap start", None)]
             }
@@ -471,7 +474,24 @@ const KEYS_Y: i32 = 440;
 const COL: i32 = W / 4;
 const PAD: i32 = 32;
 
+/// One line at the style's place ([`style`]'s font first, smaller ones where a translation is
+/// too long), at the right edge instead of the left in Persian.
+fn text_in(out: &mut Vec<Widget>, r: Rect, p: Place, color: Rgba, s: &str, align: Align) {
+    let (font, s) = dots::fitted(p.fonts, s, r.w);
+    let align = match align {
+        Align::Left if i18n::rtl() => Align::Right,
+        a => a,
+    };
+    text_w(out, r, font, color, &s, align);
+}
+
 fn text_w(out: &mut Vec<Widget>, r: Rect, font: Font, color: Rgba, s: &str, align: Align) {
+    // The widget must hold all the ink (it is what a redraw clears): accents and tails may reach
+    // out of a line made for capitals. Grown evenly, the baseline stays.
+    let (up, down) = text::ink(font, s);
+    let base = (r.h + text::cap_height(font)) / 2;
+    let d = (up - base).max(base + down - r.h).max(0);
+    let r = Rect::new(r.x, r.y - d, r.w, r.h + 2 * d);
     out.push(Widget::new(
         r,
         Kind::Text {
@@ -497,8 +517,8 @@ fn speed_text(mps: f64, unit: SpeedUnit) -> String {
 
 fn unit_text(unit: SpeedUnit) -> &'static str {
     match unit {
-        SpeedUnit::Kmh => "KM/H",
-        SpeedUnit::Mph => "MPH",
+        SpeedUnit::Kmh => tr("KM/H"),
+        SpeedUnit::Mph => tr("MPH"),
     }
 }
 
@@ -609,18 +629,13 @@ fn top_bar(out: &mut Vec<Widget>, clock: Option<&str>, title: &str, note: Option
         x += mw + 28;
     }
     let (t, c) = match note {
-        Some(n) => (n.to_string(), style::AMBER),
-        None => (title.to_uppercase(), style::MUTED),
+        Some(n) => (n, style::AMBER),
+        None => (title, style::MUTED),
     };
     let lights_x = W - PAD - 4 * 30 + 10;
-    text_w(
-        out,
-        Rect::new(x, 0, lights_x - x - 16, TOP_H),
-        style::LABEL,
-        c,
-        &text::fit(style::LABEL, &t, lights_x - x - 16),
-        Align::Left,
-    );
+    let (font, t) = dots::fitted(places::PERF_TITLE.fonts, t, lights_x - x - 16);
+    let r = Rect::new(x, 0, lights_x - x - 16, TOP_H);
+    text_w(out, r, font, c, &t, Align::Left);
     for (i, col) in lights(m).iter().enumerate() {
         out.push(Widget::new(
             Rect::new(lights_x + i as i32 * 30, 26, 20, 20),
@@ -639,14 +654,8 @@ fn keys(out: &mut Vec<Widget>, labels: [&str; 4]) {
         let x = i as i32 * COL;
         let back = i == 3;
         let c = if back { style::MUTED } else { style::TEXT };
-        text_w(
-            out,
-            Rect::new(x + 24, KEYS_Y, COL - 48, 40),
-            style::LABEL,
-            c,
-            l,
-            Align::Left,
-        );
+        let r = Rect::new(x + 24, KEYS_Y, COL - 48, 40);
+        text_in(out, r, places::PERF_KEY, c, l, Align::Left);
         fill(out, Rect::new(x + 24, KEYS_Y + 48, COL - 48, 6), c);
     }
 }
@@ -681,35 +690,24 @@ fn big_number(out: &mut Vec<Widget>, y: i32, n: &str, unit: &str, color: Rgba) {
 }
 
 fn headline(out: &mut Vec<Widget>, y: i32, s: &str, color: Rgba) {
-    text_w(
-        out,
-        Rect::new(PAD, y, W - 2 * PAD, 96),
-        style::HEADLINE,
-        color,
-        s,
-        Align::Center,
-    );
+    let r = Rect::new(PAD, y, W - 2 * PAD, 96);
+    text_in(out, r, places::PERF_HEADLINE, color, s, Align::Center);
 }
 
 fn line(out: &mut Vec<Widget>, y: i32, s: &str, color: Rgba) {
-    text_w(
-        out,
-        Rect::new(PAD, y, W - 2 * PAD, 40),
-        style::BODY,
-        color,
-        &text::fit(style::BODY, s, W - 2 * PAD),
-        Align::Center,
-    );
+    let r = Rect::new(PAD, y, W - 2 * PAD, 40);
+    text_in(out, r, places::PERF_LINE, color, s, Align::Center);
 }
 
 /// A label over a value, in one of three stat columns.
 fn stat(out: &mut Vec<Widget>, i: i32, label: &str, value: &str) {
     let w = (W - 2 * PAD) / 3;
     let x = PAD + i * w;
-    text_w(
+    let r = Rect::new(x, 318, w, 30);
+    text_in(
         out,
-        Rect::new(x, 318, w, 30),
-        style::LABEL,
+        r,
+        places::PERF_STAT,
         style::MUTED,
         label,
         Align::Center,
@@ -732,6 +730,16 @@ fn quality_color(q: &str) -> Rgba {
     }
 }
 
+/// perfd's word for how good the GPS was, in the user's language.
+fn quality_text(q: &str) -> String {
+    match q {
+        "good" => tr("good").into(),
+        "fair" => tr("fair").into(),
+        "poor" => tr("poor").into(),
+        q => q.into(),
+    }
+}
+
 /// The widgets of `view`. `note` is a short message for the top bar (errors, confirmations).
 pub fn widgets(
     view: &View,
@@ -746,13 +754,13 @@ pub fn widgets(
     let test = m.section.as_ref().and_then(|s| s.test.clone());
     match view {
         View::Live => {
-            top_bar(&mut out, clock, "Performance", note, m);
+            top_bar(&mut out, clock, tr("PERFORMANCE"), note, m);
             if st == "unavailable" {
-                headline(&mut out, 150, "NOT AVAILABLE", style::MUTED);
+                headline(&mut out, 150, tr("NOT AVAILABLE"), style::MUTED);
                 line(
                     &mut out,
                     260,
-                    "The Performance service is not running",
+                    tr("The Performance service is not running"),
                     style::MUTED,
                 );
             } else {
@@ -766,35 +774,38 @@ pub fn widgets(
                     ),
                     None => {
                         big_number(&mut out, 110, "–", unit_text(unit), style::MUTED);
-                        line(&mut out, 240, "Waiting for GPS", style::AMBER);
+                        line(&mut out, 240, tr("Waiting for GPS"), style::AMBER);
                     }
                 }
                 let s = m.shown.as_ref();
                 stat(
                     &mut out,
                     0,
-                    "MAX",
+                    tr("MAX"),
                     &s.map_or("–".into(), |s| speed_text(s.max_speed_mps, unit)),
                 );
                 stat(
                     &mut out,
                     1,
-                    "AVERAGE",
+                    tr("AVERAGE"),
                     &s.map_or("–".into(), |s| speed_text(s.avg_speed_mps, unit)),
                 );
                 let gps = s.filter(|s| s.rate_hz > 0.0).map_or("–".into(), |s| {
                     format!(
-                        "{} Hz · {}",
-                        s.rate_hz.round() as i64,
+                        "{} · {}",
+                        trf("{0} Hz", &[&(s.rate_hz.round() as i64)]),
                         s.satellites.unwrap_or(0)
                     )
                 });
-                stat(&mut out, 2, "GPS · SATS", &gps);
+                stat(&mut out, 2, tr("GPS · SATS"), &gps);
             }
-            keys(&mut out, ["TEST", "LAPS", "HISTORY", "BACK"]);
+            keys(
+                &mut out,
+                [tr("TEST"), tr("LAPS"), tr("HISTORY"), tr("BACK")],
+            );
         }
         View::Pick => {
-            top_bar(&mut out, clock, "Performance · Test", note, m);
+            top_bar(&mut out, clock, tr("PERFORMANCE · TEST"), note, m);
             let current = test.as_ref().and_then(|t| t.preset.clone());
             for (i, (id, head, u, kind)) in presets(unit).iter().enumerate() {
                 let x = i as i32 * COL;
@@ -813,46 +824,40 @@ pub fn widgets(
                 }
                 text_w(
                     &mut out,
-                    Rect::new(x + 24, 110, COL - 32, 60),
+                    Rect::new(x + 24, 110, COL - 48, 60),
                     style::TITLE,
                     fg,
                     head,
-                    Align::Left,
+                    if i18n::rtl() {
+                        Align::Right
+                    } else {
+                        Align::Left
+                    },
                 );
-                text_w(
-                    &mut out,
-                    Rect::new(x + 24, 186, COL - 32, 34),
-                    style::BODY,
-                    sub,
-                    u,
-                    Align::Left,
-                );
-                text_w(
-                    &mut out,
-                    Rect::new(x + 24, 226, COL - 32, 34),
-                    style::BODY,
-                    sub,
-                    kind,
-                    Align::Left,
-                );
+                for (y, s) in [(186, tr(u)), (226, tr(kind))] {
+                    let r = Rect::new(x + 24, y, COL - 48, 34);
+                    text_in(&mut out, r, places::PERF_CHOICE, sub, s, Align::Left);
+                }
                 if sel {
-                    text_w(
+                    let r = Rect::new(x + 24, 390, COL - 48, 30);
+                    text_in(
                         &mut out,
-                        Rect::new(x + 24, 390, COL - 32, 30),
-                        style::LABEL,
+                        r,
+                        places::PERF_KEY,
                         fg,
-                        "LAST USED",
+                        tr("LAST USED"),
                         Align::Left,
                     );
                 }
                 fill(&mut out, Rect::new(x + 24, KEYS_Y + 48, COL - 48, 6), fg);
             }
-            text_w(
+            let r = Rect::new(3 * COL + 24, 110, COL - 48, 60);
+            text_in(
                 &mut out,
-                Rect::new(3 * COL + 24, 110, COL - 32, 60),
-                style::TITLE,
+                r,
+                places::PERF_BACK,
                 style::MUTED,
-                "BACK",
+                tr("BACK"),
                 Align::Left,
             );
             fill(
@@ -869,15 +874,15 @@ pub fn widgets(
             }
         }
         View::Test => {
-            let label = test.as_ref().map_or("Test".into(), Test::label);
-            top_bar(&mut out, clock, &label, note, m);
+            let label = test.as_ref().map_or(tr("TEST").into(), Test::label);
+            top_bar(&mut out, clock, &label.to_uppercase(), note, m);
             let t = test.clone().unwrap_or_default();
             let u = |mps: f64| {
-                format!(
-                    "{} {}",
-                    speed_text(mps, unit),
-                    unit_text(unit).to_lowercase()
-                )
+                let u = match unit {
+                    SpeedUnit::Kmh => tr("km/h"),
+                    SpeedUnit::Mph => tr("mph"),
+                };
+                format!("{} {u}", speed_text(mps, unit))
             };
             let fresh = m.result.as_ref().filter(|r| r.kind != "lap");
             match st {
@@ -888,23 +893,32 @@ pub fn widgets(
                         .and_then(|s| s.waiting_for.clone())
                         .unwrap_or_default();
                     let (h, l) = match w.as_str() {
-                        "stop" => ("STOP", "Come to a stop to arm".to_string()),
-                        "slow_down" => ("SLOW DOWN", format!("Get below {}", u(t.start_speed_mps))),
-                        "speed_up" => ("SPEED UP", format!("Get near {}", u(t.start_speed_mps))),
-                        "accel_axis" => ("CALIBRATE", "Stand still, then drive straight".into()),
-                        _ => ("NO GPS", "Waiting for a fix".to_string()),
+                        "stop" => (tr("STOP"), tr("Come to a stop to arm").to_string()),
+                        "slow_down" => (
+                            tr("SLOW DOWN"),
+                            trf("Get below {0}", &[&u(t.start_speed_mps)]),
+                        ),
+                        "speed_up" => (
+                            tr("SPEED UP"),
+                            trf("Get near {0}", &[&u(t.start_speed_mps)]),
+                        ),
+                        "accel_axis" => (
+                            tr("CALIBRATE"),
+                            tr("Stand still, then drive straight").into(),
+                        ),
+                        _ => (tr("NO GPS"), tr("Waiting for a fix").to_string()),
                     };
                     headline(&mut out, 130, h, style::AMBER);
                     line(&mut out, 250, &l, style::MUTED);
                 }
                 "armed" => {
-                    headline(&mut out, 130, "READY", style::GREEN);
+                    headline(&mut out, 130, tr("READY"), style::GREEN);
                     let l = if t.kind == "decel" {
-                        format!("Brake from {}", u(t.start_speed_mps))
+                        trf("Brake from {0}", &[&u(t.start_speed_mps)])
                     } else if t.start_speed_mps <= 0.0 {
-                        "Launch when ready".to_string()
+                        tr("Launch when ready").to_string()
                     } else {
-                        format!("Timing starts at {}", u(t.start_speed_mps))
+                        trf("Timing starts at {0}", &[&u(t.start_speed_mps)])
                     };
                     line(&mut out, 250, &l, style::MUTED);
                 }
@@ -921,10 +935,9 @@ pub fn widgets(
                     line(
                         &mut out,
                         250,
-                        &format!(
-                            "TIMING · {} s · {} m",
-                            run_clock(run.elapsed_s),
-                            run.distance_m.round() as i64
+                        &trf(
+                            "TIMING · {0} s · {1} m",
+                            &[&run_clock(run.elapsed_s), &(run.distance_m.round() as i64)],
                         ),
                         style::BLUE,
                     );
@@ -935,37 +948,37 @@ pub fn widgets(
                         &mut out,
                         100,
                         &r.time_s.map_or("–".into(), result_text),
-                        "S",
+                        tr("S"),
                         style::TEXT,
                     );
                     let mut parts = vec![label.clone()];
                     if let Some(d) = r.distance_m.filter(|_| r.kind == "decel") {
-                        parts.push(format!("{d:.1} m"));
+                        parts.push(trf("{0} m", &[&format!("{d:.1}")]));
                     }
-                    parts.push(r.quality.clone());
+                    parts.push(quality_text(&r.quality));
                     line(&mut out, 250, &parts.join(" · "), quality_color(&r.quality));
-                    line(&mut out, 300, "Ready for the next run", style::MUTED);
+                    line(&mut out, 300, tr("Ready for the next run"), style::MUTED);
                 }
                 "unavailable" => {
-                    headline(&mut out, 130, "NOT AVAILABLE", style::MUTED);
+                    headline(&mut out, 130, tr("NOT AVAILABLE"), style::MUTED);
                 }
                 _ => {
-                    headline(&mut out, 130, "NOT ARMED", style::MUTED);
-                    line(&mut out, 250, "Press ARM to start", style::MUTED);
+                    headline(&mut out, 130, tr("NOT ARMED"), style::MUTED);
+                    line(&mut out, 250, tr("Press ARM to start"), style::MUTED);
                 }
             }
             keys(
                 &mut out,
                 [
-                    if armed(st) { "CANCEL" } else { "ARM" },
-                    "TESTS",
+                    if armed(st) { tr("CANCEL") } else { tr("ARM") },
+                    tr("TESTS"),
                     "",
-                    "BACK",
+                    tr("BACK"),
                 ],
             );
         }
         View::Laps => {
-            top_bar(&mut out, clock, "Performance · Laps", note, m);
+            top_bar(&mut out, clock, tr("PERFORMANCE · LAPS"), note, m);
             let lap = m
                 .section
                 .as_ref()
@@ -979,14 +992,9 @@ pub fn widgets(
                         .as_ref()
                         .and_then(|s| s.lap.clone())
                         .unwrap_or_default();
-                    text_w(
-                        &mut out,
-                        Rect::new(PAD, 96, 300, 44),
-                        style::CLOCK,
-                        style::MUTED,
-                        &format!("LAP {}", live.lap.max(1)),
-                        Align::Left,
-                    );
+                    let r = Rect::new(PAD, 96, 200, 44);
+                    let n = trf("LAP {0}", &[&live.lap.max(1)]);
+                    text_in(&mut out, r, places::PERF_LAP, style::MUTED, &n, Align::Left);
                     big_number(&mut out, 120, &lap_clock(live.elapsed_s), "", style::BLUE);
                     if let Some(d) = live.delta_s {
                         let (s, c) = if d <= 0.0 {
@@ -1006,64 +1014,68 @@ pub fn widgets(
                     stat(
                         &mut out,
                         0,
-                        "LAST",
+                        tr("LAST"),
                         &lap.last_lap_s.map_or("–".into(), time_text),
                     );
                     stat(
                         &mut out,
                         1,
-                        "BEST",
+                        tr("BEST"),
                         &lap.best_lap_s.map_or("–".into(), time_text),
                     );
-                    stat(&mut out, 2, "LAPS", &lap.laps.unwrap_or(0).to_string());
+                    stat(&mut out, 2, tr("LAPS"), &lap.laps.unwrap_or(0).to_string());
                 }
                 "waiting" => {
-                    headline(&mut out, 130, "TO THE LINE", style::AMBER);
+                    headline(&mut out, 130, tr("TO THE LINE"), style::AMBER);
                     line(
                         &mut out,
                         250,
-                        "Timing starts at the start line",
+                        tr("Timing starts at the start line"),
                         style::MUTED,
                     );
                 }
                 _ if lap.line.is_some() => {
-                    headline(&mut out, 130, "LINE SET", style::TEXT);
+                    headline(&mut out, 130, tr("LINE SET"), style::TEXT);
                     line(
                         &mut out,
                         250,
-                        "Press START, then cross the line",
+                        tr("Press START, then cross the line"),
                         style::MUTED,
                     );
                 }
                 _ => {
-                    headline(&mut out, 130, "NO LINE", style::MUTED);
+                    headline(&mut out, 130, tr("NO LINE"), style::MUTED);
                     line(
                         &mut out,
                         250,
-                        "Stop on the start line, facing the way you drive",
+                        tr("Stop on the start line, facing the way you drive"),
                         style::MUTED,
                     );
-                    line(&mut out, 290, "then press SET LINE", style::MUTED);
+                    line(&mut out, 290, tr("then press SET LINE"), style::MUTED);
                 }
             }
             keys(
                 &mut out,
                 [
-                    "SET LINE",
-                    if lst == "off" { "START" } else { "STOP" },
+                    tr("SET LINE"),
+                    if lst == "off" {
+                        tr("START@lap")
+                    } else {
+                        tr("STOP@lap")
+                    },
                     "",
-                    "BACK",
+                    tr("BACK"),
                 ],
             );
         }
         View::History { items, sel } => {
-            top_bar(&mut out, clock, "Performance · History", note, m);
+            top_bar(&mut out, clock, tr("PERFORMANCE · HISTORY"), note, m);
             if items.is_empty() {
-                headline(&mut out, 130, "NO RESULTS", style::MUTED);
+                headline(&mut out, 130, tr("NO RESULTS"), style::MUTED);
                 line(
                     &mut out,
                     250,
-                    "Saved tests and lap sessions show here",
+                    tr("Saved tests and lap sessions show here"),
                     style::MUTED,
                 );
             }
@@ -1086,47 +1098,38 @@ pub fn widgets(
                     &if time.contains(':') {
                         time
                     } else {
-                        format!("{time} s")
+                        trf("{0} s", &[&time])
                     },
                     Align::Left,
                 );
                 let what = match it.kind.as_str() {
-                    "lap" => format!("Best lap · {} laps", it.laps.unwrap_or(0)),
+                    "lap" => trn(
+                        it.laps.unwrap_or(0),
+                        "Best lap · {0} lap",
+                        "Best lap · {0} laps",
+                        &[],
+                    ),
                     _ => it
                         .test
                         .as_ref()
                         .map_or_else(|| it.kind.clone(), Test::label),
                 };
-                text_w(
-                    &mut out,
-                    Rect::new(PAD + 240, y, 380, 72),
-                    style::BODY,
-                    fg,
-                    &text::fit(style::BODY, &what, 380),
-                    Align::Left,
-                );
-                text_w(
-                    &mut out,
-                    Rect::new(W - PAD - 200, y + 6, 200, 30),
-                    style::SMALL,
-                    sub,
-                    &id_date(&it.id),
-                    Align::Right,
-                );
-                text_w(
-                    &mut out,
-                    Rect::new(W - PAD - 200, y + 38, 200, 30),
-                    style::SMALL,
-                    if selected {
-                        style::BG
-                    } else {
-                        quality_color(&it.quality)
-                    },
-                    &it.quality,
-                    Align::Right,
-                );
+                let r = Rect::new(PAD + 240, y, 380, 72);
+                text_in(&mut out, r, places::PERF_RESULT, fg, &what, Align::Left);
+                let quality = if selected {
+                    style::BG
+                } else {
+                    quality_color(&it.quality)
+                };
+                for (y, c, s) in [
+                    (y + 6, sub, id_date(&it.id)),
+                    (y + 38, quality, quality_text(&it.quality)),
+                ] {
+                    let r = Rect::new(W - PAD - 200, y, 200, 30);
+                    text_in(&mut out, r, places::PERF_SMALL, c, &s, Align::Right);
+                }
             }
-            keys(&mut out, ["UP", "DOWN", "", "BACK"]);
+            keys(&mut out, [tr("UP"), tr("DOWN"), "", tr("BACK")]);
         }
     }
     out
@@ -1143,12 +1146,11 @@ fn id_date(id: &str) -> String {
     }
     let m: usize = id[4..6].parse().unwrap_or(0);
     let d: u32 = id[6..8].parse().unwrap_or(0);
-    format!(
-        "{d} {} {}:{}",
-        MONTHS.get(m.wrapping_sub(1)).unwrap_or(&"?"),
-        &id[9..11],
-        &id[11..13]
-    )
+    let month = match i18n::lang() {
+        Lang::En => MONTHS.get(m.wrapping_sub(1)).unwrap_or(&"?"),
+        _ => i18n::month(m),
+    };
+    format!("{d} {month} {}:{}", &id[9..11], &id[11..13])
 }
 
 #[cfg(test)]

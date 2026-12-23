@@ -12,6 +12,7 @@ import androidx.car.app.model.Template
 import androidx.car.app.navigation.model.MapController
 import androidx.car.app.navigation.model.MapWithContentTemplate
 import dtt.a800s.camera.CameraSide
+import dtt.a800s.i18n.tr
 
 /** The rear view's card: [view] says which camera and whether it is live, [status] the camera's line. */
 data class RearViewCard(val view: String, val status: String, val side: CameraSide, val fullScreen: Boolean)
@@ -45,14 +46,14 @@ class CarTemplates(private val icon: (CarIconId) -> CarIcon) {
      *   bring hidden buttons back or exit.
      */
     fun rearView(v: RearViewCard, onSwitch: () -> Unit, onMark: () -> Unit, onFullScreen: (Boolean) -> Unit): MapWithContentTemplate {
-        val other = if (v.side == CameraSide.FRONT) "Rear" else "Front"
+        val other = if (v.side == CameraSide.FRONT) tr("Rear") else tr("Front")
         val toggle = Action.Builder()
             .setIcon(icon(if (v.fullScreen) CarIconId.FULLSCREEN_EXIT else CarIconId.FULLSCREEN))
             .setOnClickListener { onFullScreen(!v.fullScreen) }
             .build()
         val pane = Pane.Builder().addRow(Row.Builder().setTitle(LIVE_VIEW).addText(v.view).addText(v.status).build())
         if (!v.fullScreen) {
-            pane.addAction(Action.Builder().setTitle("Lock clip").setIcon(icon(CarIconId.LOCK)).setFlags(Action.FLAG_PRIMARY).setOnClickListener(onMark).build())
+            pane.addAction(Action.Builder().setTitle(tr("Lock clip")).setIcon(icon(CarIconId.LOCK)).setFlags(Action.FLAG_PRIMARY).setOnClickListener(onMark).build())
             pane.addAction(Action.Builder().setTitle(other).setIcon(icon(CarIconId.SWITCH_CAMERA)).setOnClickListener(onSwitch).build())
         }
         // Full screen: no card. The template needs content; a blank message with no header is the
@@ -82,7 +83,7 @@ class CarTemplates(private val icon: (CarIconId) -> CarIcon) {
     }
 
     companion object {
-        const val CAMERA_VIEW = "Camera view"
-        const val LIVE_VIEW = "Live view"
+        val CAMERA_VIEW: String get() = tr("Camera view")
+        val LIVE_VIEW: String get() = tr("Live view")
     }
 }

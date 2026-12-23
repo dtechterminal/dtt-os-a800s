@@ -11,6 +11,7 @@ import dtt.a800s.data.PairedCamera
 import dtt.a800s.data.PairingStore
 import dtt.a800s.data.Prefs
 import dtt.a800s.camera.perf.LiveSample
+import dtt.a800s.i18n.tr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -351,7 +352,7 @@ class ConnectionManager(
             coroutineScope {
                 val watcher = launch {
                     joined.lost.first { it }
-                    throw LinkException(LinkException.Reason.UNAVAILABLE, "The camera's Wi-Fi was lost.")
+                    throw LinkException(LinkException.Reason.UNAVAILABLE, tr("The camera's Wi-Fi was lost."))
                 }
                 streamEvents { u ->
                     onUpdate(u)

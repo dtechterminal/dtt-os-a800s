@@ -1,0 +1,16 @@
+{
+ "No camera link": "Sin enlace con la cámara",
+ "No clip {0}.": "No existe el clip {0}.",
+ "No device key from pairing to verify the clips with": "Falta la clave de dispositivo de la vinculación para verificar los clips",
+ "No key for signed calls": "No hay clave para las llamadas firmadas",
+ "Only event and marked clips carry proof.": "Solo los clips de eventos y los marcados llevan prueba de autenticidad.",
+ "Request signing failed ({0})": "No se pudo firmar la solicitud ({0})",
+ "The camera did not answer in time": "La cámara no respondió a tiempo",
+ "The camera did not finish checking the package": "La cámara no terminó de comprobar el paquete",
+ "The camera link was closed": "Se cerró el enlace con la cámara",
+ "The camera refused the package": "La cámara rechazó el paquete",
+ "The download was stopped": "Se detuvo la descarga",
+ "The package on the phone does not match its SHA-256": "El paquete del teléfono no coincide con su SHA-256",
+ "The upload was stopped": "Se detuvo el envío",
+ "Unknown pairing session": "Sesión de vinculación desconocida"
+}

@@ -1,10 +1,9 @@
 //! Text with the pre-rendered glyphs: measuring, drawing, fitting and wrapping.
 
-use crate::assets::{Font, Glyph};
+use crate::assets::{Face, Font, Glyph};
 use crate::gfx::{Canvas, Rgba};
 
-fn glyph(font: Font, ch: char) -> Option<&'static Glyph> {
-    let d = font.data();
+fn glyph(d: &Face, ch: char) -> Option<&Glyph> {
     d.glyph(ch)
         .or_else(|| d.glyph('?'))
         .or_else(|| d.glyph(' '))
@@ -12,19 +11,36 @@ fn glyph(font: Font, ch: char) -> Option<&'static Glyph> {
 
 /// Width of `s` in pixels.
 pub fn measure(font: Font, s: &str) -> i32 {
-    let d = font.data();
+    let d = font.face();
     let mut x = 0.0f32;
     let mut prev: Option<char> = None;
     for ch in s.chars() {
         if let Some(p) = prev {
             x += d.kern(p, ch);
         }
-        if let Some(g) = glyph(font, ch) {
-            x += g.adv + d.track;
+        if let Some(g) = glyph(&d, ch) {
+            x += g.adv + d.track(ch);
         }
         prev = Some(ch);
     }
     x.round() as i32
+}
+
+/// Whether `font` has a glyph for every character of `s`.
+pub fn covers(font: Font, s: &str) -> bool {
+    let d = font.face();
+    s.chars().all(|c| d.glyph(c).is_some())
+}
+
+/// How far the ink of `s` reaches above and below its baseline, both positive.
+pub fn ink(font: Font, s: &str) -> (i32, i32) {
+    let d = font.face();
+    s.chars()
+        .filter_map(|c| glyph(&d, c))
+        .fold((0, 0), |(up, down), g| {
+            let (y0, h) = (i32::from(g.y0), i32::from(g.h));
+            (up.max(-y0), down.max(y0 + h))
+        })
 }
 
 /// Ascent and descent (positive) in pixels.
@@ -33,7 +49,8 @@ pub fn metrics(font: Font) -> (i32, i32) {
     (d.ascent.round() as i32, (-d.descent).round() as i32)
 }
 
-/// Height of capital letters and digits (for centring numbers and labels on pills).
+/// Height of capital letters and digits (for centring numbers and labels on pills), the same in
+/// every language.
 pub fn cap_height(font: Font) -> i32 {
     font.data()
         .glyph('0')
@@ -43,25 +60,25 @@ pub fn cap_height(font: Font) -> i32 {
 
 /// Draws `s` with its baseline at `baseline`, starting at `x`. Returns the width.
 pub fn draw(c: &mut Canvas, font: Font, x: i32, baseline: i32, s: &str, color: Rgba) -> i32 {
-    let d = font.data();
+    let d = font.face();
     let mut pen = x as f32;
     let mut prev: Option<char> = None;
-    for ch in s.chars() {
+    for ch in crate::i18n::visual(s).chars() {
         if let Some(p) = prev {
             pen += d.kern(p, ch);
         }
-        if let Some(g) = glyph(font, ch) {
+        if let Some(g) = glyph(&d, ch) {
             if g.w > 0 {
                 c.blit_rle(
                     pen.round() as i32 + i32::from(g.x0),
                     baseline + i32::from(g.y0),
                     u32::from(g.w),
                     u32::from(g.h),
-                    g.rle(),
+                    d.rle(g),
                     color,
                 );
             }
-            pen += g.adv + d.track;
+            pen += g.adv + d.track(ch);
         }
         prev = Some(ch);
     }
@@ -117,7 +134,13 @@ pub fn sanitize(s: &str, max: usize) -> String {
     let out: String = s
         .chars()
         .filter(|c| !c.is_control())
-        .map(|c| if d.glyph(c).is_some() { c } else { '?' })
+        .map(|c| {
+            if d.glyph(c).is_some() && !crate::i18n::is_word(c) {
+                c
+            } else {
+                '?'
+            }
+        })
         .take(max)
         .collect();
     let t = out.trim().to_string();

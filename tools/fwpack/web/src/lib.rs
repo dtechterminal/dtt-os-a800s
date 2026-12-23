@@ -1,6 +1,7 @@
 //! `fwpack.wasm`: the dash-cam half of the owner site. The page hands it the
 //! owner's own 70mai file and the signed DTT OS set it fetched; it hands back
-//! `FW_DR2800.bin`, built exactly as `dtt-fwpack pack --misc` builds it. Nothing
+//! `FW_DR2800.bin`, built exactly as `dtt-fwpack pack --misc --boot-env stock
+//! --mma-heap 0x10000000` builds it (the tested set-up, `sdcard::check_install`). Nothing
 //! here does I/O: no 70mai byte leaves the page (D9).
 //!
 //! Plain C ABI, no bindings generator. The page:
@@ -16,7 +17,7 @@
 //! The rules the page must not be able to skip live here, in the install export:
 //! the set's signature against the pinned keys, each file against the signed
 //! manifest, the stock file against the supported versions, and the built image
-//! against `sdcard::check_ours` (writes only KERNEL, RECOVERY, rootfs, MISC,
+//! against `sdcard::check_install` (writes only KERNEL, RECOVERY, rootfs, MISC,
 //! customer; never IPL, IPL_CUST, UBOOT, CIS or KEY_CUST).
 
 use fwpack::{image, sdcard, sdset};
@@ -145,7 +146,7 @@ pub fn build_install(
         misc.insert(f.name.clone(), d.clone());
     }
     let out = sdcard::build_install(stock, slot, &misc, packtime, progress)?;
-    sdcard::check_ours(&out.image)?;
+    sdcard::check_install(&out.image)?;
     Ok(Built {
         report: json!({
             "file": sdcard::CARD_IMAGE,
@@ -373,6 +374,7 @@ mod tests {
         let m = json!({
             "format": sdset::FORMAT, "product": sdset::PRODUCT, "hardware": [sdset::HARDWARE],
             "set": "a800s-0.1.0", "version": "0.1.0", "counter": 1,
+            "install": sdset::InstallOptions::tested(),
             "created_at": "2026-12-19T00:00:00Z", "release_key_id": sdset::key_id(&pk),
             "slot": {"file": "slot.img", "size_bytes": slot.len(), "sha256": image::sha256_hex(slot)},
             "misc": misc,

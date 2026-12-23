@@ -15,8 +15,10 @@ members = [
     "tools/firmware",
     "tools/fwpack",
     "tools/fwpack/web",
+    "tools/install",
     "tools/emu",
     "tools/voicegen",
+    "tools/speedcamgen",
     "updater",
     "updater/release",
     "supervisor",
@@ -26,6 +28,8 @@ members = [
     "tools/mitrace",
     "tools/diagbundle",
     "dtt",
+    "nav",
+    "tools/navpack",
 ]
 
 [workspace.package]

@@ -4,6 +4,7 @@ import dtt.a800s.camera.CameraEvent
 import dtt.a800s.camera.SdCard
 import dtt.a800s.camera.SdState
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.i18n.tr
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -29,53 +30,60 @@ data class CarAlert(
  */
 object CarAlertPolicy {
     fun forEvent(e: CameraEvent, zone: ZoneId = ZoneId.systemDefault()): CarAlert? = when (e) {
-        is CameraEvent.GSensor -> CarAlert(
+        is CameraEvent.GSensor -> if (e.clipIds.isEmpty()) notSaved(e, zone) else CarAlert(
             CarAlert.Kind.IMPACT,
-            "Impact saved · ${CarModel.g(e.gPeak)}",
-            "The ${CarModel.time(e.time, zone)} clip is locked, front and rear. Review it on your phone once parked.",
+            tr("Impact saved · {0}", CarModel.g(e.gPeak)),
+            tr("The {0} clip is locked, front and rear. Review it on your phone once parked.", CarModel.time(e.time, zone)),
         )
         is CameraEvent.Heat -> if (e.step > e.previousStep && e.step >= 1) heat(e.step, e.actions) else null
         is CameraEvent.Storage -> storageEvent(e)
-        is CameraEvent.RecordingError -> CarAlert(CarAlert.Kind.RECORDING, "Camera stopped recording", e.message.ifBlank { "Check the camera when parked." })
+        is CameraEvent.RecordingError -> CarAlert(CarAlert.Kind.RECORDING, tr("Camera stopped recording"), e.message.ifBlank { tr("Check the camera when parked.") })
         else -> null
     }
 
     /** Short confirmations, shown as a `CarToast` while the app is on screen. */
     fun toastFor(e: CameraEvent): String? = when (e) {
-        is CameraEvent.MomentMarked -> "Clip locked"
-        is CameraEvent.NotEvent -> "Clip unlocked: back in the loop"
+        is CameraEvent.MomentMarked -> tr("Clip locked")
+        is CameraEvent.NotEvent -> tr("Clip unlocked: back in the loop")
         else -> null
     }
 
+    /** The owner keeps old event clips and their space on the card is full (API §10.1 "Card space"). */
+    private fun notSaved(e: CameraEvent.GSensor, zone: ZoneId) = CarAlert(
+        CarAlert.Kind.IMPACT,
+        tr("Impact not saved · {0}", CarModel.g(e.gPeak)),
+        tr("No space left for event clips. The {0} clip is a normal one and will be overwritten: save it on your phone once parked.", CarModel.time(e.time, zone)),
+    )
+
     fun heat(step: Int, actions: Set<String>): CarAlert {
         val name = when (step) {
-            1 -> "Camera is warm"
-            2 -> "Camera is hot"
-            else -> "Camera is very hot"
+            1 -> tr("Camera is warm")
+            2 -> tr("Camera is hot")
+            else -> tr("Camera is very hot")
         }
         val did = actions.mapNotNull(::actionWords)
-        val text = if (did.isEmpty()) "Step $step: recording continues." else "Step $step: " + did.joinToString(", ") + "."
-        return CarAlert(CarAlert.Kind.HEAT, name, text.replaceFirstChar { it.uppercase() })
+        val text = if (did.isEmpty()) tr("Step {0}: recording continues.", step) else tr("Step {0}: {1}.", step, did.joinToString(", "))
+        return CarAlert(CarAlert.Kind.HEAT, name, text)
     }
 
     private fun actionWords(a: String): String? = when (a) {
-        "screen_dim" -> "screen dimmed"
-        "live_off" -> "live view off"
-        "downloads_paused" -> "downloads paused"
-        "fps_reduced" -> "frame rate lowered"
-        "shutdown_pending" -> "shutting down soon"
+        "screen_dim" -> tr("screen dimmed")
+        "live_off" -> tr("live view off")
+        "downloads_paused" -> tr("downloads paused")
+        "fps_reduced" -> tr("frame rate lowered")
+        "shutdown_pending" -> tr("shutting down soon")
         else -> null
     }
 
     private fun storageEvent(e: CameraEvent.Storage): CarAlert? {
         val (title, text) = when (e.reason) {
-            "card_removed" -> "Card removed" to "The camera is not recording to a card."
-            "needs_format" -> "Card needs formatting" to "Format it from the phone when parked."
-            "write_error" -> "Card write error" to "Clips may be lost. Check the card when parked."
-            "events_overwritten" -> "Event clips overwritten" to "The card was full of locked clips."
-            "slow_writes" -> if (e.level == "critical") "Card too slow" to "Clips may be lost. Replace the card." else return null
-            "low_space" -> if (e.level == "critical") "Storage full" to "Locked clips fill the card. Free space on the phone when parked." else return null
-            else -> if (e.level == "critical") "Storage problem" to "Check the card when parked." else return null
+            "card_removed" -> tr("Card removed") to tr("The camera is not recording to a card.")
+            "needs_format" -> tr("Card needs formatting") to tr("Format it from the phone when parked.")
+            "write_error" -> tr("Card write error") to tr("Clips may be lost. Check the card when parked.")
+            "events_overwritten" -> tr("Event clips overwritten") to tr("The card was full of locked clips.")
+            "slow_writes" -> if (e.level == "critical") tr("Card too slow") to tr("Clips may be lost. Replace the card.") else return null
+            "low_space" -> if (e.level == "critical") tr("Storage full") to tr("Locked clips fill the card. Free space on the phone when parked.") else return null
+            else -> if (e.level == "critical") tr("Storage problem") to tr("Check the card when parked.") else return null
         }
         return CarAlert(CarAlert.Kind.STORAGE, title, text, realert = true)
     }
@@ -84,19 +92,19 @@ object CarAlertPolicy {
     fun forStorageState(prev: SdCard?, now: SdCard?): CarAlert? {
         if (now == null || prev == null || prev.state == now.state) return null
         val (title, text) = when (now.state) {
-            SdState.FULL -> "Storage full" to "Locked clips fill the card. Free space on the phone when parked."
-            SdState.MISSING -> "Card removed" to "The camera is not recording to a card."
-            SdState.ERROR -> "Card error" to "Clips may be lost. Check the card when parked."
-            SdState.NEEDS_FORMAT -> "Card needs formatting" to "Format it from the phone when parked."
+            SdState.FULL -> tr("Storage full") to tr("Locked clips fill the card. Free space on the phone when parked.")
+            SdState.MISSING -> tr("Card removed") to tr("The camera is not recording to a card.")
+            SdState.ERROR -> tr("Card error") to tr("Clips may be lost. Check the card when parked.")
+            SdState.NEEDS_FORMAT -> tr("Card needs formatting") to tr("Format it from the phone when parked.")
             else -> return null
         }
         return CarAlert(CarAlert.Kind.STORAGE, title, text, realert = false)
     }
 
-    val DISCONNECTED = CarAlert(
+    val DISCONNECTED: CarAlert get() = CarAlert(
         CarAlert.Kind.DISCONNECTED,
-        "Camera disconnected",
-        "The phone lost the camera's Wi-Fi. It keeps trying; the camera keeps recording.",
+        tr("Camera disconnected"),
+        tr("The phone lost the camera's Wi-Fi. It keeps trying; the camera keeps recording."),
     )
 }
 

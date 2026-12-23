@@ -50,6 +50,9 @@ import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Offline
 import dtt.a800s.connection.TempSample
+import dtt.a800s.i18n.heatWord
+import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trn
 import dtt.a800s.ui.common.Badge
 import dtt.a800s.ui.common.BlobIcon
 import dtt.a800s.ui.common.BlobShapes
@@ -96,11 +99,11 @@ fun HealthScreen(session: CameraSession, onBack: () -> Unit) {
     val uptimeS = s?.device?.let { d ->
         receivedAt?.let { HealthUptime.now(d.uptimeS, it.toEpochMilli(), nowMs, connection is ConnectionState.Connected) }
     }
-    SubScreen("Device health", onBack) {
+    SubScreen(tr("Device health"), onBack) {
         val st = s ?: CameraState()
         Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             // A35: without a link these are the camera's last report (or dashes): say so.
-            Offline.note(connection)?.let { OfflineCard(it, extra = if (s != null) "Below is what the camera last reported." else "Health shows once the camera reports it.") }
+            Offline.note(connection)?.let { OfflineCard(it, extra = if (s != null) tr("Below is what the camera last reported.") else tr("Health shows once the camera reports it.")) }
             if (Offline.connecting(connection) && s == null) ConnectingNote()
             HeatNow(st.thermal)
             Chart(temps)
@@ -127,11 +130,11 @@ private fun HeatNow(t: Thermal?) {
             ) {
                 Txt(head.valueC?.let(Format::degrees) ?: "–", style = Dt.style(84f, 750, width = 122, lineHeight = 1f, tracking = -0.01f, tabular = true), maxLines = 1)
                 val step = t?.step
-                val name = (t?.stepName ?: "").replaceFirstChar(Char::uppercase)
+                val name = t?.stepName?.let(::heatWord).orEmpty()
                 val badge = Dt.style(13f, 700)
                 when {
-                    step == 0 -> Badge(name.ifEmpty { "Normal" }, fixed.goodContainer, fixed.onGoodContainer, style = badge)
-                    step != null -> Badge(name.ifEmpty { "Hot" }, fixed.heatContainer, fixed.onHeatContainer, style = badge)
+                    step == 0 -> Badge(name.ifEmpty { tr("Normal") }, fixed.goodContainer, fixed.onGoodContainer, style = badge)
+                    step != null -> Badge(name.ifEmpty { tr("Hot") }, fixed.heatContainer, fixed.onHeatContainer, style = badge)
                 }
             }
             head.detail?.let { Txt(it, style = BoardText.rowSub, color = s.onSurfaceVariant) }
@@ -139,7 +142,7 @@ private fun HeatNow(t: Thermal?) {
                 Txt(a.joinToString(" · ") { heatAction(it) }, style = BoardText.rowSub, color = s.onSurface)
             }
         }
-        Image(painterResource(R.drawable.art_dashcam), contentDescription = "The A800S dash cam", modifier = Modifier.width(118.dp))
+        Image(painterResource(R.drawable.art_dashcam), contentDescription = tr("The A800S dash cam"), modifier = Modifier.width(118.dp))
     }
 }
 
@@ -159,12 +162,16 @@ private fun Chart(samples: List<TempSample>) {
     val batteryNow = last?.batteryC
     val shutdownLine = HealthHeat.showsShutdownLine(samples)
     Column(Modifier.padding(horizontal = 2.dp)) {
-        Txt("Temperature · last hour", style = Dt.style(14f, 600), modifier = Modifier.padding(bottom = 8.dp).semantics { heading() })
+        Txt(tr("Temperature · last hour"), style = Dt.style(14f, 600), modifier = Modifier.padding(bottom = 8.dp).semantics { heading() })
         Box(
             Modifier.fillMaxWidth().aspectRatio(380f / 190f).semantics {
-                contentDescription = if (last == null) "No temperature history yet" else
-                    "Temperatures over the last hour: chip now ${chipNow?.let(Format::degrees) ?: "unknown"}, battery now ${batteryNow?.let(Format::degrees) ?: "unknown"}" +
-                        if (shutdownLine) "; the camera shuts down when the battery reaches 85 degrees" else ""
+                val chip = chipNow?.let(Format::degrees) ?: tr("unknown")
+                val battery = batteryNow?.let(Format::degrees) ?: tr("unknown")
+                contentDescription = when {
+                    last == null -> tr("No temperature history yet")
+                    shutdownLine -> tr("Temperatures over the last hour: chip now {0}, battery now {1}; the camera shuts down when the battery reaches 85 degrees", chip, battery)
+                    else -> tr("Temperatures over the last hour: chip now {0}, battery now {1}", chip, battery)
+                }
             },
         ) {
             Canvas(Modifier.matchParentSize()) {
@@ -200,13 +207,13 @@ private fun Chart(samples: List<TempSample>) {
                 series({ it.batteryC }, s.tertiary, dotted = true)
                 series({ it.socC }, s.primary, dotted = false)
             }
-            if (shutdownLine) Txt("battery shutdown at 85°", style = Dt.style(11f, 700), modifier = Modifier.align(Alignment.TopEnd).padding(end = 6.dp).offset(y = (-4).dp))
-            Txt("60 min ago", style = Dt.style(11f), color = s.onSurfaceVariant, modifier = Modifier.align(Alignment.BottomStart))
-            Txt("now", style = Dt.style(11f), color = s.onSurfaceVariant, modifier = Modifier.align(Alignment.BottomEnd))
+            if (shutdownLine) Txt(tr("battery shutdown at 85°"), style = Dt.style(11f, 700), modifier = Modifier.align(Alignment.TopEnd).padding(end = 6.dp).offset(y = (-4).dp))
+            Txt(tr("60 min ago"), style = Dt.style(11f), color = s.onSurfaceVariant, modifier = Modifier.align(Alignment.BottomStart))
+            Txt(tr("now"), style = Dt.style(11f), color = s.onSurfaceVariant, modifier = Modifier.align(Alignment.BottomEnd))
         }
         Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-            chipNow?.let { Legend("chip", Format.degrees(it), s.primary, dotted = false) }
-            batteryNow?.let { Legend("battery", Format.degrees(it), s.tertiary, dotted = true) }
+            chipNow?.let { Legend(tr("chip"), Format.degrees(it), s.primary, dotted = false) }
+            batteryNow?.let { Legend(tr("battery"), Format.degrees(it), s.tertiary, dotted = true) }
         }
     }
 }
@@ -241,56 +248,58 @@ private fun Rows(st: CameraState, uptimeS: Long?) {
     val rows = buildList {
         val sd = st.sd
         if (sd == null) {
-            add(HealthRow("SD card", "Unknown", BoardIcons.Storage))
+            add(HealthRow(tr("SD card"), tr("Unknown"), BoardIcons.Storage))
         } else {
             val parts = listOfNotNull(
                 sd.label ?: "microSD · ${Format.bytes(sd.totalBytes)}",
-                "${Format.bytes(sd.freeBytes)} free",
-                sd.protectedBytes.takeIf { it > 0 }?.let { "${Format.bytes(it)} locked" },
+                tr("{0} free", Format.bytes(sd.freeBytes)),
+                sd.protectedBytes.takeIf { it > 0 }?.let { tr("{0} locked", Format.bytes(it)) },
             )
             val state = when (sd.state) {
-                SdState.OK -> "Healthy"; SdState.SLOW -> "Slow card"; SdState.FULL -> "Full"; SdState.MISSING -> "No card"
-                SdState.NEEDS_FORMAT -> "Needs formatting"; SdState.FORMATTING -> "Formatting"; SdState.ERROR -> "Card error"; SdState.UNKNOWN -> null
+                SdState.OK -> tr("Healthy"); SdState.SLOW -> tr("Slow card"); SdState.FULL -> tr("Full"); SdState.MISSING -> tr("No card")
+                SdState.NEEDS_FORMAT -> tr("Needs formatting"); SdState.FORMATTING -> tr("Formatting"); SdState.ERROR -> tr("Card error"); SdState.UNKNOWN -> null
             }
             add(
                 HealthRow(
-                    "SD card", parts.joinToString(" · "), BoardIcons.Storage,
+                    tr("SD card"), parts.joinToString(" · "), BoardIcons.Storage,
                     badge = state?.let { b -> { if (sd.state == SdState.OK) GoodBadge(b) else Badge(b, fixed.heatContainer, fixed.onHeatContainer) } },
                 ),
             )
             val writes = listOfNotNull(
-                sd.writeLatencyMs?.let { "latency $it ms" },
-                when (sd.loopOk) { true -> "loop recording"; false -> "loop can't free space"; null -> null },
+                sd.writeLatencyMs?.let { tr("latency {0} ms", it) },
+                when (sd.loopOk) { true -> tr("loop recording"); false -> tr("loop can't free space"); null -> null },
             )
-            if (writes.isNotEmpty()) add(HealthRow("Card writes", writes.joinToString(" · "), BoardIcons.Gauge))
+            if (writes.isNotEmpty()) add(HealthRow(tr("Card writes"), writes.joinToString(" · "), BoardIcons.Gauge))
         }
         st.power?.let { p ->
             val parts = listOfNotNull(
-                when (p.source) { PowerSource.ACC -> "Car"; PowerSource.USB -> "USB"; PowerSource.BATTERY -> "Backup battery"; PowerSource.UNKNOWN -> null }
+                when (p.source) { PowerSource.ACC -> tr("Car"); PowerSource.USB -> "USB"; PowerSource.BATTERY -> tr("Backup battery"); PowerSource.UNKNOWN -> null }
                     ?.let { src -> p.supplyMv?.let { "$src ${volts(it)}" } ?: src },
-                if (p.acc) "ignition on" else null,
-                if (p.parking) "parking mode" else null,
-                "battery ${volts(p.battery.mv)}" + (p.battery.pct?.let { " · $it%" } ?: "") + if (p.battery.charging) " · charging" else "",
-                p.shutdownInS?.let { "shutting down in $it s" },
+                if (p.acc) tr("ignition on") else null,
+                if (p.parking) tr("parking mode") else null,
+                tr("battery {0}", volts(p.battery.mv)),
+                p.battery.pct?.let { "$it%" },
+                if (p.battery.charging) tr("charging") else null,
+                p.shutdownInS?.let { tr("shutting down in {0} s", it) },
             )
-            add(HealthRow("Power", parts.joinToString(" · "), BoardIcons.Battery))
+            add(HealthRow(tr("Power"), parts.joinToString(" · "), BoardIcons.Battery))
         }
         st.device?.let { d ->
             val clock = when {
-                !d.timeValid -> "clock not set"
-                d.timeSource == TimeSource.GPS -> "clock from GPS"
-                d.timeSource == TimeSource.PHONE -> "clock from this phone"
-                d.timeSource == TimeSource.NTP -> "clock from the internet"
+                !d.timeValid -> tr("clock not set")
+                d.timeSource == TimeSource.GPS -> tr("clock from GPS")
+                d.timeSource == TimeSource.PHONE -> tr("clock from this phone")
+                d.timeSource == TimeSource.NTP -> tr("clock from the internet")
                 else -> null
             }
-            add(HealthRow("System", listOfNotNull("Up ${Format.minutes(uptimeS ?: d.uptimeS)}", "DTT Dashcam ${d.osVersion}", "API ${d.apiRevision}", clock).joinToString(" · "), BoardIcons.Chip))
+            add(HealthRow(tr("System"), listOfNotNull(tr("Up {0}", Format.minutes(uptimeS ?: d.uptimeS)), "DTT Dashcam ${d.osVersion}", "API ${d.apiRevision}", clock).joinToString(" · "), BoardIcons.Chip))
         }
         st.gps?.let { g ->
-            val fix = when (g.fix) { GpsFix.FIX_3D -> "3D fix"; GpsFix.FIX_2D -> "2D fix"; GpsFix.NONE -> "No fix"; GpsFix.UNKNOWN -> null }
+            val fix = when (g.fix) { GpsFix.FIX_3D -> tr("3D fix"); GpsFix.FIX_2D -> tr("2D fix"); GpsFix.NONE -> tr("No fix"); GpsFix.UNKNOWN -> null }
             add(
                 HealthRow(
                     "GPS",
-                    listOfNotNull(fix, "${g.satellites} satellites", g.hdop?.let { "HDOP ${"%.1f".format(Locale.ROOT, it)}" }).joinToString(" · "),
+                    listOfNotNull(fix, trn(g.satellites, "{0} satellites", "{0} satellites"), g.hdop?.let { "HDOP ${"%.1f".format(Locale.ROOT, it)}" }).joinToString(" · "),
                     BoardIcons.Target,
                 ),
             )
@@ -298,16 +307,17 @@ private fun Rows(st: CameraState, uptimeS: Long?) {
         if (st.cameras.isNotEmpty()) {
             val text = CameraSide.entries.joinToString(" · ") { side ->
                 val f = st.cameras[side]
-                val name = if (side == CameraSide.FRONT) "Front" else "Rear"
-                name + " " + when (f?.state) {
-                    FeedState.OK -> listOfNotNull(Format.resolution(f.resolution), f.fps?.let { "$it fps" }).joinToString(" ").ifEmpty { "OK" }
-                    FeedState.ABSENT -> "not connected"
-                    FeedState.NO_SIGNAL -> "no signal"
-                    FeedState.ERROR -> "error"
-                    else -> "unknown"
+                val front = side == CameraSide.FRONT
+                when (f?.state) {
+                    FeedState.OK -> listOfNotNull(if (front) tr("Front") else tr("Rear"), Format.resolution(f.resolution), f.fps?.let { "$it fps" })
+                        .let { if (it.size == 1) it + tr("OK") else it }.joinToString(" ")
+                    FeedState.ABSENT -> if (front) tr("Front not connected") else tr("Rear not connected")
+                    FeedState.NO_SIGNAL -> if (front) tr("Front no signal") else tr("Rear no signal")
+                    FeedState.ERROR -> if (front) tr("Front error") else tr("Rear error")
+                    else -> if (front) tr("Front unknown") else tr("Rear unknown")
                 }
             }
-            add(HealthRow("Cameras", text, BoardIcons.Videocam))
+            add(HealthRow(tr("Cameras"), text, BoardIcons.Videocam))
         }
     }
     val shapes = listOf(BlobShapes.Cookie, BlobShapes.Clover, BlobShapes.Pent, BlobShapes.Burst, BlobShapes.Sunny)
@@ -323,8 +333,8 @@ private fun Rows(st: CameraState, uptimeS: Long?) {
 }
 
 private fun heatAction(a: String) = when (a) {
-    "screen_dim" -> "Screen dimmed"; "live_off" -> "Live view off"; "downloads_paused" -> "Downloads paused"
-    "fps_reduced" -> "Lower frame rate"; "shutdown_pending" -> "Shutting down soon"; else -> a
+    "screen_dim" -> tr("Screen dimmed"); "live_off" -> tr("Live view off"); "downloads_paused" -> tr("Downloads paused")
+    "fps_reduced" -> tr("Lower frame rate"); "shutdown_pending" -> tr("Shutting down soon"); else -> a
 }
 
 /**
@@ -341,9 +351,9 @@ object HealthHeat {
         val battery = t?.batteryC
         val chip = t?.socC
         return when {
-            battery != null -> Headline("Battery now", battery, chip?.let { "chip ${Format.degrees(it)}" })
-            chip != null -> Headline("Chip now", chip, "No battery reading from the camera")
-            else -> Headline("Heat now", null, null)
+            battery != null -> Headline(tr("Battery now"), battery, chip?.let { tr("chip {0}", Format.degrees(it)) })
+            chip != null -> Headline(tr("Chip now"), chip, tr("No battery reading from the camera"))
+            else -> Headline(tr("Heat now"), null, null)
         }
     }
 

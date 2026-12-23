@@ -37,6 +37,7 @@ import dtt.a800s.camera.SettingSpec
 import dtt.a800s.camera.SettingsDoc
 import dtt.a800s.camera.SpeedcamStatus
 import dtt.a800s.camera.SpeedcamVoiceStatus
+import dtt.a800s.camera.StartPicture
 import dtt.a800s.camera.Still
 import dtt.a800s.camera.StillSize
 import dtt.a800s.camera.TimeResult
@@ -55,6 +56,7 @@ import dtt.a800s.camera.perf.TestSetup
 import dtt.a800s.camera.logic.GpsLines
 import dtt.a800s.camera.logic.IncidentZip
 import dtt.a800s.camera.logic.PictureRules
+import dtt.a800s.i18n.tr
 import java.io.File
 import java.net.InetAddress
 import java.time.Instant
@@ -187,7 +189,7 @@ class CoreCameraRepository(
 
     /** One blocking core call on this thread, mapping every core failure to [CameraApiException]. */
     private fun <T> onClient(block: (DttClient) -> T): T {
-        val c = client ?: throw CameraApiException(ErrorCodes.NOT_CONNECTED, "No camera link")
+        val c = client ?: throw CameraApiException(ErrorCodes.NOT_CONNECTED, tr("No camera link"))
         return try {
             block(c)
         } catch (e: Exception) {
@@ -292,7 +294,7 @@ class CoreCameraRepository(
         PairingSession(sessionId = "core", expiresInS = 30, handle = PendingPair(password, clientName))
 
     override suspend fun pairFinish(session: PairingSession): PairingBundle {
-        val p = session.handle as? PendingPair ?: throw CameraApiException("session_expired", "Unknown pairing session")
+        val p = session.handle as? PendingPair ?: throw CameraApiException("session_expired", tr("Unknown pairing session"))
         return call {
             CoreMapping.bundle(
                 when (val pw = p.password) {
@@ -323,6 +325,41 @@ class CoreCameraRepository(
     override suspend fun installVoice(pack: ByteArray): VoiceStatus = call { CoreMapping.voice(it.voiceInstall(pack)) }
 
     override suspend fun resetVoice(): VoiceStatus = call { CoreMapping.voice(it.voiceReset()) }
+
+    // ---- start picture (API §10.7) ----
+
+    override suspend fun startPicture(): StartPicture = call { StartPicture(it.startPicture().id) }
+
+    override suspend fun setStartPicture(file: ByteArray): StartPicture = call { StartPicture(it.startPictureSet(file).id) }
+
+    override suspend fun resetStartPicture(): StartPicture = call { StartPicture(it.startPictureReset().id) }
+
+    // ---- maps and the route (feature nav, API §20) ----
+
+    override suspend fun navStatus(): dtt.a800s.camera.nav.NavStatus = call { CoreNav.status(it.navStatus()) }
+
+    override fun navSendPack(file: File, onSent: (dtt.a800s.camera.nav.NavSent) -> Unit): Flow<TransferProgress> = channelFlow {
+        val producer = coroutineContext.job
+        val size = file.length()
+        val listener = object : TransferListener {
+            override fun onProgress(progress: CoreProgress): Boolean {
+                trySend(TransferProgress(progress.bytesDone.toLong(), progress.totalBytes?.toLong() ?: size))
+                return producer.isActive
+            }
+        }
+        // The call also waits while the camera reads the pack back (up to three minutes).
+        val out = call { it.navUploadPackFile(file.absolutePath, listener) }
+        ensureActive()
+        if (out.cancelled) throw CameraApiException("cancelled", tr("The upload was stopped"))
+        onSent(dtt.a800s.camera.nav.NavSent(out.id, out.installed, out.error))
+        send(TransferProgress(out.receivedBytes.toLong(), out.sizeBytes.toLong(), done = true))
+    }.buffer(Channel.CONFLATED)
+
+    override suspend fun navRemovePack(id: String): dtt.a800s.camera.nav.NavStatus = call { CoreNav.status(it.navRemovePack(id)) }
+
+    override suspend fun navSetRoute(route: ByteArray): dtt.a800s.camera.nav.NavStatus = call { CoreNav.status(it.navSetRoute(route)) }
+
+    override suspend fun navClearRoute(): dtt.a800s.camera.nav.NavStatus = call { CoreNav.status(it.navClearRoute()) }
 
     // ---- speed cameras (feature speedcams) ----
 
@@ -519,7 +556,7 @@ class CoreCameraRepository(
             }
             val out = call { it.downloadToFileWithProgress(path, dest.absolutePath, ifRange != null, ifRange, listener) }
             ensureActive()
-            if (out.cancelled) throw CameraApiException("cancelled", "The download was stopped")
+            if (out.cancelled) throw CameraApiException("cancelled", tr("The download was stopped"))
             if (target == null) withContext(io) { sink.open(append = false).use { o -> dest.inputStream().use { it.copyTo(o) } } }
             val info = out.info
             val bytes = info.start.toLong() + info.bytesWritten.toLong()
@@ -562,7 +599,7 @@ class CoreCameraRepository(
                 }
             }
             c.downloadRangeToFile(path, file.absolutePath, start.toULong(), end?.toULong(), etag, listener).also {
-                if (gone) throw CameraApiException(ErrorCodes.NOT_CONNECTED, "The camera link was closed")
+                if (gone) throw CameraApiException(ErrorCodes.NOT_CONNECTED, tr("The camera link was closed"))
             }
         }
         send(TransferProgress(out.start.toLong() + out.bytesWritten.toLong(), out.totalSize?.toLong(), done = true, etag = out.etag))
@@ -594,9 +631,9 @@ class CoreCameraRepository(
      * ([IncidentZip]: STORED entries, index with SHA-256s). Staged in [scratchDir], removed after.
      */
     override suspend fun buildIncidentPack(clipIds: List<String>, sink: ByteSink): IncidentPack {
-        val key = deviceKey ?: throw CameraApiException(ErrorCodes.NOT_SUPPORTED, "No device key from pairing to verify the clips with")
-        val clips = clipIds.map { id -> findClip(id) ?: throw CameraApiException(ErrorCodes.NOT_FOUND, "No clip $id.", 404) }
-        if (clips.any { !it.hashed }) throw CameraApiException(ErrorCodes.NOT_HASHED, "Only event and marked clips carry proof.", 404)
+        val key = deviceKey ?: throw CameraApiException(ErrorCodes.NOT_SUPPORTED, tr("No device key from pairing to verify the clips with"))
+        val clips = clipIds.map { id -> findClip(id) ?: throw CameraApiException(ErrorCodes.NOT_FOUND, tr("No clip {0}.", id), 404) }
+        if (clips.any { !it.hashed }) throw CameraApiException(ErrorCodes.NOT_HASHED, tr("Only event and marked clips carry proof."), 404)
         val work = withContext(io) { File(scratchDir, "incident-${System.nanoTime()}").apply { mkdirs() } }
         try {
             val entries = mutableListOf<IncidentZip.Entry>()
@@ -693,16 +730,16 @@ class CoreCameraRepository(
         }
         val out = call { it.uploadUpdateFile(staged.absolutePath, listener) }
         ensureActive()
-        if (out.cancelled) throw CameraApiException("cancelled", "The upload was stopped")
+        if (out.cancelled) throw CameraApiException("cancelled", tr("The upload was stopped"))
         if (!out.sha256.equals(pkg.sha256, ignoreCase = true)) {
-            throw CameraApiException("bad_hash", "The package on the phone does not match its SHA-256")
+            throw CameraApiException("bad_hash", tr("The package on the phone does not match its SHA-256"))
         }
         val deadline = System.nanoTime() + verifyTimeoutMs * 1_000_000
         while (true) {
             val st = updateStatus()
             if (st.state == UpdateState.VERIFIED && (st.stagedSha256 == null || st.stagedSha256.equals(out.sha256, ignoreCase = true))) break
-            if (st.state == UpdateState.FAILED) throw CameraApiException(st.code ?: "update_failed", "The camera refused the package")
-            if (System.nanoTime() > deadline) throw CameraApiException("timeout", "The camera did not finish checking the package")
+            if (st.state == UpdateState.FAILED) throw CameraApiException(st.code ?: "update_failed", tr("The camera refused the package"))
+            if (System.nanoTime() > deadline) throw CameraApiException("timeout", tr("The camera did not finish checking the package"))
             delay(1_000)
         }
         if (own == null) withContext(io) { staged.delete() }

@@ -11,9 +11,11 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import dtt.a800s.i18n.I18n
 
 /**
  * UI-1: follow the wallpaper (dynamic colour, Android 12+), with the indigo #4355B9 scheme as the
@@ -135,7 +137,8 @@ fun DttTheme(dark: Boolean, dynamic: Boolean = true, content: @Composable () -> 
         dark -> IndigoDark
         else -> IndigoLight
     }
+    val typography = if (I18n.rightToLeft) remember { DttTypography.rightToLeft() } else DttTypography
     CompositionLocalProvider(LocalFixedColors provides if (dark) FixedColors.Dark else FixedColors.Light) {
-        MaterialExpressiveTheme(colorScheme = scheme, motionScheme = MotionScheme.expressive(), typography = DttTypography, content = content)
+        MaterialExpressiveTheme(colorScheme = scheme, motionScheme = MotionScheme.expressive(), typography = typography, content = content)
     }
 }

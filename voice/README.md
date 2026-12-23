@@ -98,16 +98,16 @@ installed; the app carries them all.
 
 | | Prompts (43 clips) | Driving pack (89 clips) |
 |---|---|---|
-| English | 578,380 (in the firmware) | 1,083,347 |
-| Hindi | 731,536 | 1,200,694 |
-| Spanish | 744,827 | 1,098,196 |
-| Portuguese | 708,221 | 1,149,955 |
-| Russian | 661,889 | 990,248 |
-| Turkish | 597,839 | 933,339 |
-| Polish | 629,366 | 935,393 |
-| Persian | 828,266 | 1,389,853 |
+| English | 578,380 (in the firmware) | 1,083,345 |
+| Hindi | 731,536 | 1,196,596 |
+| Spanish | 744,827 | 1,098,194 |
+| Portuguese | 708,221 | 1,147,685 |
+| Russian | 661,889 | 990,246 |
+| Turkish | 597,839 | 933,337 |
+| Polish | 629,366 | 935,391 |
+| Persian | 828,266 | 1,385,530 |
 
-In the app: 13,682,969 bytes in 15 packs. The limit for one pack is 1,572,864.
+In the app: 13,672,268 bytes in 15 packs. The limit for one pack is 1,572,864.
 
 ## Speed-camera alerts
 
@@ -117,6 +117,10 @@ pack per language, `packs/speedcam-<lang>.dttvoice`. They are never in the firmw
 app carries all of them and pushes the one for its own language, or the one the owner picks
 (*Settings › Speed cameras › Alert voice*), with
 `PUT /api/v1/speedcams/voice` (API.md §18.2). Every voicegen command takes `--set speedcam`:
+
+`sc_over_limit`, `sc_rest` and the guidance clips are `optional = true` in the catalogue: a pack
+without them still works (speedcamd chimes for the first two), and `render`, `check` and `pack` skip
+them where a language has no text or clip. The packs here have all of them.
 
 ```sh
 cargo run -p voicegen -- render --set speedcam --import DIR --label kokoro-82m:af_heart:speed1 --lang en
@@ -167,15 +171,16 @@ it with `PUT /api/v1/speedcams/voice`, the camera keeps it as `/data/speedcams/v
 there is one language choice, one upload and one file for the speed cameras, the two warnings and
 the guidance. The prompt pack (`catalog.toml`) is another pack and has none of these.
 
-The 45 `sc_*` ids are required (`dtt_core::speedcams::VOICE_CLIPS`), as before. The ids below are
-**optional** for the camera (`dtt_core::voicepack::DRIVING_EXTRA_CLIPS`): firmware from before them
+The 45 `sc_*` ids for the cameras are required (`dtt_core::speedcams::VOICE_CLIPS`), as before. The ids below are
+**optional** for the camera (`dtt_core::voicepack::GUIDANCE_CLIPS` for `nav_*`, `dtt_core::speedcams::OPTIONAL_VOICE_CLIPS`
+for the two warnings): firmware from before them
 takes the pack and ignores them, and a camera with an older pack does not have them, so **ask the
 pack before you say one** (`Voice::render` gives `None`) and fall back to a chime or silence.
 
 | Id | English |
 |---|---|
-| `overspeed` | Watch your speed. |
-| `rest_reminder` | You have been driving for a long time. Please take a break. |
+| `sc_over_limit` | Watch your speed. |
+| `sc_rest` | You have been driving for a long time. Please take a break. |
 | `nav_in_<metres>`: 50, 100, 150, 200, 250, 300, 400, 500, 600, 700, 800, 900, 1000, 1500, 2000, 3000, 5000, 10000 | In three hundred metres, / In one and a half kilometres, |
 | `nav_left`, `nav_right` | turn left. |
 | `nav_slight_left`, `nav_slight_right` | turn slightly left. |

@@ -270,6 +270,13 @@ pub struct DttClient {
     pending: Mutex<Option<PairingResult>>,
 }
 
+impl DttClient {
+    /// The client behind the bindings (for the bindings in other files).
+    pub(crate) fn api(&self) -> &ApiClient {
+        &self.inner
+    }
+}
+
 #[uniffi::export]
 impl DttClient {
     /// A client for one camera.
@@ -848,6 +855,21 @@ impl DttClient {
         Ok(self.inner.voice_reset()?)
     }
 
+    /// `GET /api/v1/start-picture`: the owner's start picture (feature `start_picture`).
+    pub fn start_picture(&self) -> Result<client::StartPicture, DttError> {
+        Ok(self.inner.start_picture()?)
+    }
+
+    /// `PUT /api/v1/start-picture`: a ready-to-draw picture. Throws `Api(400, bad_picture)`.
+    pub fn start_picture_set(&self, file: Vec<u8>) -> Result<client::StartPicture, DttError> {
+        Ok(self.inner.start_picture_set(&file)?)
+    }
+
+    /// `DELETE /api/v1/start-picture`: the DTT OS start screen again.
+    pub fn start_picture_reset(&self) -> Result<client::StartPicture, DttError> {
+        Ok(self.inner.start_picture_reset()?)
+    }
+
     /// `GET /api/v1/speedcams`: the camera's speed-camera list, or `None` when it has none
     /// (feature `speedcams`).
     pub fn speedcams_status(&self) -> Result<Option<client::SpeedcamStatus>, DttError> {
@@ -886,7 +908,7 @@ pub trait TransferListener: Send + Sync {
 
 /// Adapts a listener to the client's progress callback; a listener error stops the transfer
 /// and is kept in `failure`.
-fn listener_fn<'a>(
+pub(crate) fn listener_fn<'a>(
     l: &'a dyn TransferListener,
     failure: &'a mut Option<DttError>,
 ) -> impl FnMut(&client::TransferProgress) -> bool + 'a {

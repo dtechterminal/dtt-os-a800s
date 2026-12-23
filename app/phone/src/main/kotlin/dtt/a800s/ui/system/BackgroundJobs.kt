@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import dtt.a800s.diagnostics.JobDiagnostics
 import dtt.a800s.diagnostics.JobWait
 import dtt.a800s.diagnostics.JobWaitWords
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.common.BlobIcon
 import dtt.a800s.ui.common.BlobShapes
 import dtt.a800s.ui.common.BlobTone
@@ -42,18 +43,18 @@ fun BackgroundJobsSection(modifier: Modifier = Modifier) {
         value = withContext(Dispatchers.IO) { runCatching { diagnostics.speedcamSync() }.getOrDefault(emptyList()) }
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        BoardSection("Background jobs")
+        BoardSection(tr("Background jobs"))
         BoardGroup {
             val list = jobs
             if (list == null) {
-                BoardRow("Reading…", groupShape(0, 1))
+                BoardRow(tr("Reading…"), groupShape(0, 1))
             } else {
                 list.forEachIndexed { i, w ->
                     BoardRow(
                         w.title, groupShape(i, list.size), subtitle = JobWaitWords.describe(w),
-                        onClick = { reads++ }, onClickLabel = "Read again",
+                        onClick = { reads++ }, onClickLabel = tr("Read again"),
                         leading = { BlobIcon(BoardIcons.History, if (i == 0) BlobShapes.Pent else BlobShapes.Sunny, BlobTone.Secondary) },
-                        trailing = { Txt("Read again", style = Dt.style(14f, 600), color = MaterialTheme.colorScheme.primary) },
+                        trailing = { Txt(tr("Read again"), style = Dt.style(14f, 600), color = MaterialTheme.colorScheme.primary) },
                     )
                 }
             }

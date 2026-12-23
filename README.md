@@ -137,8 +137,9 @@ If you depend on one of these today, stay on stock for now.
 - English, Hindi, Spanish, Portuguese, Russian, Turkish, Polish or Persian: computer voices, in your app's language until you pick another.
 - The camera speaks through its own speaker, early enough to slow down gently, then at 200, 100 and
   10 m, and shows the distance on screen. Your music and your car's audio are never touched.
-- The phone keeps the list current (India: [netbus.in](https://netbus.in) plus OpenStreetMap) and
-  sends it to the camera only when it changes ([speedcam/README.md](speedcam/README.md),
+- Warns when you are over a camera's limit, and reminds you to take a break if you want it to.
+- Pick your countries: India from [netbus.in](https://netbus.in), the others from OpenStreetMap
+  ([tools/speedcamgen](tools/speedcamgen/README.md)). The phone keeps the list current and sends it to the camera only when it changes ([speedcam/README.md](speedcam/README.md),
   [voice/README.md](voice/README.md)).
 
 ### 🎞️ A library that finds the clip
@@ -251,44 +252,57 @@ says how they are made.
 > recorder don't apply. Read [Status](#status) too: some parts have run only on our own camera, and
 > some only in simulation.
 
-Two parts: DTT Dashcam goes onto the camera **by SD card**, and the app onto your phone. The app then keeps
-itself up to date from this repository's [GitHub Releases](https://github.com/dtechterminal/dtt-os-a800s/releases).
+Two parts: DTT Dashcam goes onto the camera **by memory card**, and the app onto your phone. A small
+program for Windows, macOS or Linux prepares the card; there is nothing to compile.
 
 > [!IMPORTANT]
-> Read [Going back to stock](#going-back-to-stock) first, and keep the official firmware file. The
-> camera only installs an SD-card update on **DC power** (car or USB power, not the battery alone).
-> Don't cut power while the update runs.
+> Read [Going back to stock](#going-back-to-stock) first, and keep your 70mai file. The camera
+> installs an update from the card only on **car or USB power**, not on its battery. Don't cut the
+> power while the update runs.
 
-### 1. First install, by SD card
+### What you need
 
-You need the camera on stock firmware **2.2.31ww**, a microSD card, and **your own copy of the official
-2.2.31ww update file** (`FW_DR2800.bin`, downloaded from 70mai). DTT Dashcam never distributes 70mai files:
-the installer builds the SD image from your copy, keeping only the stock kernel and the media drivers
-our recorder still needs, and tells you whether your file is the supported stock image.
+- A **70mai A800S** on 70mai's firmware **2.2.31ww**.
+- The camera's **microSD card**, formatted FAT32 (the camera's own *Format* does that, and erases the
+  card), and a card reader for your computer.
+- **Your own copy of 70mai's firmware file**, version 2.2.31ww. DTT Dashcam keeps 70mai's kernel and
+  media drivers, which are not ours to give away, so the program takes them from your copy, on your
+  computer. It uses only the unmodified 70mai file and says so if yours is another one.
+
+**Where the 70mai file comes from.** 70mai has no download page for it: its app downloads the file to
+your phone when it updates the camera, and calls the same file 2.3.31ww. We found it on an Android
+phone in `Android/data/com.banyac.midrive.app.intl/files/ota/dashcam/`, with a name like
+`OTA_…_full.bin`. Connect the phone to a computer by USB and copy it from there; many phones hide this
+folder from their own file manager. If the 70mai app doesn't offer you the update, we know of no other
+official source, and we can't send you the file.
+
+### 1. The camera
+
+1. Download the installer from the [latest release](https://github.com/dtechterminal/dtt-os-a800s/releases/latest)
+   and unpack it: `dtt-install-windows.zip`, `dtt-install-macos.zip`, or for Linux
+   `dtt-install-linux-x86_64.tar.gz` (`aarch64` for ARM). *Release 1.0.0 doesn't have it yet; for
+   that one, [make the card file yourself](#make-the-card-file-yourself).*
+2. Put the camera's card into your computer and start **`dtt-install`**:
+   - **Windows:** double-click it. If Windows says it doesn't know the program, choose *More info*,
+     then *Run anyway*.
+   - **macOS:** double-click it. macOS blocks it the first time, because we are not registered with
+     Apple: open *System Settings › Privacy & Security*, choose *Open Anyway*, and start it again.
+   - **Linux:** run `./dtt-install` in a terminal.
+3. It asks for your 70mai file and for the card, checks both, writes one file, `FW_DR2800.bin`, to the
+   card and reads it back. Your recordings stay. If something is wrong, it says what, and writes
+   nothing.
+4. Eject the card, put it into the camera and connect car or USB power. If the camera asks whether to
+   install the update, press the right key. It takes two to three minutes and restarts by itself.
+5. When the camera records again, delete `FW_DR2800.bin` from the card.
+
+In a terminal, in its folder, one command does the same without questions:
 
 ```sh
-# The slot image is a release asset: dtt-dashcam-X.Y.Z-slot.img (see RELEASING.md for every asset).
-cargo run --release -p dtt-fwpack -- vendor FW_DR2800.stock.bin out/
-cargo run --release -p dtt-fwpack -- pack --stock FW_DR2800.stock.bin \
-    --slot dtt-dashcam-X.Y.Z-slot.img --vendor out/vendor.sqfs \
-    --boot-env stock --mma-heap 0x10000000 -o FW_DR2800.bin
-cargo run --release -p dtt-fwpack -- check FW_DR2800.bin
+./dtt-install 70MAI_FILE.bin CARD      # CARD: E:\, "/Volumes/NO NAME", or a folder to copy from
 ```
 
-Keep the two options `--boot-env stock --mma-heap 0x10000000`: this is the set-up our own camera has run
-every day. The packer's default, `--boot-env ab`, prepares the camera for updates over Wi-Fi, but it has run
-only in our emulator so far, never on a camera. Until it has, camera updates go by SD card, the same way
-as this first install; the app says so when it finds one.
-
-Then:
-
-1. Copy the new `FW_DR2800.bin` to the root of the card, and nothing else of ours.
-2. Put the card in the camera and power it from DC. The bootloader installs the image and restarts.
-3. When the camera records again, take the card out and delete `FW_DR2800.bin` from it.
-
-The image writes only the kernel, our system and the vendor image; it never writes IPL, IPL_CUST,
-UBOOT, CIS or the factory data. [tools/fwpack/README.md](tools/fwpack/README.md) has the details and
-a browser build of the same packer.
+The program needs no internet and sends nothing. The image it makes never writes the camera's
+bootloader. [tools/install/README.md](tools/install/README.md) says what it checks.
 
 ### 2. The app
 
@@ -304,11 +318,13 @@ sideloaded apps only with its developer setting **Unknown sources** turned on
 ### 3. Updates
 
 The app checks the latest release once a day (or *Check now*) and installs its own update after checking
-the APK's SHA-256 and signing certificate. For now, update the camera by SD card, as in step 1.
+the APK's SHA-256 and signing certificate. For now, update the camera by memory card: download the new
+release's installer and do step 1 again, with the same 70mai file.
 
-Camera updates from the app are built, but wait for a first proof on a real camera: they need the
-packer's `--boot-env ab` set-up (step 1). With it, the camera verifies the package's signature and its anti-rollback counter before it
-installs, and goes back to the previous version if the new one doesn't start.
+Camera updates from the app are built, but wait for a first proof on a real camera, so the installer
+doesn't prepare the camera for them yet, and the app says so when it finds one. Once they are in use, the
+camera verifies the package's signature and its anti-rollback counter before it installs, and goes back to
+the previous version if the new one doesn't start.
 
 ### Going back to stock
 
@@ -343,6 +359,33 @@ cd app
 The debug app runs entirely against a simulated camera on an emulator: live pictures, clips, trips,
 pairing and updates included ([app/README.md › Build](app/README.md#build)).
 
+### Make the card file yourself
+
+The installer from source, with the release's `dtt-dashcam-X.Y.Z-sdcard-set.zip` unpacked (releases
+after 1.0.0; the program accepts only files signed with the release key):
+
+```sh
+cargo run --release -p dtt-install -- --files a800s-X.Y.Z 70MAI_FILE.bin CARD
+```
+
+Or step by step with the packer, for release 1.0.0 or a slot image you built yourself:
+
+```sh
+# The slot image is a release asset: dtt-dashcam-X.Y.Z-slot.img (or os/out/slot.img).
+cargo run --release -p dtt-fwpack -- vendor FW_DR2800.stock.bin out/
+cargo run --release -p dtt-fwpack -- pack --stock FW_DR2800.stock.bin \
+    --slot dtt-dashcam-X.Y.Z-slot.img --vendor out/vendor.sqfs \
+    --boot-env stock --mma-heap 0x10000000 -o FW_DR2800.bin
+cargo run --release -p dtt-fwpack -- check FW_DR2800.bin
+```
+
+Keep the two options `--boot-env stock --mma-heap 0x10000000`: this is the set-up our own camera has run
+every day, and the only one the installer builds. The packer's default, `--boot-env ab`, prepares the camera
+for updates over Wi-Fi, but it has run only in our emulator so far, never on a camera. Copy the new
+`FW_DR2800.bin` to the top of the card and go on with step 4 of [The camera](#1-the-camera). (The
+installer also replaces the camera's start-up and update pictures with ours; here that takes `misc` and
+`--misc`, [tools/fwpack/README.md](tools/fwpack/README.md).)
+
 ## Project layout
 
 | Directory | What |
@@ -359,7 +402,7 @@ pairing and updates included ([app/README.md › Build](app/README.md#build)).
 | [`os/`](os/) | The Buildroot image: init, configuration, no telnet, SSH or flash tools |
 | [`stockbridge/`](stockbridge/) | Phase 1 bridge between our display and the stock recorder |
 | [`contracts/`](contracts/) | Shared identifiers and test vectors ([docs/CONTRACTS.md](docs/CONTRACTS.md)) |
-| [`tools/`](tools/) | SD image packer, release tools, emulator, benchmarks, firmware research helpers, screenshots |
+| [`tools/`](tools/) | Card installer, SD image packer, release tools, emulator, benchmarks, firmware research helpers, screenshots |
 | [`docs/`](docs/) | Plan, decisions, API, research and test records |
 | [`design/`](design/), [`spikes/`](spikes/) | Design notes; throwaway experiments |
 

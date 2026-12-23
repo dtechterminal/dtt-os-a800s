@@ -1,0 +1,16 @@
+{
+ "No camera link": "اتصالی با دوربین نیست",
+ "No clip {0}.": "کلیپ {0} وجود ندارد.",
+ "No device key from pairing to verify the clips with": "کلید دستگاه از جفت‌سازی برای تأیید کلیپ‌ها موجود نیست",
+ "No key for signed calls": "کلیدی برای درخواست‌های امضاشده نیست",
+ "Only event and marked clips carry proof.": "فقط کلیپ‌های رویداد و علامت‌گذاری‌شده مدرک اصالت دارند.",
+ "Request signing failed ({0})": "امضای درخواست انجام نشد ({0})",
+ "The camera did not answer in time": "دوربین به‌موقع پاسخ نداد",
+ "The camera did not finish checking the package": "دوربین بررسی بسته را تمام نکرد",
+ "The camera link was closed": "اتصال با دوربین بسته شد",
+ "The camera refused the package": "دوربین بسته را نپذیرفت",
+ "The download was stopped": "دانلود متوقف شد",
+ "The package on the phone does not match its SHA-256": "بستهٔ موجود در گوشی با SHA-256 آن مطابقت ندارد",
+ "The upload was stopped": "ارسال متوقف شد",
+ "Unknown pairing session": "این جفت‌سازی شناخته‌شده نیست"
+}

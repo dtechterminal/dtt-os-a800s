@@ -1,5 +1,8 @@
 package dtt.a800s.camera.perf
 
+import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trKey
+import dtt.a800s.i18n.trOf
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
@@ -42,13 +45,13 @@ object PerfMath {
     // ---- labels ----
 
     private val NAMED_DISTANCES = listOf(
-        18.288 to "60 ft", 100.584 to "330 ft", Perf.MILE / 8 to "1/8 mile", 304.8 to "1000 ft",
-        Perf.MILE / 4 to "1/4 mile", Perf.MILE / 2 to "1/2 mile", Perf.MILE to "1 mile",
+        18.288 to "60 ft", 100.584 to "330 ft", Perf.MILE / 8 to trKey("1/8 mile"), 304.8 to "1000 ft",
+        Perf.MILE / 4 to trKey("1/4 mile"), Perf.MILE / 2 to trKey("1/2 mile"), Perf.MILE to trKey("1 mile"),
     )
 
     /** As the camera names distances (core `distance_label`). */
     fun distanceLabel(m: Double): String =
-        NAMED_DISTANCES.firstOrNull { abs(it.first - m) < 0.01 }?.second ?: "0–${m.roundToInt()} m"
+        NAMED_DISTANCES.firstOrNull { abs(it.first - m) < 0.01 }?.second?.let(::trOf) ?: "0–${m.roundToInt()} m"
 
     /** "0–100 km/h", "100–0 km/h", "1/4 mile", in the unit the test was named in. */
     fun label(t: TestSetup): String {
@@ -62,26 +65,26 @@ object PerfMath {
     /** Null when the camera will accept [t]; otherwise what to tell the owner. */
     fun validate(t: TestSetup): String? {
         val max = 300 * Perf.KMH
-        if (t.startSpeedMps !in 0.0..max || t.endSpeedMps !in 0.0..max) return "Speeds go from 0 to 300 km/h (186 mph)."
+        if (t.startSpeedMps !in 0.0..max || t.endSpeedMps !in 0.0..max) return tr("Speeds go from 0 to 300 km/h (186 mph).")
         t.endDistanceM?.let { d ->
-            if (t.kind != Perf.ACCEL || t.startSpeedMps > 0) return "A distance test starts standing still."
-            if (d !in 10.0..3000.0) return "The distance must be between 10 m and 3,000 m."
+            if (t.kind != Perf.ACCEL || t.startSpeedMps > 0) return tr("A distance test starts standing still.")
+            if (d !in 10.0..3000.0) return tr("The distance must be between 10 m and 3,000 m.")
             return null
         }
         return when (t.kind) {
             Perf.ACCEL -> when {
-                t.endSpeedMps < t.startSpeedMps + 5 * Perf.KMH - 1e-9 -> "The end speed must be at least 5 km/h (3 mph) above the start."
-                t.rollout && t.startSpeedMps > 0 -> "Rollout applies to standing starts only."
+                t.endSpeedMps < t.startSpeedMps + 5 * Perf.KMH - 1e-9 -> tr("The end speed must be at least 5 km/h (3 mph) above the start.")
+                t.rollout && t.startSpeedMps > 0 -> tr("Rollout applies to standing starts only.")
                 else -> null
             }
             Perf.DECEL -> when {
-                t.startSpeedMps < t.endSpeedMps + 5 * Perf.KMH - 1e-9 -> "The start speed must be at least 5 km/h (3 mph) above the end."
-                t.startSpeedMps < 10 * Perf.KMH - 1e-9 -> "Braking tests start at 10 km/h (6 mph) or more."
-                t.rollout -> "Rollout applies to standing starts only."
-                (t.accelTriggerG ?: 0.3) !in 0.1..1.5 -> "The braking trigger must be between 0.1 g and 1.5 g."
+                t.startSpeedMps < t.endSpeedMps + 5 * Perf.KMH - 1e-9 -> tr("The start speed must be at least 5 km/h (3 mph) above the end.")
+                t.startSpeedMps < 10 * Perf.KMH - 1e-9 -> tr("Braking tests start at 10 km/h (6 mph) or more.")
+                t.rollout -> tr("Rollout applies to standing starts only.")
+                (t.accelTriggerG ?: 0.3) !in 0.1..1.5 -> tr("The braking trigger must be between 0.1 g and 1.5 g.")
                 else -> null
             }
-            else -> "Unknown test."
+            else -> tr("Unknown test.")
         }
     }
 
@@ -310,11 +313,11 @@ object PerfMath {
 
     /** The owner-facing words for a quality note. */
     fun noteText(note: String): String = when (note) {
-        "low_rate" -> "GPS updates were slow"
-        "gap" -> "GPS dropped out for a moment"
-        "invalid_fix" -> "GPS lost its fix"
-        "few_satellites" -> "Few satellites"
-        "high_hdop" -> "Weak satellite geometry"
+        "low_rate" -> tr("GPS updates were slow")
+        "gap" -> tr("GPS dropped out for a moment")
+        "invalid_fix" -> tr("GPS lost its fix")
+        "few_satellites" -> tr("Few satellites")
+        "high_hdop" -> tr("Weak satellite geometry")
         else -> note.replace('_', ' ')
     }
 
@@ -340,18 +343,18 @@ object PerfMath {
     /** The status headline, as the camera's own Performance screen says it (shell/src/perf.rs). */
     fun stateWord(s: PerfState): String = when (s.state) {
         Perf.WAITING -> when (s.waitingFor) {
-            "stop" -> "STOP"
-            "slow_down" -> "SLOW DOWN"
-            "speed_up" -> "SPEED UP"
-            "accel_axis" -> "CALIBRATE"
-            else -> "NO GPS"
+            "stop" -> tr("STOP")
+            "slow_down" -> tr("SLOW DOWN")
+            "speed_up" -> tr("SPEED UP")
+            "accel_axis" -> tr("CALIBRATE")
+            else -> tr("NO GPS")
         }
-        Perf.ARMED -> "READY"
-        Perf.RUNNING -> "TIMING"
-        Perf.DONE -> "DONE"
-        Perf.IDLE -> "NOT ARMED"
-        Perf.INACTIVE -> "NOT ARMED"
-        else -> "NOT AVAILABLE"
+        Perf.ARMED -> tr("READY")
+        Perf.RUNNING -> tr("TIMING")
+        Perf.DONE -> tr("DONE")
+        Perf.IDLE -> tr("NOT ARMED")
+        Perf.INACTIVE -> tr("NOT ARMED")
+        else -> tr("NOT AVAILABLE")
     }
 
     /** The line under the headline, in the camera's words; speeds in [unit]. */
@@ -360,36 +363,36 @@ object PerfMath {
         fun u(mps: Double) = "${unit.of(mps).roundToInt()} ${unit.label}"
         return when (s.state) {
             Perf.WAITING -> when (s.waitingFor) {
-                "stop" -> "Come to a stop to arm"
-                "slow_down" -> "Get below ${u(t?.startSpeedMps ?: 0.0)}"
-                "speed_up" -> "Get near ${u(t?.startSpeedMps ?: 0.0)}"
-                "accel_axis" -> "Stand still, then drive straight"
-                else -> "Waiting for a fix"
+                "stop" -> tr("Come to a stop to arm")
+                "slow_down" -> tr("Get below {0}", u(t?.startSpeedMps ?: 0.0))
+                "speed_up" -> tr("Get near {0}", u(t?.startSpeedMps ?: 0.0))
+                "accel_axis" -> tr("Stand still, then drive straight")
+                else -> tr("Waiting for a fix")
             }
             Perf.ARMED -> when {
-                t?.kind == Perf.DECEL -> "Brake from ${u(t.startSpeedMps)}"
-                t == null || t.isStanding -> "Launch when ready"
-                else -> "Timing starts at ${u(t.startSpeedMps)}"
+                t?.kind == Perf.DECEL -> tr("Brake from {0}", u(t.startSpeedMps))
+                t == null || t.isStanding -> tr("Launch when ready")
+                else -> tr("Timing starts at {0}", u(t.startSpeedMps))
             }
-            Perf.RUNNING -> "Timing"
-            Perf.DONE -> "Ready for the next run"
-            Perf.IDLE, Perf.INACTIVE -> "Press Arm to start"
-            else -> "The Performance service is not running"
+            Perf.RUNNING -> tr("Timing")
+            Perf.DONE -> tr("Ready for the next run")
+            Perf.IDLE, Perf.INACTIVE -> tr("Press Arm to start")
+            else -> tr("The Performance service is not running")
         }
     }
 
     /** The camera's words for Performance errors (shell/src/perf.rs). */
     fun errorText(code: String): String = when (code) {
-        "no_fix" -> "No GPS fix yet"
-        "no_heading" -> "Drive a little first"
-        "no_line" -> "Set the start line first"
-        "no_session" -> "No lap session"
-        "busy" -> "Stop the lap session first"
-        "heat" -> "Too hot for tests"
-        "invalid_value" -> "The camera refused this test"
-        "not_supported" -> "This camera has no Performance mode"
-        "not_connected" -> "Not connected to the camera"
-        else -> "Performance not available ($code)"
+        "no_fix" -> tr("No GPS fix yet")
+        "no_heading" -> tr("Drive a little first")
+        "no_line" -> tr("Set the start line first")
+        "no_session" -> tr("No lap session")
+        "busy" -> tr("Stop the lap session first")
+        "heat" -> tr("Too hot for tests")
+        "invalid_value" -> tr("The camera refused this test")
+        "not_supported" -> tr("This camera has no Performance mode")
+        "not_connected" -> tr("Not connected to the camera")
+        else -> tr("Performance not available ({0})", code)
     }
 
     // ---- air (weather correction, SAE J1349 style) ----

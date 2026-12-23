@@ -237,7 +237,7 @@ const FLAGS: [(&str, &str, &str, &str); 31] = [
     (
         "shell-socket",
         "string",
-        "the shell's socket for the camera screen settings driving_view and driving_keys (default /run/dtt/shell.sock; in memory with -mock; none = not offered)",
+        "the shell's socket for the camera screen settings driving_view, driving_keys and language (default /run/dtt/shell.sock; in memory with -mock; none = not offered)",
         "",
     ),
     (

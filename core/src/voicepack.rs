@@ -89,13 +89,11 @@ pub const REQUIRED_CLIPS: &[&str] = &[
 ];
 
 /// The clips a *driving pack* (the speed-camera pack, `voice/speedcam/catalog.toml`) has besides
-/// [`crate::speedcams::VOICE_CLIPS`]: the overspeed and rest warnings and turn-by-turn guidance
+/// [`crate::speedcams::VOICE_CLIPS`] and its two optional ones, for turn-by-turn guidance
 /// (what each says and how they join: voice/README.md "Driving prompts"). The camera never
 /// requires them, so firmware from before them takes the pack, and a pack from before them still
 /// works: whoever speaks one asks [`Pack::clip`] first.
-pub const DRIVING_EXTRA_CLIPS: &[&str] = &[
-    "overspeed",
-    "rest_reminder",
+pub const GUIDANCE_CLIPS: &[&str] = &[
     "nav_in_50",
     "nav_in_100",
     "nav_in_150",

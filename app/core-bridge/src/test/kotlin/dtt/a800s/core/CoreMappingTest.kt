@@ -94,8 +94,17 @@ class CoreMappingTest {
         }
     }
 
+    /** A second list of features here hid speed cameras once (A46) and the start picture later. */
     @Test
-    fun helloKeepsOnlyImplementedFeatures() {
+    fun everyFeatureTheAppKnowsGetsThrough() {
+        val h = CoreMapping.hello(
+            Hello(1u, "1.1", "dtt-os-a800s", "A800S", "7f2c1c0e5b7d2468", "DTT-A800S-7F2C", "e1", "2026-12-20T08:10:00+05:30", true, true, null, Feature.entries.map { it.wire }),
+        )
+        assertEquals(Feature.entries.toSet(), h.features)
+    }
+
+    @Test
+    fun helloDropsOnlyUnknownFeatures() {
         val h = CoreMapping.hello(
             Hello(
                 1u, "1.0", "dtt-os-a800s", "A800S", "7f2c1c0e5b7d2468", "DTT-A800S-7F2C", "e1",
@@ -111,7 +120,6 @@ class CoreMappingTest {
             h.features,
             "unknown flags dropped",
         )
-        assertTrue(Feature.NETWORK in CoreMapping.IMPLEMENTED && Feature.CLIENTS in CoreMapping.IMPLEMENTED, "Paired phones uses them (S9)")
         assertEquals(PairingWindowState.OPEN, h.pairing.state)
         assertEquals(5, h.pairing.attemptsLeft)
         assertEquals("pending", h.pairing.approval)
@@ -285,8 +293,8 @@ class CoreMappingTest {
         val f = assertIs<LiveFrame.Media>(CoreMapping.liveFrame(LiveMessage.Fragment(byteArrayOf(1), true)))
         assertTrue(f.keyFrame)
         assertEquals(LiveFrame.End("heat", "too hot"), CoreMapping.liveFrame(LiveMessage.Stopped("heat", "too hot")))
-        val sum = CoreMapping.summary(listOf(FolderSummary("Event", "front", 3u, 300u), FolderSummary("Mystery", "front", 1u, 1u)))
-        assertEquals(listOf(dtt.a800s.camera.FilesSummary(ClipCategory.EVENT, CameraSide.FRONT, 3, 300)), sum)
+        val sum = CoreMapping.summary(listOf(FolderSummary("Event", "front", 3u, 300u, 20u), FolderSummary("Mystery", "front", 1u, 1u, 0u)))
+        assertEquals(listOf(dtt.a800s.camera.FilesSummary(ClipCategory.EVENT, CameraSide.FRONT, 3, 300, 20)), sum)
         val del = CoreMapping.deleted(uniffi.dtt_core.DeleteResult(listOf("a"), mapOf("b" to ItemError("protected", "locked"))))
         assertEquals("protected", del.failed.getValue("b").code)
         val log = CoreMapping.gpsLog(GpsLogInfo("GPSData000001.txt", 10u, "2026-12-17T04:47:42Z"))

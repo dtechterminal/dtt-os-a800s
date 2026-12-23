@@ -13,8 +13,9 @@ import androidx.compose.ui.unit.dp
  * icon library. Paths are copied from the canvas boards where they exist there.
  */
 object DttIcons {
-    private fun icon(name: String, vararg paths: String, width: Float = 2f): ImageVector =
-        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
+    /** [mirror]: turned round in a right-to-left language, for what points along the text. */
+    private fun icon(name: String, vararg paths: String, width: Float = 2f, mirror: Boolean = false): ImageVector =
+        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f, autoMirror = mirror).apply {
             for (p in paths) {
                 addPath(
                     pathData = addPathNodes(p), fill = null, stroke = SolidColor(Color.Black),
@@ -50,7 +51,7 @@ object DttIcons {
         return sb.append("Z").toString()
     }
 
-    val Back = icon("back", "M19 12H5M11 6l-6 6 6 6")
+    val Back = icon("back", "M19 12H5M11 6l-6 6 6 6", mirror = true)
     val Settings = icon("settings", gear(), circle(12f, 12f, 3f))
     val Plus = icon("plus", "M12 5v14M5 12h14")
     val Minus = icon("minus", "M5 12h14")
@@ -65,7 +66,7 @@ object DttIcons {
     val Close = icon("close", "M6 6l12 12M18 6L6 18")
     val ChevronDown = icon("chevron_down", "M6 9l6 6 6-6")
     val ChevronUp = icon("chevron_up", "M6 15l6-6 6 6")
-    val ChevronRight = icon("chevron_right", "M9 6l6 6-6 6")
+    val ChevronRight = icon("chevron_right", "M9 6l6 6-6 6", mirror = true)
     val Swap = icon("swap", "M4 8h14M15 5l3 3-3 3M20 16H6M9 13l-3 3 3 3")
     val Download = icon("download", "M12 4v11M7.5 10.5L12 15l4.5-4.5M5 20h14")
     val Share = icon("share", circle(6f, 12f, 2.3f), circle(17f, 6f, 2.3f), circle(17f, 18f, 2.3f), "M8 11l7-4M8 13l7 4")

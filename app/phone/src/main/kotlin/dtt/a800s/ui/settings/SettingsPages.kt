@@ -2,22 +2,44 @@ package dtt.a800s.ui.settings
 
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.SettingSpec
+import dtt.a800s.i18n.tr
 import kotlinx.serialization.Serializable
 
-/** The pages Settings opens, each about one thing. [about]: the row's second line on the first page. */
+/** The pages Settings opens, each about one thing. */
 @Serializable
-enum class SettingsPage(val title: String, val about: String) {
-    RECORDING("Recording", "Clip length, sound, and what an impact protects"),
-    VIDEO("Video and picture", "Resolution, picture style, and what is written on the video"),
-    VIDEO_ADVANCED("Advanced video", "Bit rates, key frames, sharpness, colour, exposure"),
-    SOUND("Sound", "The camera's speaker"),
-    SCREEN("Camera screen", "What it shows while you drive"),
-    SPEEDCAMS("Speed cameras", "Alerts, their voice, and the camera list"),
-    MORE("More camera settings", "Everything else this camera offers"),
-    CONNECTING("Connecting", "Your car, the quick tile, and home Wi-Fi"),
-    PRIVACY("Privacy and access", "GPS logs, maps, and paired phones"),
-    APP("This app", "Dark theme, Android Auto picture, licences"),
-    ERASE("Restart, erase or unpair", "Restart, format the card, factory reset, unpair"),
+enum class SettingsPage {
+    RECORDING, VIDEO, VIDEO_ADVANCED, SOUND, SCREEN, SPEEDCAMS, MORE, CONNECTING, PRIVACY, APP, ERASE;
+
+    val title: String
+        get() = when (this) {
+            RECORDING -> tr("Recording##settings")
+            VIDEO -> tr("Video and picture")
+            VIDEO_ADVANCED -> tr("Advanced video")
+            SOUND -> tr("Sound")
+            SCREEN -> tr("Camera screen")
+            SPEEDCAMS -> tr("Speed cameras")
+            MORE -> tr("More camera settings")
+            CONNECTING -> tr("Connecting##settings")
+            PRIVACY -> tr("Privacy and access")
+            APP -> tr("This app")
+            ERASE -> tr("Restart, erase or unpair")
+        }
+
+    /** The row's second line on the first page. */
+    val about: String
+        get() = when (this) {
+            RECORDING -> tr("Clip length, sound, and what an impact protects")
+            VIDEO -> tr("Resolution, picture style, and what is written on the video")
+            VIDEO_ADVANCED -> tr("Bit rates, key frames, sharpness, colour, exposure")
+            SOUND -> tr("The camera's speaker")
+            SCREEN -> tr("What it shows while you drive")
+            SPEEDCAMS -> tr("Alerts, their voice, and the camera list")
+            MORE -> tr("Everything else this camera offers")
+            CONNECTING -> tr("Your car, the quick tile, and home Wi-Fi")
+            PRIVACY -> tr("GPS logs, maps, and paired phones")
+            APP -> tr("Dark theme, Android Auto picture, licences")
+            ERASE -> tr("Restart, format the card, factory reset, unpair")
+        }
 }
 
 /** Some of a page's camera settings under one heading. */
@@ -32,7 +54,7 @@ object SettingsPages {
     /** The camera's groups by page, for recorderd's and camweb's schema and the stock recorder's. */
     private val PAGES = mapOf(
         "recording" to SettingsPage.RECORDING, "events" to SettingsPage.RECORDING, "parking" to SettingsPage.RECORDING,
-        "safety" to SettingsPage.RECORDING, "heat" to SettingsPage.RECORDING,
+        "card space" to SettingsPage.RECORDING, "safety" to SettingsPage.RECORDING, "heat" to SettingsPage.RECORDING,
         "video" to SettingsPage.VIDEO, "picture" to SettingsPage.VIDEO, "on the video" to SettingsPage.VIDEO, "burn-in" to SettingsPage.VIDEO,
         "sound" to SettingsPage.SOUND, "voice" to SettingsPage.SOUND,
         "camera screen" to SettingsPage.SCREEN,
@@ -75,6 +97,7 @@ object SettingsPages {
             when {
                 p == SettingsPage.SPEEDCAMS -> Feature.SPEEDCAMS in ui.features
                 p == SettingsPage.SOUND && Feature.VOICE in ui.features -> true
+                p == SettingsPage.SCREEN && Feature.START_PICTURE in ui.features -> true
                 ui.doc == null -> p != SettingsPage.MORE
                 // Only tuning in the camera's video settings: the plain page has the row to it.
                 p == SettingsPage.VIDEO -> on(p, ui.groups).isNotEmpty() || on(SettingsPage.VIDEO_ADVANCED, ui.groups).isNotEmpty()

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="media_app_name">A800S arka</string>
+    <string name="widget_description">Kamera durumu ve Bağlan düğmesi</string>
+    <string name="widget_preview_storage">Depolama</string>
+    <string name="widget_preview_heat">Isı 52°</string>
+</resources>

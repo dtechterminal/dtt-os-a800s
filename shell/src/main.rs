@@ -4,6 +4,7 @@
 //! shell [run] [--fb PATH] [--format argb4444|argb8888|argb1555] [--settings PATH]
 //!       [--display-file PATH] [--camweb-ctl PATH] [--powerd PATH] [--recorderd PATH] [--netd PATH] [--perfd PATH]
 //!       [--supervisor PATH] [--speedcam PATH] [--socket PATH]
+//!       [--start-picture PATH] [--maps DIR]
 //! shell probe-keys [--keys-device NAME]   print evdev key codes (Phase 0)
 //! shell stockbridge [OPTIONS]             Phase 1 feed adapter (feature `stockbridge`)
 //! shell powerd [OPTIONS]                  power and heat service (feature `powerd`, powerd/)
@@ -107,7 +108,9 @@ pub(crate) fn main() -> ExitCode {
                 "perfd" => cfg.perfd = v.into(),
                 "supervisor" => cfg.supervisor = v.into(),
                 "speedcam" => cfg.speedcam = v.into(),
+                "maps" => cfg.maps = v.into(),
                 "socket" => cfg.socket = v.into(),
+                "start-picture" => cfg.start_picture = v.into(),
                 "keys-device" => cfg.keys_device = v.into(),
                 _ => return usage(),
             }
@@ -141,7 +144,20 @@ pub(crate) fn main() -> ExitCode {
                 .get(1)
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(600);
-            let r = shell::sim::bench(secs, cfg.format);
+            let settings = shell::model::Settings::load(&cfg.settings);
+            let language = settings.language;
+            // What the language in use keeps on the heap, without the rest of the shell.
+            let before = HEAP.load(Ordering::Relaxed);
+            shell::i18n::set(language);
+            let kept = HEAP.load(Ordering::Relaxed).saturating_sub(before);
+            let most = HEAP_PEAK.load(Ordering::Relaxed).saturating_sub(before);
+            let r = shell::sim::bench(secs, cfg.format, settings);
+            println!(
+                "language {}: {} KiB of heap, {} KiB while it is inflated",
+                language.code(),
+                kept / 1024,
+                most / 1024
+            );
             println!(
                 "simulated {} s, {} status updates: {} frames ({} full), {} skipped, {:.0} px/frame avg, {:.2} frames/s, host CPU {:.0} ms ({:.2} ms/frame)",
                 r.seconds,

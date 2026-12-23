@@ -422,6 +422,53 @@ class CoreCamwebTest {
         assertTrue(repo.resetVoice().active.builtin)
     }
 
+    @Test(priority = 13)
+    fun aMapGoesToTheCameraAndARoutePlannedOnThePhoneIsTaken(): Unit = runBlocking {
+        assertTrue(Feature.NAV in repo.hello().features)
+        // The made-up test town of dtt-nav (`dtt-navpack fixture`), in Iceland's empty middle.
+        val town = File(dir, "town.dttmap")
+        javaClass.getResourceAsStream("/town.dttmap")!!.use { input -> town.outputStream().use { input.copyTo(it) } }
+        CoreMapPacks().use { packs ->
+            val info = assertNotNull(packs.info(town))
+            assertEquals("Testby", info.name)
+            assertEquals(town.length(), info.bytes)
+            assertNull(packs.info(File(dir, "camweb.log")), "a log is no map")
+            assertTrue(packs.search(town, "a street", null).any { it.name.startsWith("A Street") })
+
+            val empty = repo.navStatus()
+            assertEquals(emptyList(), empty.packs)
+            assertNull(empty.route)
+            assertTrue(empty.roomFor(info.id, info.bytes))
+
+            // West edge to the east side of the town.
+            val plan = assertIs<dtt.a800s.camera.nav.MapPlan.Found>(packs.plan(town, 64.8017986 to -18.4989439, null, 64.8054679 to -18.4577565, avoidTolls = false))
+            val route = plan.route
+            assertEquals(info.id, route.pack)
+            assertTrue(route.meters > 1500 && route.seconds > 60 && route.line.size >= 2 && route.steps.isNotEmpty(), "${route.meters} m, ${route.seconds} s")
+            // Without the map the camera does not take the route.
+            assertEquals(ErrorCodes.PACK_MISSING, assertFailsWith<CameraApiException> { repo.navSetRoute(route.bytes) }.code)
+
+            var sent: dtt.a800s.camera.nav.NavSent? = null
+            val progress = repo.navSendPack(town) { sent = it }.toList()
+            assertTrue(progress.last().done)
+            assertEquals(dtt.a800s.camera.nav.NavSent(info.id, true, null), sent)
+            val held = repo.navStatus()
+            assertEquals(listOf(info.id to "Testby"), held.packs.map { it.id to it.name })
+            assertEquals(info.bytes, held.usedBytes)
+
+            val driving = repo.navSetRoute(route.bytes)
+            assertEquals(info.id, driving.route?.pack)
+            assertEquals(route.seconds, driving.route?.seconds)
+            // A route with a byte changed is refused, and the one before stays.
+            val bad = route.bytes.copyOf().also { it[it.size / 2] = (it[it.size / 2] + 1).toByte() }
+            assertEquals(ErrorCodes.BAD_ROUTE, assertFailsWith<CameraApiException> { repo.navSetRoute(bad) }.code)
+            assertNotNull(repo.navStatus().route)
+            assertNull(repo.navClearRoute().route)
+
+            assertEquals(emptyList(), repo.navRemovePack(info.id).packs)
+        }
+    }
+
     @Test(priority = 100)
     fun unpairRevokesTheKeyAndEndsTheEventsStream(): Unit = runBlocking {
         val events = async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {

@@ -74,16 +74,17 @@ Any status ≥ 400 that has a body uses:
 
 | HTTP | Codes |
 |---|---|
-| 400 | `bad_request`, `invalid_json`, `invalid_value`, `unknown_setting`, `bad_voice_pack`, `bad_speedcams` |
+| 400 | `bad_request`, `invalid_json`, `invalid_value`, `unknown_setting`, `bad_voice_pack`, `bad_speedcams`, `bad_picture`, `bad_route` |
 | 401 | `auth_required`, `unknown_key`, `bad_signature`, `stale_epoch`, `clock_skew`, `replay`, `session_expired` |
 | 403 | `csrf_header_missing`, `origin_mismatch`, `host_not_allowed`, `not_on_hotspot`, `pairing_denied` |
 | 404 | `not_found`, `no_thumbnail`, `not_hashed`, `no_telemetry` |
-| 409 | `busy`, `pairing_closed`, `session_replaced`, `approval_pending`, `approval_timeout`, `upload_offset_mismatch`, `file_in_use`, `protected`, `confirm_required`, `no_fix`, `no_heading`, `no_line`, `no_session` |
-| 413 | `too_large` |
+| 409 | `busy`, `pairing_closed`, `session_replaced`, `approval_pending`, `approval_timeout`, `upload_offset_mismatch`, `file_in_use`, `protected`, `event_space_full`, `confirm_required`, `no_fix`, `no_heading`, `no_line`, `no_session`, `moving`, `pack_missing` |
+| 413 | `too_large`, `maps_full` |
 | 416 | (no body) range not satisfiable |
 | 422 | `not_fragmented` |
 | 429 | `too_many_attempts`, `rate_limited` |
 | 501 | `not_supported` |
+| 507 | `no_space` |
 | 503 | `pairing_mode`, `sd_missing`, `sd_busy`, `too_many_viewers`, `camera_unavailable`, `heat`, `unavailable` |
 
 ### 2.4 Pagination
@@ -428,7 +429,7 @@ Events that are also stored in history (§5.4) carry `history_id`.
 | `moment_marked` | `moment_id`, `clip_ids` (sent once the post-window has been written) | yes |
 | `not_event` | `moved` (`{old_clip_id: new_clip_id}`) | yes |
 | `clip_saved` | `clip_id`, `category`. For Event, marked and Photo clips only: loop clips would be too chatty, and `sd` changes cover them | no |
-| `storage` | `level` (`warning`/`critical`), `reason` (`low_space`/`slow_writes`/`write_error`/`card_removed`/`needs_format`/`events_overwritten`), optional `free_bytes` | yes |
+| `storage` | `level` (`warning`/`critical`), `reason` (`low_space`/`slow_writes`/`write_error`/`card_removed`/`needs_format`/`events_overwritten`/`event_space_full`), optional `free_bytes` | yes |
 | `heat` | `step`, `previous_step`, `actions` | yes |
 | `power` | `change` (`acc_on`/`acc_off`/`parking_start`/`parking_end`/`battery_low`/`shutdown_pending`), optional `parking_in_s`, optional `shutdown_in_s` | yes |
 | `recording_error` | `message` | yes |
@@ -541,7 +542,7 @@ Parsing rules (core and camweb share them; vectors in `clip_names.json`):
 - `protected` is true for Event and marked clips; `reason` is `gsensor`, `parking`, `manual` or `marked`.
 - `hashed` is true when a manifest exists.
 
-`GET /api/v1/files/summary` → `[{"category":"Event","camera":"front","count":12,"bytes":2147483648}, …]`, as today.
+`GET /api/v1/files/summary` → `[{"category":"Event","camera":"front","count":12,"bytes":2147483648,"low_bytes":134217728}, …]`. `low_bytes` (additive, 24 Dec 2026) is the low-resolution copies of the same clips.
 
 ### 8.3 Thumbnails
 
@@ -646,6 +647,7 @@ Feature `clip_index`. `recorderd`'s clips are fragmented MP4 (`ftyp`, `moov`, th
 → 202 `{"moment_id": 7, "clip_ids_pending": true}`
 
 - The recorder protects every clip that overlaps `[at−pre_s, at+post_s]`. It moves them into `Event` with type code `EV`, as the stock recorder's locked clips, and hashes them (§9.3). The manifest and the files listing say `reason: "marked"` (Q5). A clip that is already an Event keeps its reason. Clip ids are final once moved: `moment_marked` and `GET /moments` name the `Event/EV…` ids.
+- 409 `event_space_full` (recorderd): the owner keeps old event clips and their share of the card is full (§10.1 "Card space"). The recording goes on in normal clips and nothing is protected.
 - When the post window has been written, the event `moment_marked` lists the final `clip_ids`.
 - A clip that is already an event stays `EV`.
 - `GET /api/v1/moments` lists them, newest first.
@@ -725,9 +727,10 @@ Manifest (`format: dtt-incident-manifest-v1`; example in `incident_manifest.json
 - `watermark` (group `Watermark`, `ON`/`OFF`, default `ON`, `apply: restart`): the DTT OS logo in the corner of every clip, front and rear; `OFF` leaves clips without a logo. The stock recorder reads it only when it starts, so a change takes effect the next time the camera starts. dtt-core: `SETTING_WATERMARK`, `watermark_on()`, `set_watermark(on)`.
 - `front_mode` (Phase 2, recorderd; group `Video`; `2160p30` default, `1440p30`; `1080p60` is not offered while it records at 30 fps, CAMERA-ISSUES R11; `apply: restart`): the front camera's resolution and frame rate. `restart` here means recorderd restarts its own pipeline; the camera does not reboot and the stock recorder is not involved. Phase 1 has no such id: the stock `VideoRes` has no 60 fps mode, so clients built from the schema never offer 1080p60 while the stock recorder records. The front bit rate (`front_bitrate_mbps`) is given as the 4K value and scaled to the mode (1080p60: 45 → 20 Mbit/s); the rear stays 1080p30. Status `cameras.front` then reports `resolution` `1920x1080` and `fps` 60.
 - Burn-in (Phase 2, recorderd; group `Burn-in`, all `apply: live`): `burnin_logo`, `burnin_datetime`, `burnin_speed`, `burnin_gps`, `burnin_background`, `burnin_date_format`, `burnin_time_format`, `burnin_speed_unit` (the stamp), and `burnin_performance` (bool, default `true`, additive 20 Dec 2026): while a Performance test is armed, waiting or timing, for 10 s after its result, and while a lap session is open, a card on the front main stream with the speed, the test name, its state, the timer in hundredths, the result with its quality, split times of distance tests, and for laps the lap clock, the delta to the reference, last and best (§17, recorderd/README.md "Burn-in"). Cardv boots have none of these ids.
+- Card space (recorderd; group `Card space`, all `apply: live`; additive 24 Dec 2026): `card_event_percent` and `card_parking_percent` (0, 5, 10, 15, 20, 30, 40, 50; default 0), `card_event_full` and `card_parking_full` (`overwrite`, `keep`; defaults `keep` and `overwrite`). 0 is the rule without a share: event clips are never deleted, and parking clips are looped with normal ones. With a share, `overwrite` deletes the oldest clips of that kind to make room for a new one, and `keep` never deletes any: while the share is full, or normal clips are down to the last ten minutes, new ones are saved as normal clips; an impact then sends `gsensor` with an empty `clip_ids`, marks get 409 `event_space_full`, and one `storage` event says `event_space_full`. Refused (`invalid_value`): the two above 80 % together, and `card_parking_full: keep` without a share for event clips. Before recording would stop for want of space, the oldest parking and then event clips of an `overwrite` share go, whatever their share. Only recorderd's own clips count. Making a share smaller deletes clips, so clients ask first. Cardv boots have none of these ids: the stock recorder has no such setting (its own shares are fixed inside it), and it is not patched.
 - There are no driver-assistance settings (ADAS, lane departure, forward collision, car-ahead-moved): the camera's ADAS is not used.
-- Speed-camera alerts (group `Speed cameras`, all `apply: live`, §18): `speedcam_alerts`, `speedcam_volume`, `speedcam_types`, `speedcam_speak_when_speaker_off`.
-- The camera's own screen (group `Camera screen`, both `apply: live`, with the stock recorder and with recorderd): `driving_view` (label "Screen while driving"; `live`, `speed`, `clock`, `off`; default `live`): what the screen shows while the car moves; `driving_keys` (label "Buttons while driving"; `hidden`, `shown`; default `hidden`): with `shown` the driving views also carry the four key labels, each `SAVE` because every key saves the moment while moving (owner, 20 Dec 2026). The screen (shell) owns them; camweb validates and forwards them (CONTRACTS "shell socket"), and the screen changes at once. While the screen does not answer, `GET` leaves the group out and a `PATCH` naming them fails with 503 `camera_unavailable` before anything is applied.
+- Speed-camera alerts (group `Speed cameras`, all `apply: live`, §18): `speedcam_alerts`, `speedcam_volume`, `speedcam_types`, `speedcam_speak_when_speaker_off`, `speedcam_overspeed`, `speedcam_overspeed_tolerance`, `speedcam_rest_reminder`.
+- The camera's own screen (group `Camera screen`, all `apply: live`, with the stock recorder and with recorderd): `driving_view` (label "Screen while driving"; `live`, `speed`, `clock`, `off`; default `live`): what the screen shows while the car moves; `driving_keys` (label "Buttons while driving"; `hidden`, `shown`; default `hidden`): with `shown` the driving views also carry the four key labels, each `SAVE` because every key saves the moment while moving (owner, 20 Dec 2026); `language` (label "Language of the camera's screen"; `en`, `hi`, `es`, `pt`, `ru`, `tr`, `pl`, `fa`, the app's own codes; default `en`; `pt` is Brazilian): the language of the menus and messages on the camera's screen, not of the clips or the API's texts. An app may set `language` when it pairs and when its own language changes; the camera's menu (Device › More › More) sets it too, so read it before showing it. The screen (shell) owns them; camweb validates and forwards them (CONTRACTS "shell socket"), and the screen changes at once. While the screen does not answer, `GET` leaves the group out and a `PATCH` naming them fails with 503 `camera_unavailable` before anything is applied.
 
 ### 10.2 Actions
 
@@ -781,6 +784,15 @@ The camera speaks its prompts from one voice pack. Firmware carries a built-in E
 - `DELETE /api/v1/voice/pack` → 200 with the `GET` document, the built-in pack active again. Also what *Factory reset* does.
 - Mode, volume and the parked warning stay ordinary settings (§10.1): `voice.mode`, `voice.volume`, `voice.deter`.
 - The app keeps the camera in its own language unless the owner picked a voice by hand: English means the built-in pack, any other language the pack the app carries for it.
+
+### 10.7 Start picture
+
+The owner's picture on the camera's screen while it starts, in place of the DTT OS start screen (feature `start_picture`, with either recorder). The phone crops and converts it; the camera takes only the finished file (CONTRACTS "Start picture", 688,148 bytes).
+
+- `GET /api/v1/start-picture` → `{"id": "085a965d", "width": 896, "height": 512, "bytes": 688148}`. `id` is the checksum in the file's header; `null` means the DTT OS start screen.
+- `PUT /api/v1/start-picture`, body the file (`Content-Type: application/octet-stream`, signed like any body, §4) → 200 with the `GET` document. The camera checks length, header and checksum before it writes anything, then replaces the old picture atomically; the same picture again is a 200 with nothing written. 400 `bad_picture` with `details.reason` (`length`, `header`, `size` or `checksum`); 413 `too_large`.
+- `DELETE /api/v1/start-picture` → 200 with the `GET` document. *Factory reset* removes the picture too.
+- It shows from the next start. The bootloader's own logo comes first, for as long as it always has: the camera's screen program starts only once recording runs, and nothing here writes the bootloader's partitions.
 
 ---
 
@@ -859,12 +871,14 @@ The Go camweb's `PUT /api/firmware` (staging a vendor `FW_DR2800.bin` for the bo
 | `GET /api/v1/network`, `PUT`/`DELETE /api/v1/network/home`, `POST /api/v1/network/hotspot/rotate` | auth (rotate: hotspot only) | 10.4 |
 | `GET /api/v1/clients`, `DELETE /api/v1/clients/{kid}` | auth | 10.5 |
 | `GET /api/v1/voice`, `PUT /api/v1/voice/pack`, `DELETE /api/v1/voice/pack` | auth | 10.6 |
+| `GET`, `PUT`, `DELETE /api/v1/start-picture` | auth | 10.7 |
 | `GET /api/v1/update`, `PUT`/`GET`/`DELETE /api/v1/update/package/{sha256}`, `POST /api/v1/update/install` | auth | 11 |
 | `GET /api/v1/performance`, `/performance/presets`, `PUT /api/v1/performance/test`, `POST /api/v1/performance/arm`, `/cancel`, `/speed/reset`, `PUT /api/v1/performance/gps` | auth | 17.1–17.3, 17.7 |
 | `POST`/`DELETE /api/v1/performance/lap/line`, `POST /api/v1/performance/lap/start`, `/lap/stop`, `PUT`/`DELETE /api/v1/performance/lap/reference` | auth | 17.5 |
 | `GET /api/v1/performance/results`, `GET`/`DELETE /api/v1/performance/results/{id}`, `GET /api/v1/performance/results/{id}/export` | auth | 17.6 |
 | `GET`/`PUT /api/v1/speedcams`, `GET`/`PUT /api/v1/speedcams/voice` | auth | 18 |
 | `GET /api/v1/diagnostics` | auth | 19 |
+| `GET /api/v1/nav`, `PUT`/`DELETE /api/v1/nav/packs/{id}`, `PUT`/`DELETE /api/v1/nav/route` | auth | 20 |
 | `GET /api/v1/debug/*` | auth, development builds only | 13 |
 | `POST /api/v1/debug/pairing/open`, `/pairing/approve`, `/pairing/deny`, `/web-login/open` | mock only, loopback only, no auth (stand-ins for the camera display) | camweb README |
 
@@ -1156,7 +1170,7 @@ Any setup failure leaves cardv on the real UART, and exit restores the node. Whe
 
 ## 18. Speed cameras
 
-Spoken speed-camera alerts (speedcam/README.md). The phone downloads the list (for India, netbus.in, plus OSM), converts it to the format below and pushes it whenever it changes; the camera keeps the last good list and announces cameras ahead through its own speaker, and shows the distance on its screen. Feature flag `speedcams` (Phase 1 included). The format, checks and stored file are `dtt_core::speedcams`.
+Spoken speed-camera alerts (speedcam/README.md). The phone downloads the list (India from netbus.in, other countries from OpenStreetMap through tools/speedcamgen), converts it to the format below and pushes it whenever it changes; the camera keeps the last good list and announces cameras ahead through its own speaker, and shows the distance on its screen. Feature flag `speedcams` (Phase 1 included). The format, checks and stored file are `dtt_core::speedcams`.
 
 ### 18.1 The list: `PUT /api/v1/speedcams`
 
@@ -1170,7 +1184,7 @@ Body: the list as gzipped JSON, `Content-Type: application/gzip` (or `applicatio
 ```
 
 - `version` 1–64 characters, any text the phone chooses; `fetched_at` RFC 3339; `sources` at most 16 (`name`, `licence`, `attribution`, `updated`: text up to 256 characters; `licence`, `attribution` and `updated` may be empty).
-- `cameras` at most 50,000. Each: `id` 1–64 bytes, unique in the list; `lat` −90…90, `lon` −180…180 (stored to 1e-7°); `type` one of `speed_fixed`, `red_light`, `average_speed`, `mobile`, `other`; `limit_kmh` 1–250 or `null`; `bearing_deg` 0…360 or `null`: the course (compass heading) of the traffic the camera enforces, so a car driving at that heading is announced and one driving the other way is not (not the direction the lens points); `bidirectional` (true: both directions, `bearing_deg` then only says which road); `layer` `govt` or `osm`. Unknown fields are ignored (changes within v1 are additive).
+- `cameras` at most 50,000. Each: `id` 1–64 bytes, unique in the list; `lat` −90…90, `lon` −180…180 (stored to 1e-7°); `type` one of `speed_fixed`, `red_light`, `average_speed`, `mobile`, `other`; `limit_kmh` 1–250 or `null`; `bearing_deg` 0…360 or `null`: the course (compass heading) of the traffic the camera enforces, so a car driving at that heading is announced and one driving the other way is not (not the direction the lens points); `bidirectional` (true: both directions; `bearing_deg` then says which road, and a car driving across it is not told); `layer` `govt` or `osm`. Unknown fields are ignored (changes within v1 are additive).
 - The camera checks the whole list (streamed, without holding the JSON) before it writes anything, then replaces the stored list atomically (`/data/speedcams/speedcams.bin`); a refused list leaves the old one in place. The same `version` with the same count is a 200 with nothing written.
 - → 200 with the summary below. 400 `bad_speedcams` with `details.reason` (e.g. `"camera 12: lat out of range"`, `"duplicate id nb-1"`, `"body is not gzip"`); 413 `too_large` (over 2 MiB gzipped, over 16 MiB unzipped, more than 50,000 cameras).
 
@@ -1178,7 +1192,7 @@ Body: the list as gzipped JSON, `Content-Type: application/gzip` (or `applicatio
 
 ### 18.2 Voice: `GET`/`PUT /api/v1/speedcams/voice`
 
-The alerts speak from their own voice pack: the `DTTVOX01` format of §10.6, with the speed-camera clip set (`dtt_core::speedcams::VOICE_CLIPS`, 45 clips: `sc_ahead_<type>`, `sc_in_250`…`sc_in_1000`, `sc_limit_20`…`sc_limit_120`, `sc_at_200`/`100`/`10`). It is not in the firmware: the app carries `voice/packs/speedcam-<lang>.dttvoice` (English, Hindi, Spanish, Portuguese, Russian, Turkish, Polish, Persian) and pushes the one the owner picks (*Settings › Speed cameras › Alert voice*; the app's own language until then, English when there is no voice for it). The same packs also carry optional clips for the overspeed and rest warnings and for turn-by-turn guidance (`dtt_core::voicepack::DRIVING_EXTRA_CLIPS`, ids in voice/README.md); firmware from before them takes the pack and ignores those clips. Without a pack the camera chimes instead of speaking.
+The alerts speak from their own voice pack: the `DTTVOX01` format of §10.6, with the speed-camera clip set (`dtt_core::speedcams::VOICE_CLIPS`, 45 clips: `sc_ahead_<type>`, `sc_in_250`…`sc_in_1000`, `sc_limit_20`…`sc_limit_120`, `sc_at_200`/`100`/`10`). It is not in the firmware: the app carries `voice/packs/speedcam-<lang>.dttvoice` (English, Hindi, Spanish, Portuguese, Russian, Turkish, Polish, Persian) and pushes the one the owner picks (*Settings › Speed cameras › Alert voice*; the app's own language until then, English when there is no voice for it). The packs also have optional clips: `sc_over_limit` and `sc_rest` (`OPTIONAL_VOICE_CLIPS`; a pack without them is taken, and the camera chimes for those), and turn-by-turn guidance (`dtt_core::voicepack::GUIDANCE_CLIPS`, ids in voice/README.md). Firmware from before them takes the pack and ignores those clips. Without a pack the camera chimes instead of speaking.
 
 A speed-camera pack's header may carry `"order": ["distance", "type", "limit"]`: the early warning's parts in that order (any permutation of `type`, `distance`, `limit`; without it, `type, distance, limit`). The Hindi, Russian, Turkish, Polish and Persian packs have it: "साढ़े चार सौ मीटर आगे" "स्पीड कैमरा।" "स्पीड लिमिट साठ।". English, Spanish and Portuguese packs leave it out. Firmware from before the field refuses a pack that has it (400 `bad_voice_pack`, reason `header: unknown field ``order`` …`); the app then says to update the camera, and the camera keeps the pack it had.
 
@@ -1195,6 +1209,9 @@ Ordinary settings (§10.1), group `Speed cameras`, `apply: live` (speedcamd pick
 | `speedcam_volume` | `"0"`, `"10"` … `"100"` (`"0"`: screen only, nothing is played). Never louder than the camera's speaker volume, and nothing is played while that is off unless `speedcam_speak_when_speaker_off` is `ON` (speedcam/README.md "Volume") | `"70"` |
 | `speedcam_types` | `ALL`, `NO_MOBILE`, `SPEED_ONLY` (fixed and average speed only) | `ALL` |
 | `speedcam_speak_when_speaker_off` | `ON`, `OFF`. `ON`: while the camera's speaker volume is off, alerts are still spoken, at the speaker's quietest step (`"40"`, the stock Low) or `speedcam_volume` if lower; with the speaker on nothing changes. `OFF`: with the speaker off, alerts are on the screen only. Speed-camera alerts only, no other sound (owner, 20 Dec 2026) | `OFF` |
+| `speedcam_overspeed` | `ON`, `OFF`: warn when too fast near a camera whose limit is in the list | `ON` |
+| `speedcam_overspeed_tolerance` | `"0"`, `"5"`, `"10"`, `"15"`, `"20"` km/h over that limit before the warning | `"5"` |
+| `speedcam_rest_reminder` | `OFF`, `"90"`, `"120"`, `"180"` minutes of driving; works without a list and with `speedcam_alerts` `OFF` | `OFF` |
 
 ### 18.4 What the camera says
 
@@ -1202,6 +1219,8 @@ With a list, alerts on and a GPS fix, above about 10 km/h, for the nearest camer
 
 - **Early warning**, once per camera: "Speed camera ahead, in 450 metres. Speed limit 60." (Hindi: "साढ़े चार सौ मीटर आगे स्पीड कैमरा। स्पीड लिमिट साठ।") The distance is where a driver at the current speed has 1.5 s to react and can slow to the limit (60 km/h when unknown) at 1.2 m/s², or at least 10 s of travel; said in 50 m steps from 250 m to 1 km, and only when the sentence ends before the 200 m mark.
 - **Callouts**, once each per pass: "Camera in two hundred metres", "Camera in one hundred metres", "Ten metres" (Hindi: "दो सौ मीटर आगे कैमरा।", "सौ मीटर आगे कैमरा।", "दस मीटर।").
+- **Too fast** (`speedcam_overspeed`), once per pass: from where the early warning is due (at least 200 m) to the camera, when its limit is known, above that limit plus the tolerance for two fixes: "Watch your speed." after the callout, or alone. The screen's badge is red with the limit while it lasts.
+- **Break** (`speedcam_rest_reminder`): "You have been driving for a long time. Please take a break.", then every 30 minutes of driving. A stop of 15 minutes, or switching the camera off, starts the count again.
 
 The camera's speaker is the stock recorder's in Phase 1: the alerts go through its control FIFO (CONTRACTS "Speed cameras"). Nothing about the alerts is written to the activity log or the card.
 
@@ -1229,3 +1248,52 @@ The camera's speaker is the stock recorder's in Phase 1: the alerts go through i
 
 - **Redaction** (docs/DIAGNOSTICS.md, `dtt_core::redact`): every file goes through the shared rules (GPS positions, MAC addresses beyond the OUI, e-mail addresses, phone numbers, IMEIs, values of secret, SSID and identity keys) and the secrets camweb knows: the hotspot passphrase and SSID, the home network's name, the paired clients' names and the camera id, each replaced by `[secret]` wherever it appears. The log store was already redacted when it was written. No key material is ever read.
 
+---
+
+## 20. Maps and the route
+
+Offline maps and turn-by-turn guidance on the camera's own screen (docs/NAVIGATION.md). The phone holds the map files, searches, computes the route and sends both; the camera draws the map, follows the route and speaks. Feature flag `nav` (Phase 1 included; additive, 24 Dec 2026): a camera without it has none of these endpoints, and the app shows nothing of maps. Formats: `dtt_nav` (`.dttmap` packs, `DTTMAP01`; routes, `DTTRTE01`), CONTRACTS "Maps and the route".
+
+The camera never sends a position, a destination or a route to anyone, never logs them, and they are not in the diagnostics bundle (§19): the route is kept in RAM only, and the log says "a route was stored" and no more.
+
+### 20.1 State: `GET /api/v1/nav`
+
+```json
+{"packs": [{"id": "5f0c…32 hex", "name": "Luxembourg", "credit": "© OpenStreetMap contributors",
+            "bytes": 21364560, "built": 1798070400, "data": 1797984000, "bbox": [5.73, 49.44, 6.53, 50.18]}],
+ "max_bytes": 201326592, "used_bytes": 21364560, "other_bytes": 0, "free_bytes": 5368709120, "card": true,
+ "chunk_bytes": 4194304, "route_edges": 50000, "moving": false,
+ "position": {"lat": 49.6117, "lon": 6.1300, "speed_mps": 0.0, "course_deg": null},
+ "upload": {"id": "…", "size": 5551045, "received_bytes": 4194304, "state": "receiving", "error": null},
+ "route": {"pack": "5f0c…", "edges": 412, "ms": 1260000}, "guidance": null}
+```
+
+- `packs`: the readable packs in the card's `.dtt-maps` folder (at most 64 files are looked at), from each file's checked header. `id` names this build of the pack; `bbox` is west, south, east, north; `data` the date of the map data or `null`. A pack copied to the card with a computer is listed like one that was sent.
+- `max_bytes`: all files in the folder together, 192 MiB while the stock recorder records (it tolerates 500 MB of files that are not its own) and 2 GiB with recorderd. `used_bytes` counts every file there; `other_bytes` those that are not readable packs (an unfinished upload, a damaged file). `free_bytes` is the card's; `null` and `card: false` without a card.
+- `moving`: `true` at 2 m/s and more (the GPS mux), `false` below, `null` without a fix or a mux. Only `true` refuses card writes. `position`: the same fix (at most 10 s old), for the phone to start a route from, `null` without one; the camera hands it to the paired phone only, as the status document's `gps` section does with recorderd.
+- `upload`: the pack being sent or checked, else `null`. `state` `receiving`, `verifying` (the camera is reading it back) or `failed` with `error` `bad_pack` (not a pack, a wrong checksum), `wrong_id` (the file's id is not the one in the path) or `unreadable`. A failed upload is removed and stays listed until the next one starts.
+- `route`: the route the camera holds (its pack, number of edges, driving time), else `null`.
+- `guidance`: where the drive stands (docs/NAVIGATION.md "The `nav` section": `state`, `turn`, `exit`, `dist_m`, `road`, `left_m`, `left_s`), `null` while nothing follows the route.
+
+### 20.2 Packs: `PUT`/`DELETE /api/v1/nav/packs/{id}`
+
+`PUT /api/v1/nav/packs/{id}?offset=N&size=TOTAL`, body one chunk of the file (at most 4 MiB, `Content-Type: application/octet-stream`, signed like any body, §4) → 200 `{"received_bytes", "state"}`. `id` is the 32 lowercase hex digits of the pack's header. As for update packages (§11): chunks in order, `size` with `offset=0`, which starts over and drops an earlier unfinished upload (one upload at a time); `409 upload_offset_mismatch` with `details.received_bytes` otherwise; a chunk that fails or is cut off leaves the file as it was before it. `GET /api/v1/nav` `upload.received_bytes` says where to go on.
+
+- Before anything is written: 400 `invalid_value` (id, offset, a size under 1 KiB); 503 `sd_missing`; **409 `moving`** (`retry_after_s` 10: the card is not written while the car moves, asked before every chunk); 413 `maps_full` when the folder would pass `max_bytes` (`details`: `max_bytes`, `used_bytes` of what would stay, `size`; a pack with the same id is replaced and does not count); 507 `no_space` when the card has less than the size plus 8 MiB free; 409 `busy` while another chunk is written or a pack is checked; 413 `too_large` for a chunk over 4 MiB or past `size`.
+- Each chunk is on the card before its answer (one `fdatasync`), so at most 4 MiB wait in memory.
+- With the last chunk the answer says `"state": "verifying"`: the camera opens the file as a pack (header CRC, sizes, the id against the path) and reads every section against its CRC-32, off the request. Then the file gets its name (`<id>.dttmap`, replacing the same id, also under another file name) and `upload` becomes `null`; or it is removed and `upload.state` is `failed`. Poll `GET /api/v1/nav`. Estimated at about 10 s per 100 MB from the card's read speed; not measured on the camera.
+- Behind the CRCs the camera trusts nothing either: every reader of a pack checks every number it uses (docs/NAVIGATION.md "Hostile files"), so a file made to pass the CRCs can show a wrong map but not crash or exhaust the screen program.
+
+`DELETE /api/v1/nav/packs/{id}` → 200 with the §20.1 document: the pack (every file with that id), an upload of it, and a route on it. 409 `moving`, 503 `sd_missing`, 404 `not_found`.
+
+*Factory reset* (§10.2) removes the route. The packs are files on the card, like the clips, and stay; *Format card* removes them.
+
+### 20.3 The route: `PUT`/`DELETE /api/v1/nav/route`
+
+`PUT /api/v1/nav/route`, body the route (`dtt_nav::session::encode`: `DTTRTE01`, the pack's id, where on the first and last edge it starts and ends, the driving time, the edge numbers, CRC-32; 44 bytes and 4 per edge, at most 50,000 edges, `Content-Type: application/octet-stream`, signed) → 200 with the §20.1 document. It replaces the route being driven; guidance starts with the next GPS fix. Allowed while moving: it is not a card write.
+
+- 400 `bad_route` with `details.reason`: `format` (not a route, wrong CRC, no or too many edges), `map` (the pack cannot be opened) or `impossible` (an edge that is not in the pack, edges that do not follow each other, a forbidden turn). Nothing more is said or logged about why.
+- 409 `pack_missing` (`details.pack`): no pack with the route's id is on the card. The phone sends the pack, then the route.
+- 413 `too_large` over 200,044 bytes.
+
+`DELETE /api/v1/nav/route` → 200 with the §20.1 document: guidance ends. Removing a route that is not there is no error.

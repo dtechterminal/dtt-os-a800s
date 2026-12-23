@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.R
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.common.Badge
 import dtt.a800s.ui.common.BlobTone
 import dtt.a800s.ui.common.BoardIcons
@@ -44,6 +45,8 @@ import dtt.a800s.ui.theme.Txt
 class SettingsNav(
     val back: () -> Unit, val page: (SettingsPage) -> Unit, val system: () -> Unit, val update: () -> Unit, val health: () -> Unit,
     val phones: () -> Unit, val voice: () -> Unit, val licences: () -> Unit,
+    val speedcamCountries: () -> Unit,
+    val cardSpace: () -> Unit, val startPicture: () -> Unit,
 )
 
 /** Settings: the camera, then one row for each page ([SettingsPage]). What is set is on the pages ([SettingsPageScreen]). */
@@ -58,36 +61,36 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
     }
     fun page(p: SettingsPage, about: String = p.about) = Item.Nav(iconOf(p), p.title, about) { nav.page(p) }
     val phone = listOf(
-        if (car && ui.carStartMissing) page(SettingsPage.CONNECTING, "Needs you: let the car start the connection") else page(SettingsPage.CONNECTING),
+        if (car && ui.carStartMissing) page(SettingsPage.CONNECTING, tr("Needs you: let the car start the connection")) else page(SettingsPage.CONNECTING),
         page(SettingsPage.PRIVACY),
         page(SettingsPage.APP),
     )
     val care = listOf(
-        Item.Nav(BoardIcons.Chip, "Device health", "Heat, SD card, power, GPS", nav.health),
+        Item.Nav(BoardIcons.Chip, tr("Device health"), tr("Heat, SD card, power, GPS"), nav.health),
         // The app's own updates are there too, so the row shows with any camera.
-        Item.Nav(BoardIcons.PhoneUpdate, "Software update", "This app and the camera, from DTT's releases", nav.update),
-        Item.Nav(DttIcons.Info, "System", "Notification, tile and widget, report a problem", nav.system),
+        Item.Nav(BoardIcons.PhoneUpdate, tr("Software update"), tr("This app and the camera, from DTT's releases on GitHub"), nav.update),
+        Item.Nav(DttIcons.Info, tr("System"), tr("Notification, tile and widget, report a problem"), nav.system),
         page(SettingsPage.ERASE),
     )
     // Lazy: predictive back from a page composes this screen in the gesture's first frame.
     LazySubScreen("", nav.back) {
         item(key = "title") {
-            Txt("Settings", style = BoardText.bigTitle.copy(lineHeight = 30.sp * 1.35f), modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 6.dp).semantics { heading() })
+            Txt(tr("Settings"), style = BoardText.bigTitle.copy(lineHeight = 30.sp * 1.35f), modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 6.dp).semantics { heading() })
         }
         item(key = "camera-card") { CameraCard(ui) }
         // A35: the camera's pages need the link; say why it is down and offer what helps.
         ui.offline?.let { note ->
             item(key = "camera-offline-note") { OfflineCard(note, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), extra = offlineExtra(ui)) }
         }
-        item(key = "camera") { Section("Camera", SettingsPages.ofCamera(ui).map { page(it) }, BlobTone.Primary) { r, sh, b -> PlainRow(r, sh, b, BlobTone.Primary) } }
-        item(key = "phone") { Section("Phone and privacy", phone, BlobTone.Tertiary) { r, sh, b -> PlainRow(r, sh, b, BlobTone.Tertiary) } }
-        item(key = "care") { Section("Care", care, BlobTone.Secondary) { r, sh, b -> PlainRow(r, sh, b, BlobTone.Secondary) } }
+        item(key = "camera") { Section(tr("Camera"), SettingsPages.ofCamera(ui).map { page(it) }, BlobTone.Primary) { r, sh, b -> PlainRow(r, sh, b, BlobTone.Primary) } }
+        item(key = "phone") { Section(tr("Phone and privacy"), phone, BlobTone.Tertiary) { r, sh, b -> PlainRow(r, sh, b, BlobTone.Tertiary) } }
+        item(key = "care") { Section(tr("Care"), care, BlobTone.Secondary) { r, sh, b -> PlainRow(r, sh, b, BlobTone.Secondary) } }
         item(key = "end") { Spacer(Modifier.height(20.dp)) }
     }
 }
 
 internal fun offlineExtra(ui: SettingsUi) =
-    if (ui.doc == null) "Camera settings show once the camera is connected." else "The camera's settings are shown as last read. Changes need the camera."
+    if (ui.doc == null) tr("Camera settings show once the camera is connected.") else tr("The camera's settings are shown as last read. Changes need the camera.")
 
 private fun iconOf(p: SettingsPage): ImageVector = when (p) {
     SettingsPage.RECORDING -> BoardIcons.Videocam
@@ -112,12 +115,12 @@ private fun CameraCard(ui: SettingsUi) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Image(painterResource(R.drawable.art_dashcam), contentDescription = "The A800S dash cam", modifier = Modifier.width(104.dp))
+        Image(painterResource(R.drawable.art_dashcam), contentDescription = tr("The A800S dash cam"), modifier = Modifier.width(104.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             val name = ui.cameraName
-            Txt(name?.let { homeTitle(it) } ?: "Camera", style = Dt.style(18f, 600), maxLines = 1)
+            Txt(name?.let { homeTitle(it) } ?: tr("Camera"), style = Dt.style(18f, 600), maxLines = 1)
             if (name != null && homeTitle(name) != name) Txt(name, style = BoardText.rowSub, color = s.onSurfaceVariant, maxLines = 1)
         }
-        if (ui.connected) GoodBadge("Connected") else Badge("Not connected", s.secondaryContainer, s.onSecondaryContainer)
+        if (ui.connected) GoodBadge(tr("Connected")) else Badge(tr("Not connected"), s.secondaryContainer, s.onSecondaryContainer)
     }
 }

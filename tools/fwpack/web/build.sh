@@ -111,7 +111,7 @@ for f in "$T"/misc/*; do files="$files --file $(basename "$f")=$f"; done
 # shellcheck disable=SC2086
 "$BIN/dtt-fwpack" misc --stock "$T/stock.bin" $files -o "$W/misc.img" > /dev/null 2>&1
 "$BIN/dtt-fwpack" pack --stock "$T/stock.bin" --slot "$T/slot.img" --vendor "$W/vendor/vendor.sqfs" \
-  --misc "$W/misc.img" --packtime "$PT" -o "$W/FW_DR2800.bin" > /dev/null 2>&1
+  --misc "$W/misc.img" --packtime "$PT" --boot-env stock --mma-heap 0x10000000 -o "$W/FW_DR2800.bin" > /dev/null 2>&1
 "$BIN/dtt-fwpack" check "$W/FW_DR2800.bin" > /dev/null
 printf '{"packtime": "%s", "sha256": "%s", "bytes": %s}\n' "$PT" "$(sha "$W/FW_DR2800.bin")" "$(wc -c < "$W/FW_DR2800.bin" | tr -d ' ')" > "$T/expected.json"
 rm -rf "$W"

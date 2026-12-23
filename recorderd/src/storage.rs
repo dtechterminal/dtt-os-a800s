@@ -497,6 +497,18 @@ pub fn make_room(
     reserve: Option<u32>,
     open: &HashSet<String>,
 ) -> io::Result<LoopOutcome> {
+    make_room_beside(storage, need, reserve, open, false)
+}
+
+/// [`make_room`]; with `parking_apart` the parking clips have a share of their own
+/// ([`crate::cardspace`]) and are not the loop's.
+pub fn make_room_beside(
+    storage: &dyn Storage,
+    need: u64,
+    reserve: Option<u32>,
+    open: &HashSet<String>,
+    parking_apart: bool,
+) -> io::Result<LoopOutcome> {
     let mut out = LoopOutcome::default();
     let mut space = storage.space()?;
     out.total_bytes = space.total_bytes;
@@ -514,6 +526,7 @@ pub fn make_room(
         let closed: Vec<&ClipSet> = sets
             .iter()
             .filter(|s| s.loopable() && !s.files.iter().any(|f| open.contains(f)))
+            .filter(|s| !(parking_apart && s.category == Category::Parking))
             .filter(|s| !moved_to_event(root, &sets, s))
             .collect();
         // What the recording needs: as many sets as that takes.

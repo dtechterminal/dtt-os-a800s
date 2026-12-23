@@ -1,8 +1,8 @@
 # Buildroot makeusers table: username uid group gid password home shell groups comment
 # Services run as these users (supervisor/README.md "Users and capabilities").
 # Passwords are locked (*); nobody logs in as them.
-camweb  1001 camweb  1001 * /var/empty /bin/false dtt-ctl,media,dtt-update,cardv-ctl,netd-ctl camweb API and web UI
+camweb  1001 camweb  1001 * /var/empty /bin/false dtt-ctl,media,dtt-update,cardv-ctl,netd-ctl,gps camweb API and web UI
 netd    1002 netd    1002 * /var/empty /bin/false -                         netd Wi-Fi and mDNS
 updater 1003 updater 1003 * /var/empty /bin/false dtt-ctl,mtdw,media,dtt-update dtt-updater
-sdfix   1004 sdfix   1004 * /var/empty /bin/false media                     rear-clip fix on the SD card (camweb rearfix)
+sdfix   1004 sdfix   1004 * /var/empty /bin/false media,dtt-ctl             card writers: rear-clip fix (camweb rearfix), map packs (camweb mapstore)
 speedcam 1005 speedcam 1005 * /var/empty /bin/false gps,cardv-ctl,dtt-audio speed-camera alerts (speedcamd)

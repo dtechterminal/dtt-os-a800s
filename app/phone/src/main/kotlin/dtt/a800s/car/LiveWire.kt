@@ -23,6 +23,9 @@ object LiveWire {
     const val PERMISSION = "dtt.a800s.permission.LIVE_BRIDGE"
     const val SESSION = "session"
     const val MARK = "mark"
+
+    /** A `call` that answers the full app's language ([TEXT]: `I18n.lang`). */
+    const val LANGUAGE = "language"
     const val TEXT = "text"
     const val PING_MS = 2_000L
 

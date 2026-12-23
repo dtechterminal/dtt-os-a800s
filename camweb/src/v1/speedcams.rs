@@ -1,5 +1,5 @@
 //! Speed cameras (API.md §18, CONTRACTS "Speed cameras"): the list a paired phone pushes, the
-//! voice pack that speaks the alerts, and the four settings. `speedcamd` reads all three
+//! voice pack that speaks the alerts, and their settings. `speedcamd` reads all three
 //! files; camweb is the only writer.
 //!
 //! - `PUT /api/v1/speedcams` (gzipped `dtt-speedcams` JSON, at most 2 MiB) is gunzipped and
@@ -10,8 +10,7 @@
 //! - `GET /api/v1/speedcams`: the stored file's summary, or 404 `not_found`.
 //! - `PUT /api/v1/speedcams/voice`, `GET /api/v1/speedcams/voice`: a `DTTVOX01` pack with the
 //!   speed-camera clips (`dtt_core::speedcams::VOICE_CLIPS`), stored as `<dir>/voice.dttvoice`.
-//! - Settings `speedcam_alerts`, `speedcam_volume`, `speedcam_types`,
-//!   `speedcam_speak_when_speaker_off` through
+//! - Settings `speedcam_*` ([`IDS`]) through
 //!   `GET`/`PATCH /api/v1/settings`, stored as `<dir>/settings.json`.
 //!
 //! Files are 0640, the directory 0750, so a non-root speedcamd in the directory's group can
@@ -25,8 +24,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 use dtt_core::speedcams::{
-    self as sc, ListError, MAX_GZIP_BYTES, SETTING_ALERTS, SETTING_SPEAK_WHEN_OFF, SETTING_TYPES,
-    SETTING_VOLUME, Settings, Summary, Types, VOICE_CLIPS, VOLUME_STEPS,
+    self as sc, ListError, MAX_GZIP_BYTES, OVERSPEED_TOLERANCES, REST_MINUTES, SETTING_ALERTS,
+    SETTING_OVERSPEED, SETTING_OVERSPEED_TOLERANCE, SETTING_REST, SETTING_SPEAK_WHEN_OFF,
+    SETTING_TYPES, SETTING_VOLUME, Settings, Summary, Types, VOICE_CLIPS, VOLUME_STEPS,
 };
 use dtt_core::voicepack::{self, MAX_PACK_BYTES, PackError};
 use hyper::Request;
@@ -296,7 +296,7 @@ fn pack_error(e: PackError) -> ApiError {
 
 // ---------------------------------------------------------------- settings
 
-/// The four settings' schema entries (API.md §10.1), in the order they are shown.
+/// The settings' schema entries (API.md §10.1), in the order they are shown.
 pub fn schema() -> Vec<Value> {
     let volume: Vec<Value> = VOLUME_STEPS
         .iter()
@@ -313,6 +313,24 @@ pub fn schema() -> Vec<Value> {
         .iter()
         .map(|(_, v, l)| json!({"value": v, "label": l}))
         .collect();
+    let tolerance: Vec<Value> = OVERSPEED_TOLERANCES
+        .iter()
+        .map(|v| {
+            let label = if *v == 0 {
+                "At the limit".to_string()
+            } else {
+                format!("{v} km/h over")
+            };
+            json!({"value": v.to_string(), "label": label})
+        })
+        .collect();
+    let rest: Vec<Value> = std::iter::once(json!({"value": "OFF", "label": "Off"}))
+        .chain(
+            REST_MINUTES
+                .iter()
+                .map(|m| json!({"value": m.to_string(), "label": format!("After {m} minutes")})),
+        )
+        .collect();
     vec![
         json!({"id": SETTING_ALERTS, "group": GROUP, "label": "Speed camera alerts",
                "help": "Announce speed cameras ahead through the camera's speaker and show them on its screen.",
@@ -327,26 +345,52 @@ pub fn schema() -> Vec<Value> {
                "apply": "live"}),
         json!({"id": SETTING_TYPES, "group": GROUP, "label": "Cameras to announce",
                "type": "enum", "options": types, "apply": "live"}),
+        json!({"id": SETTING_OVERSPEED, "group": GROUP, "label": "Warn when too fast",
+               "help": "Near a camera whose speed limit is known, the camera warns on its screen and by voice while you drive over that limit.",
+               "type": "enum", "options": [{"value": "ON", "label": "On"}, {"value": "OFF", "label": "Off"}],
+               "apply": "live"}),
+        json!({"id": SETTING_OVERSPEED_TOLERANCE, "group": GROUP, "label": "Too fast starts at",
+               "help": "How far over the camera's limit you can be before the warning.",
+               "type": "enum", "options": tolerance, "apply": "live"}),
+        json!({"id": SETTING_REST, "group": GROUP, "label": "Break reminder",
+               "help": "Reminds you to take a break after this much driving. A stop of 15 minutes starts the count again, and so does switching the camera off.",
+               "type": "enum", "options": rest, "apply": "live"}),
     ]
 }
 
-/// The four settings' current values.
-pub fn values(s: &Settings) -> [(&'static str, String); 4] {
+/// The settings' current values.
+pub fn values(s: &Settings) -> [(&'static str, String); 7] {
     let on_off = |b: bool| if b { "ON" } else { "OFF" }.to_string();
     [
         (SETTING_ALERTS, on_off(s.alerts)),
         (SETTING_VOLUME, s.volume.to_string()),
         (SETTING_SPEAK_WHEN_OFF, on_off(s.speak_when_speaker_off)),
         (SETTING_TYPES, s.types.name().into()),
+        (SETTING_OVERSPEED, on_off(s.overspeed)),
+        (
+            SETTING_OVERSPEED_TOLERANCE,
+            s.overspeed_tolerance.to_string(),
+        ),
+        (
+            SETTING_REST,
+            if s.rest_min == 0 {
+                "OFF".into()
+            } else {
+                s.rest_min.to_string()
+            },
+        ),
     ]
 }
 
 /// The settings' ids.
-pub const IDS: [&str; 4] = [
+pub const IDS: [&str; 7] = [
     SETTING_ALERTS,
     SETTING_VOLUME,
     SETTING_SPEAK_WHEN_OFF,
     SETTING_TYPES,
+    SETTING_OVERSPEED,
+    SETTING_OVERSPEED_TOLERANCE,
+    SETTING_REST,
 ];
 
 /// Whether `id` is one of these settings.
@@ -357,7 +401,9 @@ pub fn is_setting(id: &str) -> bool {
 /// Checks one value; `Err` is the message of an `invalid_value` error.
 pub fn validate(id: &str, val: &str) -> Result<(), &'static str> {
     let good = match id {
-        SETTING_ALERTS | SETTING_SPEAK_WHEN_OFF => val == "ON" || val == "OFF",
+        SETTING_ALERTS | SETTING_SPEAK_WHEN_OFF | SETTING_OVERSPEED => val == "ON" || val == "OFF",
+        SETTING_OVERSPEED_TOLERANCE => OVERSPEED_TOLERANCES.iter().any(|v| v.to_string() == val),
+        SETTING_REST => val == "OFF" || REST_MINUTES.iter().any(|v| v.to_string() == val),
         SETTING_VOLUME => VOLUME_STEPS.iter().any(|v| v.to_string() == val),
         SETTING_TYPES => Types::parse(val).is_some(),
         _ => false,
@@ -378,6 +424,12 @@ pub fn apply(v1: &V1, changes: &[(&str, String)]) -> io::Result<()> {
             SETTING_VOLUME => s.volume = val.parse().unwrap_or(s.volume),
             SETTING_TYPES => s.types = Types::parse(val).unwrap_or(s.types),
             SETTING_SPEAK_WHEN_OFF => s.speak_when_speaker_off = val == "ON",
+            SETTING_OVERSPEED => s.overspeed = val == "ON",
+            SETTING_OVERSPEED_TOLERANCE => {
+                s.overspeed_tolerance = val.parse().unwrap_or(s.overspeed_tolerance);
+            }
+            // "OFF" is no number: 0, off.
+            SETTING_REST => s.rest_min = val.parse().unwrap_or(0),
             _ => {}
         }
     }
@@ -590,7 +642,13 @@ mod tests {
         assert!(validate(SETTING_SPEAK_WHEN_OFF, "ON").is_ok());
         assert!(validate(SETTING_SPEAK_WHEN_OFF, "on").is_err());
         assert!(validate(SETTING_SPEAK_WHEN_OFF, "true").is_err());
-        assert_eq!(schema().len(), 4);
+        assert!(validate(SETTING_OVERSPEED, "ON").is_ok());
+        assert!(validate(SETTING_OVERSPEED_TOLERANCE, "10").is_ok());
+        assert!(validate(SETTING_OVERSPEED_TOLERANCE, "7").is_err());
+        assert!(validate(SETTING_REST, "OFF").is_ok());
+        assert!(validate(SETTING_REST, "120").is_ok());
+        assert!(validate(SETTING_REST, "0").is_err());
+        assert_eq!(schema().len(), IDS.len());
         // Every id in the schema is one of ours, in the order of `IDS`.
         let ids: Vec<_> = schema().iter().map(|e| e["id"].clone()).collect();
         assert_eq!(ids, IDS.map(Value::from).to_vec());

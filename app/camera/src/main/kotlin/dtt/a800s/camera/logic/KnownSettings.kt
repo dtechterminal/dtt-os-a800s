@@ -4,6 +4,7 @@ import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.SettingType
 import dtt.a800s.camera.SettingsDoc
+import dtt.a800s.i18n.tr
 
 /**
  * Settings the app needs by meaning (the mic toggle on Home, Live and the car). Setting ids are
@@ -35,7 +36,7 @@ object KnownSettings {
     /** Turns recording sound on or off through the camera's schema. */
     suspend fun setAudio(repo: CameraRepository, on: Boolean) {
         val patch = audioPatch(repo.settings(), on)
-            ?: throw CameraApiException("not_supported", "This camera has no sound setting")
+            ?: throw CameraApiException("not_supported", tr("This camera has no sound setting"))
         repo.updateSettings(patch)
     }
 }

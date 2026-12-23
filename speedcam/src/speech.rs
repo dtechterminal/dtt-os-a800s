@@ -14,6 +14,9 @@
 //! prompts are 16 kHz mono PCM, docs/CONTRACTS.md "Speed cameras"), so the sequence is decoded
 //! and written as one PCM WAV.
 //!
+//! "Watch your speed" (after a callout, or alone) and the rest reminder have their own
+//! clips. Packs made before them lack those: a chime stands in ([`stand_in`]).
+//!
 //! Without a pack the camera still alerts with a chime: two rising tones for the early
 //! warning and the 200 and 100 m callouts, three quick high tones at 10 m.
 
@@ -21,7 +24,7 @@ use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
-use dtt_core::speedcams::{SPOKEN_LIMITS_KMH, VOICE_CLIPS};
+use dtt_core::speedcams::{CLIP_OVER_LIMIT, CLIP_REST, SPOKEN_LIMITS_KMH, VOICE_CLIPS};
 use dtt_core::voicepack::{self, ORDER_PARTS, Pack};
 
 use crate::engine::{Announcement, Callout};
@@ -53,7 +56,14 @@ pub fn clips_in<S: AsRef<str>>(a: &Announcement, order: &[S]) -> Vec<String> {
                 _ => None,
             })
             .collect(),
-        Callout::At(m) => vec![format!("sc_at_{m}")],
+        Callout::At(m) => {
+            let mut v = vec![format!("sc_at_{m}")];
+            if a.over {
+                v.push(CLIP_OVER_LIMIT.into());
+            }
+            v
+        }
+        Callout::Over => vec![CLIP_OVER_LIMIT.into()],
     }
 }
 
@@ -156,11 +166,13 @@ impl Voice {
         let gap = (RATE * GAP_MS / 1000) as usize;
         let mut out = Vec::new();
         for (i, id) in ids.iter().enumerate() {
-            let wav = self.clip(id)?;
             if i > 0 {
                 out.extend(std::iter::repeat_n(0i16, gap));
             }
-            out.extend(voicepack::decode_clip(&wav).ok()?);
+            match self.clip(id) {
+                Some(wav) => out.extend(voicepack::decode_clip(&wav).ok()?),
+                None => out.extend(stand_in(id)?),
+            }
         }
         Some(out)
     }
@@ -189,8 +201,10 @@ impl ClipTimes {
     pub fn seconds_of(&self, ids: &[String]) -> f64 {
         let samples: u64 = ids
             .iter()
-            .filter_map(|id| self.samples.get(id))
-            .map(|&n| u64::from(n))
+            .filter_map(|id| match self.samples.get(id) {
+                Some(&n) => Some(u64::from(n)),
+                None => stand_in(id).map(|s| s.len() as u64),
+            })
             .sum();
         let gaps = ids.len().saturating_sub(1) as u64 * u64::from(RATE * GAP_MS / 1000);
         (samples + gaps) as f64 / f64::from(RATE)
@@ -217,10 +231,50 @@ fn silence(out: &mut Vec<i16>, ms: u32) {
     out.extend(std::iter::repeat_n(0i16, (RATE * ms / 1000) as usize));
 }
 
+/// The chime for a clip the pack may lack (`dtt_core::speedcams::OPTIONAL_VOICE_CLIPS`).
+pub fn stand_in(id: &str) -> Option<Vec<i16>> {
+    match id {
+        CLIP_OVER_LIMIT => Some(over_chime()),
+        CLIP_REST => Some(rest_chime()),
+        _ => None,
+    }
+}
+
+/// Too fast: high, low, high, low.
+fn over_chime() -> Vec<i16> {
+    let mut v = Vec::new();
+    for _ in 0..2 {
+        tone(&mut v, 1480.0, 110, 0.7);
+        tone(&mut v, 988.0, 110, 0.7);
+    }
+    v
+}
+
+/// The rest reminder: three slow falling tones, unlike any camera alert.
+pub fn rest_chime() -> Vec<i16> {
+    let mut v = Vec::new();
+    for hz in [784.0, 659.0, 523.0] {
+        tone(&mut v, hz, 350, 0.6);
+        silence(&mut v, 60);
+    }
+    v
+}
+
+/// What an announcement sounds like without a voice pack.
+pub fn chime_for(a: &Announcement) -> Vec<i16> {
+    let mut v = chime(a.callout);
+    if a.over && a.callout != Callout::Over {
+        silence(&mut v, GAP_MS);
+        v.extend(over_chime());
+    }
+    v
+}
+
 /// The chime played when there is no voice pack.
 pub fn chime(c: Callout) -> Vec<i16> {
     let mut v = Vec::new();
     match c {
+        Callout::Over => return over_chime(),
         Callout::At(10) => {
             for _ in 0..3 {
                 tone(&mut v, 1760.0, 90, 0.7);
@@ -274,7 +328,50 @@ mod tests {
             callout,
             kind,
             limit_kmh: limit,
+            over: false,
         }
+    }
+
+    /// A pack from before the overspeed warning still says the callout; the chime stands in for
+    /// the clip it lacks, and the planned length counts it. A pack with the clip says it.
+    #[test]
+    fn over_the_limit_with_and_without_its_clip() {
+        let over = Announcement {
+            over: true,
+            ..ann(Callout::At(200), Kind::SpeedFixed, Some(60))
+        };
+        assert_eq!(clips(&over), ["sc_at_200", "sc_over_limit"]);
+        let now = shipped("en");
+        let required: Vec<(String, Vec<u8>)> = VOICE_CLIPS
+            .iter()
+            .map(|id| (id.to_string(), now.clip(id).unwrap()))
+            .collect();
+        let old =
+            Voice::parse(voicepack::build_with("en", "T", "t", &required, VOICE_CLIPS).unwrap())
+                .unwrap();
+        let pcm = old.render(&old.clips(&over)).unwrap();
+        assert!((old.times().seconds_for(&over) - seconds(&pcm)).abs() < 1e-9);
+        let call = old.render(&["sc_at_200".into()]).unwrap();
+        let gap = (RATE * GAP_MS / 1000) as usize;
+        assert_eq!(pcm.len(), call.len() + gap + over_chime().len());
+        assert!(old.render(&["sc_rest".into()]).is_some());
+
+        let clip = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../voice/clips/en/digit_3.wav"
+        ))
+        .unwrap();
+        let all: Vec<(String, Vec<u8>)> = VOICE_CLIPS
+            .iter()
+            .chain(dtt_core::speedcams::OPTIONAL_VOICE_CLIPS)
+            .map(|id| (id.to_string(), clip.clone()))
+            .collect();
+        let new = Voice::parse(voicepack::build_with("en", "T", "t", &all, VOICE_CLIPS).unwrap())
+            .unwrap();
+        let one = voicepack::decode_clip(&clip).unwrap().len();
+        assert_eq!(new.render(&clips(&over)).unwrap().len(), 2 * one + gap);
+        assert!(chime_for(&over).len() > chime(over.callout).len());
+        assert!(seconds(&rest_chime()) < 1.5);
     }
 
     #[test]
@@ -477,7 +574,7 @@ mod tests {
             );
             assert_eq!(v.clips(&early), order, "{lang}");
             check_timing(&v);
-            for id in voicepack::DRIVING_EXTRA_CLIPS {
+            for id in voicepack::GUIDANCE_CLIPS {
                 assert!(v.render(&[id.to_string()]).is_some(), "{lang} {id}");
             }
         }

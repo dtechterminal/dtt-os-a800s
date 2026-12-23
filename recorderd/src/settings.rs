@@ -16,6 +16,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::cardspace::{MAX_SUM, Share, Shares};
 use crate::gsensor::Sensitivity;
 use crate::hal::{
     AntiFlicker, Background, BurnIn, CameraTuning, DateStyle, EncoderTuning, PictureTuning,
@@ -40,6 +41,13 @@ pub struct Settings {
     pub event_post_s: u32,
     /// Keep GPS logs this many days (0 = keep until the loop needs space) (S12).
     pub gps_log_days: u32,
+    /// The card's share for event clips, percent (0: no limit, and none is ever deleted), and
+    /// what happens when it is full: `overwrite` or `keep` ([`crate::cardspace`]).
+    pub card_event_percent: u32,
+    pub card_event_full: String,
+    /// The same for parking clips (0: shared with normal recording).
+    pub card_parking_percent: u32,
+    pub card_parking_full: String,
     /// S7: encrypt recordings (only with the `encryption` feature; off by default).
     pub encryption: bool,
     /// Speaker volume: 0 (off), 40, 70 or 100, the stock Off/Low/Medium/High
@@ -129,6 +137,10 @@ impl Default for Settings {
             event_pre_s: 10,
             event_post_s: 10,
             gps_log_days: 30,
+            card_event_percent: 0,
+            card_event_full: "keep".into(),
+            card_parking_percent: 0,
+            card_parking_full: "overwrite".into(),
             encryption: false,
             speaker_volume: 70,
             front_mode: "2160p30".into(),
@@ -213,6 +225,10 @@ const RC: &[(&str, &str)] = &[
     ("avbr", "Adaptive variable"),
     ("cbr", "Constant"),
 ];
+const FULL: &[(&str, &str)] = &[
+    ("overwrite", "Overwrite the oldest"),
+    ("keep", "Keep them, save new ones as normal clips"),
+];
 const PRESETS: &[(&str, &str)] = &[
     ("stock", "Stock tuning"),
     ("sharper", "Sharper"),
@@ -288,6 +304,57 @@ static SPECS: &[Spec] = &[
             (30, "30 days"),
             (90, "90 days"),
         ]),
+    ),
+    // The card's shares (cardspace.rs; the percentages are its `PERCENTS`).
+    Spec {
+        help: Some(
+            "Impacts, also while parked, and moments you save. Normal recording gets the rest.",
+        ),
+        ..spec(
+            "card_event_percent",
+            "Card space",
+            "Space for event clips",
+            Kind::IntSet(&[
+                (0, "No limit, never deleted"),
+                (5, "5 %"),
+                (10, "10 %"),
+                (15, "15 %"),
+                (20, "20 %"),
+                (30, "30 %"),
+                (40, "40 %"),
+                (50, "50 %"),
+            ]),
+        )
+    },
+    spec(
+        "card_event_full",
+        "Card space",
+        "When the space for event clips is full",
+        Kind::StrSet(FULL),
+    ),
+    Spec {
+        help: Some("With space of their own, driving never overwrites parking clips."),
+        ..spec(
+            "card_parking_percent",
+            "Card space",
+            "Space for parking clips",
+            Kind::IntSet(&[
+                (0, "Shared with normal recording"),
+                (5, "5 %"),
+                (10, "10 %"),
+                (15, "15 %"),
+                (20, "20 %"),
+                (30, "30 %"),
+                (40, "40 %"),
+                (50, "50 %"),
+            ]),
+        )
+    },
+    spec(
+        "card_parking_full",
+        "Card space",
+        "When the space for parking clips is full",
+        Kind::StrSet(FULL),
     ),
     Spec {
         help: Some("Speed-camera alerts and other sounds play at this level or lower."),
@@ -771,6 +838,12 @@ impl Settings {
                 *s = x.name().into();
             }
         }
+        // Judged as a whole, whichever of them the patch names.
+        if values.keys().any(|k| k.starts_with("card_"))
+            && let Err((id, why)) = parsed.card_shares().check()
+        {
+            return Err(Errors::from([(id.to_owned(), why)]));
+        }
         let old = self.values();
         let new = parsed.values();
         let mut changed = BTreeMap::new();
@@ -783,6 +856,20 @@ impl Settings {
         }
         *self = parsed;
         Ok(changed)
+    }
+
+    /// The owner's shares of the card.
+    pub fn card_shares(&self) -> Shares {
+        Shares {
+            event: Share {
+                percent: self.card_event_percent.min(MAX_SUM),
+                keep: self.card_event_full == "keep",
+            },
+            parking: Share {
+                percent: self.card_parking_percent.min(MAX_SUM),
+                keep: self.card_parking_full == "keep",
+            },
+        }
     }
 
     /// Driving threshold (g).

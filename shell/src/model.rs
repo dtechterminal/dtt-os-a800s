@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::i18n::{Lang, tx};
+
 /// `recording` section.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
@@ -68,6 +70,34 @@ pub struct Gps {
     pub satellites: Option<u32>,
     /// Ground speed.
     pub speed_mps: Option<f64>,
+    /// Latitude, degrees (navigation screens).
+    pub lat: Option<f64>,
+    /// Longitude, degrees.
+    pub lon: Option<f64>,
+    /// Course over ground, degrees clockwise from north.
+    pub heading_deg: Option<f64>,
+}
+
+/// `nav` section: guidance along a route. `null` or absent: no route.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct NavFeed {
+    /// `on`, `off` (looking for a way back) or `arrived`.
+    pub state: String,
+    /// The next manoeuvre.
+    pub turn: String,
+    /// The roundabout exit, 0 unknown.
+    pub exit: u8,
+    /// Metres to the manoeuvre.
+    pub dist_m: f64,
+    /// The road it leads into.
+    pub road: String,
+    /// Metres left.
+    pub left_m: f64,
+    /// Seconds left.
+    pub left_s: u32,
+    /// The route's number.
+    pub route: u64,
 }
 
 /// `thermal` section (powerd).
@@ -169,6 +199,9 @@ pub struct SpeedcamAlert {
     /// The limit there, when the list has one.
     #[serde(default)]
     pub limit_kmh: Option<u32>,
+    /// The car is over that limit by more than the set tolerance.
+    #[serde(default)]
+    pub over: bool,
 }
 
 /// `speedcam` section (speedcamd, `/tmp/speedcam.sock`).
@@ -179,6 +212,8 @@ pub struct Speedcam {
     pub enabled: bool,
     /// The nearest camera ahead within 1 km, while one is.
     pub alert: Option<SpeedcamAlert>,
+    /// Minutes driven, while the rest reminder is to be shown.
+    pub rest_min: Option<u32>,
 }
 
 /// Every status section the display uses.
@@ -200,6 +235,8 @@ pub struct Status {
     pub wifi: Option<Wifi>,
     /// Speed-camera alerts.
     pub speedcam: Option<Speedcam>,
+    /// Guidance along a route (docs/NAVIGATION.md "The `nav` section").
+    pub nav: Option<NavFeed>,
 }
 
 fn section<T: for<'de> Deserialize<'de>>(v: &Value) -> Option<T> {
@@ -221,6 +258,7 @@ impl Status {
                 "power" => self.power = section(v).or(self.power.take()),
                 "wifi" => self.wifi = section(v).or(self.wifi.take()),
                 "speedcam" => self.speedcam = section(v).or(self.speedcam.take()),
+                "nav" => self.nav = section(v),
                 _ => {}
             }
         }
@@ -239,6 +277,7 @@ impl Status {
             "power" => self.power = None,
             "wifi" => self.wifi = None,
             "speedcam" => self.speedcam = None,
+            "nav" => self.nav = None,
             _ => {}
         }
     }
@@ -366,13 +405,13 @@ impl DrivingView {
         DrivingView::Off,
     ];
 
-    /// Its name on the screen.
+    /// Its name on the screen (`i18n::tr` it).
     pub fn label(self) -> &'static str {
         match self {
-            DrivingView::Live => "Live",
-            DrivingView::Speed => "Speed",
-            DrivingView::Clock => "Clock",
-            DrivingView::Off => "Off",
+            DrivingView::Live => tx("Live"),
+            DrivingView::Speed => tx("Speed"),
+            DrivingView::Clock => tx("Clock"),
+            DrivingView::Off => tx("Off@view"),
         }
     }
 }
@@ -435,6 +474,8 @@ pub struct Settings {
     pub screen_off_s: u32,
     /// Speed unit.
     pub speed_unit: SpeedUnit,
+    /// Language of the screens (English by default, and for a value this version does not know).
+    pub language: Lang,
     /// S10: holding `forget_all_key` for 10 s on the driving screen runs *Forget all*.
     /// Off until the owner decides (PLAN §11 S10).
     pub forget_all_hold: bool,
@@ -454,6 +495,7 @@ impl Default for Settings {
             driving_keys: DrivingKeys::Hidden,
             screen_off_s: 0,
             speed_unit: SpeedUnit::Kmh,
+            language: Lang::En,
             forget_all_hold: false,
             forget_all_key: Key::K3,
             keymap: vec![

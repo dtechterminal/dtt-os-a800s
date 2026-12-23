@@ -1,0 +1,21 @@
+{
+ "a diagnostics bundle is being made": "se está creando un paquete de diagnóstico",
+ "an event clip is being written": "se está escribiendo un clip de evento",
+ "critical": "crítica",
+ "hot": "caliente",
+ "invalid settings; nothing was applied": "ajustes no válidos; no se aplicó nada",
+ "live view is off while the camera is hot": "la vista en vivo está desactivada mientras la cámara está caliente",
+ "no SD card": "no hay tarjeta SD",
+ "no SD card to stage the package": "no hay tarjeta SD donde preparar el paquete",
+ "no rear camera": "no hay cámara trasera",
+ "normal": "normal",
+ "the camera is pairing a phone": "la cámara está vinculando un teléfono",
+ "the camera is too hot": "la cámara está demasiado caliente",
+ "the clip is still being recorded": "el clip aún se está grabando",
+ "the file is still being recorded": "el archivo aún se está grabando",
+ "the recorder needs the SD card": "el grabador necesita la tarjeta SD",
+ "the updater does not answer": "el actualizador no responde",
+ "the updater is busy": "el actualizador está ocupado",
+ "two live viewers already": "ya hay dos personas viendo en vivo",
+ "warm": "templada"
+}

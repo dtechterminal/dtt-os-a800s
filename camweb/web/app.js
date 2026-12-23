@@ -129,6 +129,7 @@ function segment(el, onChange) {
 // --------------------------------------------------------------- sign-in --
 function showSignin(msg) {
   signedIn = false;
+  clockChecked = false;
   events.stop();
   if (player.running) player.stop();
   if (current && onLeave[current]) onLeave[current]();
@@ -247,6 +248,7 @@ const events = {
         status = m.data || {};
         $('#st-offline').classList.add('hide');
         renderStatus();
+        setClock();
         if (m.lost) onEventsLost();
         break;
       case 'resumed':
@@ -306,13 +308,33 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+// The camera's clock and zone, as the app does it (§10.3): without a phone the stock recorder has
+// no other source, and clips are named by it. Once for each sign-in or page load.
+let clockChecked = false;
+async function setClock() {
+  const d = status.device || {};
+  if (clockChecked || !has('time') || camOffset === null) return;
+  clockChecked = true;
+  const now = new Date(), zone = -now.getTimezoneOffset() * 60;
+  const off = d.time_valid === false || (d.time_source !== 'gps' && Math.abs(camOffset) > 5000);
+  if (!off && (d.utc_offset_s === undefined || d.utc_offset_s === zone)) return;
+  try {
+    await api('time', { method: 'PUT', body: { utc: now.toISOString().replace(/\.\d{3}Z$/, 'Z'), utc_offset_s: zone, source: 'phone' } });
+    camOffset = 0;
+    toast('The camera\'s clock is set to this device\'s time');
+  } catch (e) { toast('The camera\'s clock is not set: ' + e.message, true); }
+}
+
 function onEventsLost() {
   if (current === 'album') loadAlbum(true);
 }
 
 function onEvent(e) {
   switch (e.kind) {
-    case 'gsensor': toast(e.parking ? 'Parking event recorded' : 'Event recorded (' + e.g_peak + ' g)'); break;
+    case 'gsensor':
+      // recorderd names the clips it saved; none: the space for event clips is full (§10.1).
+      if (e.clip_ids && !e.clip_ids.length) { toast('Impact not saved: no space left for event clips', true); break; }
+      toast(e.parking ? 'Parking event recorded' : 'Event recorded (' + e.g_peak + ' g)'); break;
     case 'moment_marked': toast('Moment saved'); break;
     case 'storage': toast('Storage: ' + String(e.reason || '').replace(/_/g, ' '), e.level === 'critical'); break;
     case 'heat': toast('Camera temperature step ' + e.step, e.step >= 2); break;
@@ -385,14 +407,15 @@ $('#live-rec').addEventListener('click', async () => {
   try { await action(recording ? 'record_stop' : 'record_start'); } catch (e) { toast(e.message, true); }
 });
 $('#live-mark').addEventListener('click', async () => {
-  try { await api('moments', { method: 'POST', body: {} }); toast('Marking this moment…'); } catch (e) { toast(e.message, true); }
+  try { await api('moments', { method: 'POST', body: {} }); toast('Marking this moment…'); }
+  catch (e) { toast(e.code === 'event_space_full' ? 'Not kept: no space left for event clips' : e.message, true); }
 });
 onLeave.live = () => { if (player.running) stopLive(); };
 document.addEventListener('visibilitychange', () => { if (document.hidden && player.running) stopLive(); });
 
 // ----------------------------------------------------------------- album --
 const CATS = [
-  ['Normal', 'Loop'], ['Event', 'Emergency'], ['Parking', 'Parking'], ['Lapse', 'Time-lapse'], ['Photo', 'Photos'],
+  ['Normal', 'Normal'], ['Event', 'Events'], ['Parking', 'Parking'], ['Lapse', 'Time-lapse'], ['Photo', 'Photos'],
 ];
 const album = { cat: 'Normal', cam: 'front', items: [], cursor: null, selecting: false, sel: new Set(), stale: false };
 let thumbObserver;
@@ -603,12 +626,12 @@ $('#v-del').addEventListener('click', async () => {
 });
 $('#v-notev').addEventListener('click', async () => {
   const it = album.items[viewer.idx];
-  if (!it || !confirm('Not an event? The clip moves back to the loop and can be overwritten.')) return;
+  if (!it || !confirm('Not an event? The clip becomes a normal one and can be overwritten.')) return;
   try {
     const r = await api('files/not-event', { method: 'POST', body: { ids: [it.id] } });
     const f = Object.values(r.failed || {})[0];
     if (f) { toast(f.message || f.code, true); return; }
-    toast('Moved back to the loop');
+    toast('It is a normal clip again');
     closeViewer();
     loadAlbum(true);
   } catch (e) { toast(e.message, true); }
@@ -722,7 +745,7 @@ async function loadSDTable() {
     const s = await api('files/summary');
     const names = Object.fromEntries(CATS);
     $('#sd-table').replaceChildren(...s.filter(x => x.count).map(x =>
-      h('tr', {}, h('td', { text: `${names[x.category] || x.category} · ${x.camera}` }), h('td', { text: `${x.count} files · ${fmtBytes(x.bytes)}` }))));
+      h('tr', {}, h('td', { text: `${names[x.category] || x.category} · ${x.camera}` }), h('td', { text: `${x.count} files · ${fmtBytes(x.bytes + (x.low_bytes || 0))}` }))));
   } catch (e) { /* ignore */ }
 }
 

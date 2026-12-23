@@ -32,6 +32,8 @@ import dtt.a800s.camera.perf.PerfGps
 import dtt.a800s.camera.perf.PerfMath
 import dtt.a800s.camera.perf.PerfResult
 import dtt.a800s.camera.perf.SpeedUnit
+import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trn
 import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.LocalFixedColors
@@ -78,28 +80,28 @@ object PerfFormat {
     fun power(w: Double?, u: dtt.a800s.camera.perf.PowerUnit): String = w?.let { "${(it / u.watts).roundToInt()} ${u.label}" } ?: "–"
 
     fun quality(q: String): String = when (q) {
-        Perf.GOOD -> "Good GPS"
-        Perf.FAIR -> "Fair GPS"
-        Perf.POOR -> "Poor GPS"
+        Perf.GOOD -> tr("Good GPS")
+        Perf.FAIR -> tr("Fair GPS")
+        Perf.POOR -> tr("Poor GPS")
         else -> "GPS"
     }
 
     fun gps(g: PerfGps?): String {
         if (g == null) return "GPS –"
         val fix = g.fix
-        if (fix == null || fix == "none") return "No fix"
+        if (fix == null || fix == "none") return tr("No fix")
         val rate = g.rateHz?.let { if (it % 1.0 == 0.0) "${it.toInt()} Hz" else String.format(Locale.ROOT, "%.1f Hz", it) }
-        return listOfNotNull(g.satellites?.let { "$it sats" }, rate, fix.uppercase()).joinToString(" · ")
+        return listOfNotNull(g.satellites?.let { trn(it, "{0} sats", "{0} sats") }, rate, fix.uppercase()).joinToString(" · ")
     }
 
-    private val WHEN = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+    private val WHEN: DateTimeFormatter get() = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
 
     fun whenStarted(r: PerfResult, zone: ZoneId = ZoneId.systemDefault()): String =
         r.startedAt?.let { WHEN.format(it.atZone(zone)) } ?: r.localTime?.replace('T', ' ') ?: r.id
 
     /** The result's title: its test label, or "Lap session". */
     fun title(r: PerfResult): String = when {
-        r.kind == Perf.LAP -> "Lap session"
+        r.kind == Perf.LAP -> tr("Lap session")
         r.test != null -> PerfMath.label(r.test!!)
         else -> r.kind
     }
@@ -111,10 +113,10 @@ object PerfFormat {
         if (t == null) return ""
         val d = (now.epochSecond - t.epochSecond).coerceAtLeast(0)
         return when {
-            d < 90 -> "just now"
-            d < 3600 -> "${d / 60} min ago"
-            d < 86_400 -> "${d / 3600} h ago"
-            else -> "${d / 86_400} d ago"
+            d < 90 -> tr("just now")
+            d < 3600 -> tr("{0} min ago", d / 60)
+            d < 86_400 -> tr("{0} h ago", d / 3600)
+            else -> tr("{0} d ago", d / 86_400)
         }
     }
 }
@@ -163,7 +165,7 @@ fun StatePill(word: String, tone: PerfMath.Tone, modifier: Modifier = Modifier) 
 fun GCircle(trail: List<Pair<Double, Double>>, peakG: Double, modifier: Modifier = Modifier, size: Dp = 132.dp) {
     val s = MaterialTheme.colorScheme
     val now = trail.lastOrNull()
-    val desc = now?.let { "Lateral ${PerfFormat.g(it.first)}, longitudinal ${PerfFormat.g(it.second)}, peak ${PerfFormat.g(peakG)}" } ?: "No acceleration reading"
+    val desc = now?.let { tr("Lateral {0}, longitudinal {1}, peak {2}", PerfFormat.g(it.first), PerfFormat.g(it.second), PerfFormat.g(peakG)) } ?: tr("No acceleration reading")
     Box(modifier.size(size).semantics { contentDescription = desc }, contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(size)) {
             val r = this.size.minDimension / 2
@@ -215,7 +217,7 @@ fun LineChart(
     val all = series.flatMap { it.points }
     if (all.size < 2) {
         Box(modifier.fillMaxWidth().height(height), contentAlignment = Alignment.Center) {
-            Txt("Not enough points to draw", BoardText.rowSub, color = s.onSurfaceVariant)
+            Txt(tr("Not enough points to draw"), BoardText.rowSub, color = s.onSurfaceVariant)
         }
         return
     }
@@ -270,8 +272,8 @@ fun Figure(value: String, label: String, modifier: Modifier = Modifier, color: C
 /** Grade words for a result: "Level", "Uphill 1.4 %", "Downhill 2.0 %". */
 fun slopeWords(pct: Double?): String? = pct?.let {
     when {
-        abs(it) < 0.3 -> "Level"
-        it > 0 -> String.format(Locale.ROOT, "Uphill %.1f %%", it)
-        else -> String.format(Locale.ROOT, "Downhill %.1f %%", -it)
+        abs(it) < 0.3 -> tr("Level")
+        it > 0 -> tr("Uphill {0} %", String.format(Locale.ROOT, "%.1f", it))
+        else -> tr("Downhill {0} %", String.format(Locale.ROOT, "%.1f", -it))
     }
 }

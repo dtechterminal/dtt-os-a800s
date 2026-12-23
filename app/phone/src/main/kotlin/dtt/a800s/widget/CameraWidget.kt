@@ -43,6 +43,8 @@ import dtt.a800s.camera.RecordingState
 import dtt.a800s.connection.CameraConnectionService
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.WifiOffWords
+import dtt.a800s.i18n.heatWord
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.common.Format
 
 /**
@@ -81,7 +83,7 @@ class CameraWidget : GlanceAppWidget() {
                     Spacer(GlanceModifier.width(6.dp))
                 }
                 Text(
-                    if (connected) (if (recording) "REC · " else "") + "A800S" else "A800S · not connected",
+                    if (recording) tr("REC") + " · A800S" else if (connected) "A800S" else tr("{0} · not connected", "A800S"),
                     style = TextStyle(fontWeight = FontWeight.Medium, fontSize = 13.sp, color = if (connected) colors.onSurface else colors.onSurfaceVariant),
                     maxLines = 1,
                 )
@@ -92,7 +94,7 @@ class CameraWidget : GlanceAppWidget() {
                 Spacer(GlanceModifier.defaultWeight())
                 s?.sd?.let { sd ->
                     val used = 100 - (sd.freeBytes * 100 / sd.totalBytes.coerceAtLeast(1)).toInt()
-                    Text("Storage", style = TextStyle(fontSize = 12.sp, color = colors.onSurfaceVariant))
+                    Text(tr("Storage"), style = TextStyle(fontSize = 12.sp, color = colors.onSurfaceVariant))
                     Text("$used%", style = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.Bold, color = colors.onSurface))
                     Spacer(GlanceModifier.height(4.dp))
                     LinearProgressIndicator(
@@ -104,7 +106,7 @@ class CameraWidget : GlanceAppWidget() {
                 s?.thermal?.let { t ->
                     t.shownC?.let { c ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Heat", style = TextStyle(fontSize = 12.sp, color = colors.onSurfaceVariant))
+                            Text(tr("Heat"), style = TextStyle(fontSize = 12.sp, color = colors.onSurfaceVariant))
                             Spacer(GlanceModifier.width(8.dp))
                             Text(Format.degrees(c), style = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Bold, color = colors.onSurface))
                             val step = t.step
@@ -112,7 +114,7 @@ class CameraWidget : GlanceAppWidget() {
                                 Spacer(GlanceModifier.width(8.dp))
                                 val good = step == 0
                                 Text(
-                                    (t.stepName ?: if (good) "normal" else "hot").replaceFirstChar(Char::uppercase),
+                                    heatWord(t.stepName ?: if (good) "normal" else "hot"),
                                     style = TextStyle(fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = if (good) ColorProvider(GOOD_FG, GOOD_FG_DARK) else ColorProvider(HEAT_FG, HEAT_FG)),
                                     modifier = GlanceModifier.background(if (good) ColorProvider(GOOD_BG, GOOD_BG_DARK) else ColorProvider(HEAT_BG, HEAT_BG)).cornerRadius(8.dp).padding(horizontal = 8.dp, vertical = 2.dp),
                                 )
@@ -131,7 +133,7 @@ class CameraWidget : GlanceAppWidget() {
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            if (c is ConnectionState.Connecting) "Connecting…" else "Connect",
+                            if (c is ConnectionState.Connecting) tr("Connecting…") else tr("Connect"),
                             style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = colors.onPrimary),
                         )
                     }
@@ -143,14 +145,14 @@ class CameraWidget : GlanceAppWidget() {
     companion object {
         fun summary(context: Context, c: ConnectionState, s: CameraState?, lastSeenMs: Long? = null): String = when (c) {
             is ConnectionState.Connected -> buildString {
-                s?.sd?.let { append("Storage ${100 - (it.freeBytes * 100 / it.totalBytes.coerceAtLeast(1)).toInt()}%") }
-                s?.thermal?.let { t -> t.shownC?.let { append("  ·  Heat ${Format.degrees(it)}${t.stepName?.let { n -> " " + n.replaceFirstChar(Char::uppercase) } ?: ""}") } }
+                s?.sd?.let { append(tr("Storage {0}%", 100 - (it.freeBytes * 100 / it.totalBytes.coerceAtLeast(1)).toInt())) }
+                s?.thermal?.let { t -> t.shownC?.let { append("  ·  " + tr("Heat {0}", Format.degrees(it) + (t.stepName?.let { n -> " " + heatWord(n) } ?: ""))) } }
             }
-            is ConnectionState.Connecting -> "Connecting…"
-            ConnectionState.NotPaired -> "Open the app to pair"
+            is ConnectionState.Connecting -> tr("Connecting…")
+            ConnectionState.NotPaired -> tr("Open the app to pair")
             is ConnectionState.Disconnected -> if (c.wifiOff) WifiOffWords.SHORT
             else if (c.joinFailure != null) dtt.a800s.connection.JoinFailureWords.short(c.joinFailure, c.retrying)
-            else (c.lastSeen?.toEpochMilli() ?: lastSeenMs)?.let { "Last seen " + Format.time(java.time.Instant.ofEpochMilli(it)) } ?: "Tap Connect"
+            else (c.lastSeen?.toEpochMilli() ?: lastSeenMs)?.let { tr("Last seen {0}", Format.time(java.time.Instant.ofEpochMilli(it))) } ?: tr("Tap Connect")
         }.ifEmpty { context.getString(dtt.a800s.R.string.camera_model) }
 
         suspend fun refresh(context: Context) {

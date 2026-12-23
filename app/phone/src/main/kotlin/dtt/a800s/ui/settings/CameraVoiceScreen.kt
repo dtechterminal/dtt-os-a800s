@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.camera.logic.VoiceChoice
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.common.CardGroup
 import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.InfoRow
@@ -37,26 +38,25 @@ fun CameraVoiceScreen(vm: CameraVoiceViewModel, back: () -> Unit) {
         vm.outcomes.collect { haptics.perform(if (it == VoiceOutcome.DONE) HapticEvent.Success else HapticEvent.Error) }
     }
 
-    SubScreen("Camera voice", back) {
+    SubScreen(tr("Camera voice"), back) {
         Text(
-            "The camera speaks warnings, like a lost rear camera or a full card, through its own speaker. " +
-                "Your phone, your music and the car's speakers are never used.",
+            tr("The camera speaks warnings, like a lost rear camera or a full card, through its own speaker. Your phone, your music and the car's speakers are never used."),
             Modifier.padding(horizontal = 20.dp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         ui.message?.let { m ->
             Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(m, Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
-                PressTextButton(onClick = vm::messageShown) { Text("OK") }
+                PressTextButton(onClick = vm::messageShown) { Text(tr("OK")) }
             }
         }
         when {
             !ui.connected -> Text(
-                "Connect to the camera to change its voice.",
+                tr("Connect to the camera to change its voice."),
                 Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             !ui.supported -> Text(
-                "This camera's software can't change its voice yet.",
+                tr("This camera's software can't change its voice yet."),
                 Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             ui.status == null -> CircularWavyProgressIndicator(Modifier.padding(20.dp))
@@ -64,28 +64,28 @@ fun CameraVoiceScreen(vm: CameraVoiceViewModel, back: () -> Unit) {
                 val status = ui.status!!
                 CardGroup {
                     ToggleRow(
-                        DttIcons.Speaker, "Match the app's language",
-                        "English is built into the camera; other languages come from this app",
+                        DttIcons.Speaker, tr("Match the app's language"),
+                        tr("English is built into the camera; other languages come from this app"),
                         ui.followApp, enabled = !ui.busy,
                     ) { on -> vm.setFollowApp(on) }
                 }
-                SectionTitle("Voices")
+                SectionTitle(tr("Voices"))
                 CardGroup {
                     VoiceRow(
-                        "${status.builtin.label} (built in)",
-                        if (status.builtin.id == null) "Arrives with the camera's next software update" else "Stored on the camera",
+                        tr("{0} (built in)", status.builtin.label),
+                        if (status.builtin.id == null) tr("Arrives with the camera's next software update") else tr("Stored on the camera"),
                         selected = ui.selected == VoiceChoice.BUILTIN, enabled = !ui.busy,
-                    ) { haptics.perform(HapticEvent.Press); gate.check("Change the camera's voice") { vm.choose(VoiceChoice.BUILTIN) } }
+                    ) { haptics.perform(HapticEvent.Press); gate.check(tr("Change the camera's voice")) { vm.choose(VoiceChoice.BUILTIN) } }
                     ui.carried.forEach { p ->
                         VoiceRow(
-                            p.label, "From this app; sent to the camera when chosen",
+                            p.label, tr("From this app; sent to the camera when chosen"),
                             selected = ui.selected == p.id, enabled = !ui.busy,
-                        ) { haptics.perform(HapticEvent.Press); gate.check("Change the camera's voice") { vm.choose(p.id) } }
+                        ) { haptics.perform(HapticEvent.Press); gate.check(tr("Change the camera's voice")) { vm.choose(p.id) } }
                     }
                 }
                 if (ui.carried.isEmpty()) {
                     Text(
-                        "This version of the app carries no other voices.",
+                        tr("This version of the app carries no other voices."),
                         Modifier.padding(horizontal = 20.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }

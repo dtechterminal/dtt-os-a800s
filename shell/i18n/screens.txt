@@ -1,0 +1,3819 @@
+# The camera's texts and their translations (format: README "Languages").
+#   == English text, as in the code; `one||other` for a plural; `TEXT@which` where one English
+#      word needs two translations
+#   @ PLACE [example of {0} | example of {1}]    where it shows (places.txt)
+#   hi, es, pt, ru, tr, pl, fa: the translation; plurals: one||other, ru and pl one||few||many
+# Say it as a car owner would, short; fa: write a crumb's arrow as ‹.
+
+# ---- Words and units
+
+== {0} s
+@ value 30
+@ line 30
+@ perf_time 59.99
+hi {0} से॰
+es {0} s
+pt {0} s
+ru {0} с
+tr {0} sn
+pl {0} s
+fa {0} ثانیه
+
+== {0} min
+@ value 30
+@ line 30
+@ trip 59
+hi {0} मिनट
+es {0} min
+pt {0} min
+ru {0} мин
+tr {0} dk
+pl {0} min
+fa {0} دقیقه
+
+== {0} h
+@ value 48
+@ line 48
+hi {0} घंटे
+es {0} h
+pt {0} h
+ru {0} ч
+tr {0} sa
+pl {0} h
+fa {0} ساعت
+
+== {0} h {1} min
+@ trip 12 | 59
+@ hazard_body 12 | 59
+hi {0} घंटे {1} मिनट
+es {0} h {1} min
+pt {0} h {1} min
+ru {0} ч {1} мин
+tr {0} sa {1} dk
+pl {0} h {1} min
+fa {0} ساعت و {1} دقیقه
+
+== {0} s ago
+@ hazard_body 59
+hi {0} सेकंड पहले
+es hace {0} s
+pt há {0} s
+ru {0} с назад
+tr {0} sn önce
+pl {0} s temu
+fa {0} ثانیه پیش
+
+== {0} min ago
+@ hazard_body 59
+hi {0} मिनट पहले
+es hace {0} min
+pt há {0} min
+ru {0} мин назад
+tr {0} dk önce
+pl {0} min temu
+fa {0} دقیقه پیش
+
+== KM/H
+@ unit
+@ unit_band
+@ perf_unit
+hi KM/H
+es KM/H
+pt KM/H
+ru КМ/Ч
+tr KM/H
+pl KM/H
+fa KM/H
+
+== MPH
+@ unit
+@ unit_band
+@ perf_unit
+hi MPH
+es MPH
+pt MPH
+ru MPH
+tr MPH
+pl MPH
+fa MPH
+
+== km/h
+@ value
+@ perf_choice
+@ perf_line
+@ perf_result
+hi km/h
+es km/h
+pt km/h
+ru км/ч
+tr km/h
+pl km/h
+fa km/h
+
+== mph
+@ value
+@ perf_choice
+@ perf_line
+@ perf_result
+hi mph
+es mph
+pt mph
+ru mph
+tr mph
+pl mph
+fa mph
+
+== KM
+@ badge
+hi KM
+es KM
+pt KM
+ru КМ
+tr KM
+pl KM
+fa KM
+
+== M
+@ badge
+hi M
+es M
+pt M
+ru М
+tr M
+pl M
+fa M
+
+== {0} V
+@ page_body 12,06
+hi {0} V
+es {0} V
+pt {0} V
+ru {0} В
+tr {0} V
+pl {0} V
+fa {0} V
+
+== on
+@ sub
+@ line
+@ value
+@ guard
+hi चालू
+es activado
+pt ligado
+ru вкл.
+tr açık
+pl wł.
+fa روشن
+
+== off
+@ sub
+@ line
+@ value
+@ guard
+hi बंद
+es apagado
+pt desligado
+ru выкл.
+tr kapalı
+pl wył.
+fa خاموش
+
+== on@rear
+@ value
+@ check_state
+@ line
+hi चालू
+es activa
+pt ligada
+ru вкл.
+tr açık
+pl włączona
+fa روشن
+
+== ON
+@ status
+hi चालू
+es SÍ
+pt SIM
+ru ВКЛ.
+tr AÇIK
+pl WŁ.
+fa روشن
+
+== OFF
+@ status
+hi बंद
+es NO
+pt NÃO
+ru ВЫКЛ.
+tr KAPALI
+pl WYŁ.
+fa خاموش
+
+== yes
+@ value
+@ line
+hi हाँ
+es sí
+pt sim
+ru да
+tr var
+pl tak
+fa دارد
+
+== no
+@ value
+@ line
+hi नहीं
+es no
+pt não
+ru нет
+tr yok
+pl nie
+fa ندارد
+
+== auto
+@ value
+@ line
+hi ऑटो
+es auto
+pt auto
+ru авто
+tr oto
+pl auto
+fa خودکار
+
+== JAN
+@ right_big
+@ perf_small
+hi जन॰
+es ENE
+pt JAN
+ru ЯНВ
+tr OCA
+pl STY
+fa ژانویه
+
+== FEB
+@ right_big
+@ perf_small
+hi फ़र॰
+es FEB
+pt FEV
+ru ФЕВ
+tr ŞUB
+pl LUT
+fa فوریه
+
+== MAR
+@ right_big
+@ perf_small
+hi मार्च
+es MAR
+pt MAR
+ru МАР
+tr MAR
+pl MAR
+fa مارس
+
+== APR
+@ right_big
+@ perf_small
+hi अप्रैल
+es ABR
+pt ABR
+ru АПР
+tr NİS
+pl KWI
+fa آوریل
+
+== MAY
+@ right_big
+@ perf_small
+hi मई
+es MAY
+pt MAI
+ru МАЯ
+tr MAY
+pl MAJ
+fa مه
+
+== JUN
+@ right_big
+@ perf_small
+hi जून
+es JUN
+pt JUN
+ru ИЮН
+tr HAZ
+pl CZE
+fa ژوئن
+
+== JUL
+@ right_big
+@ perf_small
+hi जुल॰
+es JUL
+pt JUL
+ru ИЮЛ
+tr TEM
+pl LIP
+fa ژوئیه
+
+== AUG
+@ right_big
+@ perf_small
+hi अग॰
+es AGO
+pt AGO
+ru АВГ
+tr AĞU
+pl SIE
+fa اوت
+
+== SEP
+@ right_big
+@ perf_small
+hi सित॰
+es SEP
+pt SET
+ru СЕН
+tr EYL
+pl WRZ
+fa سپتامبر
+
+== OCT
+@ right_big
+@ perf_small
+hi अक्टू॰
+es OCT
+pt OUT
+ru ОКТ
+tr EKİ
+pl PAŹ
+fa اکتبر
+
+== NOV
+@ right_big
+@ perf_small
+hi नव॰
+es NOV
+pt NOV
+ru НОЯ
+tr KAS
+pl LIS
+fa نوامبر
+
+== DEC
+@ right_big
+@ perf_small
+hi दिस॰
+es DIC
+pt DEZ
+ru ДЕК
+tr ARA
+pl GRU
+fa دسامبر
+
+# ---- States
+
+== not connected
+@ line
+@ check_state
+hi कनेक्ट नहीं है
+es no conectada
+pt não conectada
+ru не подключена
+tr bağlı değil
+pl niepodłączona
+fa وصل نیست
+
+== no signal
+@ line
+@ check_state
+hi सिग्नल नहीं
+es sin señal
+pt sem sinal
+ru нет сигнала
+tr sinyal yok
+pl brak sygnału
+fa بدون سیگنال
+
+== error
+@ line
+@ check_state
+@ check_value
+hi ख़राबी
+es error
+pt erro
+ru ошибка
+tr hata
+pl błąd
+fa خطا
+
+== not known
+@ line
+@ check_state
+hi पता नहीं
+es sin datos
+pt sem dados
+ru нет данных
+tr bilinmiyor
+pl brak danych
+fa نامشخص
+
+== full
+@ line
+@ check_value
+hi भरा हुआ
+es llena
+pt cheio
+ru заполнена
+tr dolu
+pl pełna
+fa پر
+
+== needs formatting
+@ line
+@ check_value
+hi फ़ॉर्मैट करना होगा
+es hay que formatearla
+pt precisa formatar
+ru неверный формат
+tr biçimlendirilmeli
+pl wymaga formatowania
+fa باید فرمت شود
+
+== slow
+@ line
+@ check_value
+hi धीमा
+es lenta
+pt lento
+ru медленная
+tr yavaş
+pl wolna
+fa کند
+
+== formatting
+@ line
+@ check_value
+hi फ़ॉर्मैट हो रहा है
+es formateando
+pt formatando
+ru форматируется
+tr biçimlendiriliyor
+pl formatowanie
+fa در حال فرمت
+
+== normal
+@ page_body
+hi सामान्य
+es normal
+pt normal
+ru норма
+tr normal
+pl w normie
+fa عادی
+
+== warm
+@ page_body
+hi गर्म
+es algo alta
+pt um pouco alta
+ru повышена
+tr ılık
+pl podwyższona
+fa گرم
+
+== hot
+@ page_body
+hi ज़्यादा गर्म
+es alta
+pt alta
+ru высокая
+tr sıcak
+pl wysoka
+fa داغ
+
+== very hot
+@ page_body
+hi बहुत ज़्यादा गर्म
+es muy alta
+pt muito alta
+ru очень высокая
+tr çok sıcak
+pl bardzo wysoka
+fa خیلی داغ
+
+== phone
+@ page_body
+hi फ़ोन
+es teléfono
+pt celular
+ru телефон
+tr telefon
+pl telefon
+fa گوشی
+
+== browser
+@ page_body
+hi ब्राउज़र
+es navegador
+pt navegador
+ru браузер
+tr tarayıcı
+pl przeglądarka
+fa مرورگر
+
+== {0} sat · fix||{0} sats · fix
+@ check_value 24
+@ line 24
+hi {0} सैटेलाइट · सिग्नल है||{0} सैटेलाइट · सिग्नल है
+es {0} satélite · con señal||{0} satélites · con señal
+pt {0} satélite · com sinal||{0} satélites · com sinal
+ru {0} спутник · сигнал есть||{0} спутника · сигнал есть||{0} спутников · сигнал есть
+tr {0} uydu · konum var||{0} uydu · konum var
+pl {0} satelita · jest sygnał||{0} satelity · jest sygnał||{0} satelitów · jest sygnał
+fa {0} ماهواره · سیگنال هست||{0} ماهواره · سیگنال هست
+
+== {0} sat · no fix yet||{0} sats · no fix yet
+@ check_value 24
+@ line 24
+hi {0} सैटेलाइट · अभी सिग्नल नहीं||{0} सैटेलाइट · अभी सिग्नल नहीं
+es {0} satélite · aún sin señal||{0} satélites · aún sin señal
+pt {0} satélite · ainda sem sinal||{0} satélites · ainda sem sinal
+ru {0} спутник · сигнала пока нет||{0} спутника · сигнала пока нет||{0} спутников · сигнала пока нет
+tr {0} uydu · henüz konum yok||{0} uydu · henüz konum yok
+pl {0} satelita · jeszcze bez sygnału||{0} satelity · jeszcze bez sygnału||{0} satelitów · jeszcze bez sygnału
+fa {0} ماهواره · هنوز سیگنال نیست||{0} ماهواره · هنوز سیگنال نیست
+
+== fix
+@ check_value
+@ line
+hi सिग्नल है
+es con señal
+pt com sinal
+ru сигнал есть
+tr konum var
+pl jest sygnał
+fa سیگنال هست
+
+== no fix yet
+@ check_value
+@ line
+hi अभी सिग्नल नहीं
+es aún sin señal
+pt ainda sem sinal
+ru сигнала пока нет
+tr henüz konum yok
+pl jeszcze bez sygnału
+fa هنوز سیگنال نیست
+
+# ---- Driving, stopped, parked, start check
+
+== RECORDING · NO LIVE PICTURE
+@ label
+@ note
+hi रिकॉर्डिंग चालू · लाइव वीडियो नहीं
+es GRABANDO · SIN IMAGEN EN DIRECTO
+pt GRAVANDO · SEM IMAGEM AO VIVO
+ru ЗАПИСЬ ИДЁТ · НЕТ ЖИВОЙ КАРТИНКИ
+tr KAYITTA · CANLI GÖRÜNTÜ YOK
+pl NAGRYWA · BRAK OBRAZU NA ŻYWO
+fa در حال ضبط · بدون تصویر زنده
+
+== NOT RECORDING
+@ hazard
+@ note
+@ right_small
+@ title_right
+hi रिकॉर्डिंग बंद
+es NO GRABA
+pt SEM GRAVAR
+ru НЕТ ЗАПИСИ
+tr KAYIT YOK
+pl NIE NAGRYWA
+fa ضبط نمی‌شود
+
+== FRONT CAMERA NOT RECORDING
+@ note
+@ label
+hi सामने का कैमरा रिकॉर्ड नहीं कर रहा
+es LA CÁMARA DELANTERA NO GRABA
+pt CÂMERA FRONTAL SEM GRAVAR
+ru ПЕРЕДНЯЯ КАМЕРА НЕ ПИШЕТ
+tr ÖN KAMERA KAYDETMİYOR
+pl PRZEDNIA KAMERA NIE NAGRYWA
+fa دوربین جلو ضبط نمی‌کند
+
+== REAR CAMERA NOT RECORDING
+@ note
+@ label
+hi पीछे का कैमरा रिकॉर्ड नहीं कर रहा
+es LA CÁMARA TRASERA NO GRABA
+pt CÂMERA TRASEIRA SEM GRAVAR
+ru ЗАДНЯЯ КАМЕРА НЕ ПИШЕТ
+tr ARKA KAMERA KAYDETMİYOR
+pl TYLNA KAMERA NIE NAGRYWA
+fa دوربین عقب ضبط نمی‌کند
+
+== LOWERED FOR HEAT
+@ note
+@ label
+hi गर्मी से क्वालिटी कम की गई
+es CALIDAD REDUCIDA POR CALOR
+pt QUALIDADE REDUZIDA PELO CALOR
+ru КАЧЕСТВО СНИЖЕНО ИЗ-ЗА ЖАРЫ
+tr ISI NEDENİYLE KALİTE DÜŞÜRÜLDÜ
+pl NIŻSZA JAKOŚĆ PRZEZ CIEPŁO
+fa کیفیت به‌خاطر گرما کم شد
+
+== FRONT LOWERED FOR HEAT
+@ note
+@ label
+hi सामने: गर्मी से क्वालिटी कम
+es DELANTERA: MENOS CALIDAD POR CALOR
+pt FRONTAL: MENOS QUALIDADE PELO CALOR
+ru ПЕРЕДНЯЯ: КАЧЕСТВО НИЖЕ ИЗ-ЗА ЖАРЫ
+tr ÖN: ISI NEDENİYLE DÜŞÜK KALİTE
+pl PRZÓD: NIŻSZA JAKOŚĆ PRZEZ CIEPŁO
+fa جلو: کیفیت کمتر به‌خاطر گرما
+
+== REAR LOWERED FOR HEAT
+@ note
+@ label
+hi पीछे: गर्मी से क्वालिटी कम
+es TRASERA: MENOS CALIDAD POR CALOR
+pt TRASEIRA: MENOS QUALIDADE PELO CALOR
+ru ЗАДНЯЯ: КАЧЕСТВО НИЖЕ ИЗ-ЗА ЖАРЫ
+tr ARKA: ISI NEDENİYLE DÜŞÜK KALİTE
+pl TYŁ: NIŻSZA JAKOŚĆ PRZEZ CIEPŁO
+fa عقب: کیفیت کمتر به‌خاطر گرما
+
+== THIS TRIP
+@ label
+hi यह सफ़र
+es ESTE VIAJE
+pt ESTA VIAGEM
+ru ЭТА ПОЕЗДКА
+tr BU YOLCULUK
+pl TA TRASA
+fa این سفر
+
+== NOW
+@ stat
+hi अभी
+es AHORA
+pt AGORA
+ru СЕЙЧАС
+tr ŞİMDİ
+pl TERAZ
+fa اکنون
+
+== IMPACT {0}
+@ right_small 18:42
+hi झटका {0}
+es GOLPE {0}
+pt IMPACTO {0}
+ru УДАР {0}
+tr DARBE {0}
+pl UDERZENIE {0}
+fa ضربه {0}
+
+== SAVED {0}
+@ right_small 18:42
+hi सेव हुआ {0}
+es GUARDADO {0}
+pt SALVO {0}
+ru СОХРАНЕНО {0}
+tr KAYDEDİLDİ {0}
+pl ZAPISANO {0}
+fa ذخیره شد {0}
+
+== {0} saved||{0} saved
+@ trip 24
+hi {0} सेव||{0} सेव
+es {0} guardado||{0} guardados
+pt {0} salvo||{0} salvos
+ru {0} сохранён||{0} сохранено||{0} сохранено
+tr {0} kayıtlı an||{0} kayıtlı an
+pl {0} zapisany||{0} zapisane||{0} zapisanych
+fa {0} لحظه ذخیره شد||{0} لحظه ذخیره شد
+
+== CARD
+@ stat
+@ check_label
+@ key
+hi कार्ड
+es TARJETA
+pt CARTÃO
+ru КАРТА
+tr KART
+pl KARTA
+fa کارت
+
+== HEAT
+@ stat
+hi तापमान
+es TEMP.
+pt TEMP.
+ru ТЕМП.
+tr ISI
+pl TEMP.
+fa دما
+
+== PARKED
+@ title
+hi पार्क है
+es APARCADO
+pt ESTACIONADO
+ru НА ПАРКОВКЕ
+tr PARK HALİNDE
+pl NA POSTOJU
+fa پارک شده
+
+== PHOTO
+@ key
+hi फ़ोटो
+es FOTO
+pt FOTO
+ru ФОТО
+tr FOTO
+pl ZDJĘCIE
+fa عکس
+
+== SAVE
+@ key
+hi सेव
+es GUARDAR
+pt SALVAR
+ru СОХРАНИТЬ
+tr KAYDET
+pl ZAPISZ
+fa ذخیره
+
+== this moment
+@ sub
+hi यह पल
+es este momento
+pt este momento
+ru этот момент
+tr bu anı
+pl tę chwilę
+fa این لحظه
+
+== MIC
+@ key
+hi माइक
+es MICRO
+pt MICROFONE
+ru ЗВУК
+tr MİKROFON
+pl MIKROFON
+fa میکروفون
+
+== MENU
+@ key
+@ title
+hi मेन्यू
+es MENÚ
+pt MENU
+ru МЕНЮ
+tr MENÜ
+pl MENU
+fa منو
+
+== hold: rear
+@ sub
+hi दबाए रखें: पीछे
+es mantener: trasera
+pt segure: traseira
+ru держать: задняя
+tr basılı tut: arka
+pl przytrzymaj: tył
+fa نگه دارید: عقب
+
+== taking
+@ sub
+hi ली जा रही है
+es haciendo foto
+pt tirando foto
+ru снимаю
+tr çekiliyor
+pl robię zdjęcie
+fa در حال گرفتن
+
+== saved
+@ sub
+hi सेव हो गई
+es guardada
+pt salva
+ru сохранено
+tr kaydedildi
+pl zapisane
+fa ذخیره شد
+
+== failed
+@ sub
+hi नहीं ली गई
+es no se pudo
+pt não deu certo
+ru не вышло
+tr olmadı
+pl nie udało się
+fa انجام نشد
+
+== no rear signal
+@ sub
+hi पीछे सिग्नल नहीं
+es trasera sin señal
+pt traseira sem sinal
+ru задней нет
+tr arka sinyal yok
+pl brak tylnej
+fa عقب سیگنال ندارد
+
+== not available yet
+@ sub
+hi अभी उपलब्ध नहीं
+es aún no disponible
+pt ainda não dá
+ru пока недоступно
+tr henüz yok
+pl jeszcze niedostępne
+fa هنوز در دسترس نیست
+
+== no live picture
+@ sub
+hi लाइव वीडियो नहीं
+es sin imagen
+pt sem imagem
+ru нет картинки
+tr canlı görüntü yok
+pl brak obrazu
+fa تصویر زنده نیست
+
+== no picture
+@ sub
+hi वीडियो नहीं
+es sin imagen
+pt sem imagem
+ru нет картинки
+tr görüntü yok
+pl brak obrazu
+fa تصویر نیست
+
+== off for heat
+@ sub
+hi गर्मी से बंद
+es apagada por calor
+pt desligada: calor
+ru выкл. из-за жары
+tr ısı nedeniyle kapalı
+pl wył. przez ciepło
+fa خاموش به‌خاطر گرما
+
+== GUARD
+@ key
+hi निगरानी
+es VIGILANTE
+pt VIGIA
+ru ОХРАНА
+tr KORUMA
+pl STRAŻNIK
+fa مراقبت
+
+== Parking guard: {0}
+@ guard ~off
+hi पार्किंग निगरानी: {0}
+es Vigilante de aparcamiento: {0}
+pt Vigia de estacionamento: {0}
+ru Охрана на парковке: {0}
+tr Park koruması: {0}
+pl Strażnik parkingowy: {0}
+fa مراقبت در پارک: {0}
+
+== off after {0} h
+@ guard 48
+hi {0} घंटे बाद बंद
+es se apaga tras {0} h
+pt desliga após {0} h
+ru выключится через {0} ч
+tr {0} saat sonra kapanır
+pl wyłączy się po {0} h
+fa بعد از {0} ساعت خاموش می‌شود
+
+== READY
+@ title_right
+@ perf_headline
+hi तैयार
+es LISTA
+pt PRONTA
+ru ГОТОВО
+tr HAZIR
+pl GOTOWA
+fa آماده
+
+== STARTING
+@ title_right
+hi शुरू हो रहा है
+es INICIANDO
+pt INICIANDO
+ru ЗАПУСК
+tr BAŞLIYOR
+pl URUCHAMIANIE
+fa در حال شروع
+
+== FRONT
+@ check_camera
+@ key
+hi सामने
+es FRONTAL
+pt FRONTAL
+ru ПЕРЕДНЯЯ
+tr ÖN
+pl PRZÓD
+fa جلو
+
+== REAR
+@ check_camera
+@ key
+@ inset
+@ title
+hi पीछे
+es TRASERA
+pt TRASEIRA
+ru ЗАДНЯЯ
+tr ARKA
+pl TYŁ
+fa عقب
+
+== recording
+@ check_state
+hi रिकॉर्डिंग चालू
+es grabando
+pt gravando
+ru запись идёт
+tr kaydediyor
+pl nagrywa
+fa در حال ضبط
+
+== lowered for heat
+@ check_state
+hi गर्मी से क्वालिटी कम
+es calidad reducida por calor
+pt qualidade reduzida pelo calor
+ru качество снижено из-за жары
+tr ısı nedeniyle düşük kalite
+pl niższa jakość przez ciepło
+fa کیفیت کمتر به‌خاطر گرما
+
+== not recording
+@ check_state
+hi रिकॉर्डिंग बंद
+es no graba
+pt sem gravar
+ru запись не идёт
+tr kaydetmiyor
+pl nie nagrywa
+fa ضبط نمی‌کند
+
+== {0}% full · {1} GB free
+@ check_value 100 | 119,2
+hi {0}% भरा · {1} GB ख़ाली
+es {0}% ocupado · {1} GB libres
+pt {0}% usado · {1} GB livres
+ru занято {0}% · свободно {1} ГБ
+tr %{0} dolu · {1} GB boş
+pl zajęte {0}% · wolne {1} GB
+fa {0}% پر · {1} GB خالی
+
+== no card
+@ check_value
+hi कार्ड नहीं है
+es sin tarjeta
+pt sem cartão
+ru нет карты
+tr kart yok
+pl brak karty
+fa کارت نیست
+
+== PARKING
+@ check_label
+@ key
+hi पार्किंग
+es PARKING
+pt PARADO
+ru ПАРКОВКА
+tr PARK
+pl PARKING
+fa پارک
+
+== Guard on · starts {0} after ignition off
+@ check_value ~{0} min
+@ check_value ~{0} h
+@ check_value ~{0} s
+hi निगरानी चालू · इंजन बंद होने के {0} बाद
+es Vigilante activado · {0} después de apagar el motor
+pt Vigia ligado · {0} depois de desligar o carro
+ru Охрана вкл. · через {0} после выключения зажигания
+tr Koruma açık · kontak kapandıktan {0} sonra
+pl Strażnik wł. · {0} po wyłączeniu zapłonu
+fa مراقبت روشن · {0} پس از خاموش شدن خودرو
+
+== Guard on
+@ check_value
+hi निगरानी चालू
+es Vigilante activado
+pt Vigia ligado
+ru Охрана вкл.
+tr Koruma açık
+pl Strażnik wł.
+fa مراقبت روشن
+
+== Guard off
+@ check_value
+hi निगरानी बंद
+es Vigilante apagado
+pt Vigia desligado
+ru Охрана выкл.
+tr Koruma kapalı
+pl Strażnik wył.
+fa مراقبت خاموش
+
+== While moving, any key saves the moment.
+@ check_footer
+hi चलते समय कोई भी बटन दबाने से वह पल सेव होता है।
+es En marcha, cualquier botón guarda el momento.
+pt Com o carro andando, qualquer botão salva o momento.
+ru На ходу любая кнопка сохраняет момент.
+tr Yolda her tuş o anı kaydeder.
+pl Podczas jazdy każdy przycisk zapisuje chwilę.
+fa در حال حرکت، هر دکمه آن لحظه را ذخیره می‌کند.
+
+# ---- Banners
+
+== SAVED
+@ banner_word
+hi सेव हुआ
+es GUARDADO
+pt SALVO
+ru СОХРАНЕНО
+tr KAYDEDİLDİ
+pl ZAPISANO
+fa ذخیره شد
+
+== the current clip
+@ banner_line
+hi अभी की क्लिप
+es el clip actual
+pt o clipe atual
+ru текущий ролик
+tr şimdiki klip
+pl bieżący klip
+fa کلیپ فعلی
+
+== an impact
+@ banner_line
+hi झटका लगा
+es un golpe
+pt um impacto
+ru удар
+tr darbe
+pl uderzenie
+fa یک ضربه
+
+== an event clip
+@ banner_line
+hi घटना की क्लिप
+es un clip de evento
+pt um clipe de evento
+ru ролик события
+tr olay klibi
+pl klip zdarzenia
+fa کلیپ رویداد
+
+== Locked on the card. Recording goes on.
+@ banner_body
+hi कार्ड पर लॉक है। रिकॉर्डिंग चालू है।
+es Protegido en la tarjeta. Sigue grabando.
+pt Protegido no cartão. A gravação continua.
+ru Защищено на карте. Запись продолжается.
+tr Kartta kilitli. Kayıt sürüyor.
+pl Zablokowany na karcie. Nagrywanie trwa.
+fa روی کارت قفل شد. ضبط ادامه دارد.
+
+== HOT {0}°
+@ banner_word 85
+hi गर्म {0}°
+es CALOR {0}°
+pt QUENTE {0}°
+ru ЖАРКО {0}°
+tr SICAK {0}°
+pl GORĄCO {0}°
+fa داغ {0}°
+
+== HOT
+@ banner_word
+hi गर्म
+es CALOR
+pt QUENTE
+ru ЖАРКО
+tr SICAK
+pl GORĄCO
+fa داغ
+
+== Frame rate lowered. Recording goes on.
+@ banner_line
+hi फ़्रेम रेट कम किया। रिकॉर्डिंग चालू है।
+es Menos fotogramas. Sigue grabando.
+pt Menos quadros. A gravação continua.
+ru Меньше кадров. Запись идёт.
+tr Kare hızı düşürüldü. Kayıt sürüyor.
+pl Mniej klatek. Nagrywanie trwa.
+fa نرخ فریم کم شد. ضبط ادامه دارد.
+
+== Live view off. Recording goes on.
+@ banner_line
+hi लाइव वीडियो बंद। रिकॉर्डिंग चालू है।
+es Imagen apagada. Sigue grabando.
+pt Imagem desligada. A gravação continua.
+ru Картинка выключена. Запись идёт.
+tr Canlı görüntü kapalı. Kayıt sürüyor.
+pl Podgląd wyłączony. Nagrywanie trwa.
+fa تصویر زنده خاموش. ضبط ادامه دارد.
+
+== Screen dimmed. Recording goes on.
+@ banner_line
+hi स्क्रीन धीमी की। रिकॉर्डिंग चालू है।
+es Pantalla atenuada. Sigue grabando.
+pt Tela mais escura. A gravação continua.
+ru Экран темнее. Запись идёт.
+tr Ekran kısıldı. Kayıt sürüyor.
+pl Ekran przyciemniony. Nagrywanie trwa.
+fa نور صفحه کم شد. ضبط ادامه دارد.
+
+== Nothing lowered yet. Recording goes on.
+@ banner_line
+hi अभी कुछ कम नहीं किया। रिकॉर्डिंग चालू है।
+es Todo sigue igual. Sigue grabando.
+pt Nada reduzido ainda. A gravação continua.
+ru Пока без изменений. Запись идёт.
+tr Henüz bir şey kısılmadı. Kayıt sürüyor.
+pl Na razie bez zmian. Nagrywanie trwa.
+fa هنوز چیزی کم نشده. ضبط ادامه دارد.
+
+== screen dimmed
+@ banner_body
+hi स्क्रीन धीमी
+es pantalla tenue
+pt tela escura
+ru экран темнее
+tr ekran kısık
+pl ciemniejszy ekran
+fa نور کم
+
+== live view off
+@ banner_body
+hi लाइव वीडियो बंद
+es sin imagen
+pt sem imagem
+ru без картинки
+tr canlı görüntü yok
+pl bez podglądu
+fa بدون تصویر
+
+== frame rate lowered
+@ banner_body
+hi फ़्रेम रेट कम
+es menos fps
+pt menos quadros
+ru меньше кадров
+tr düşük kare hızı
+pl mniej klatek
+fa فریم کمتر
+
+== So far: {0}.
+@ banner_body ~screen dimmed
+hi अब तक: {0}।
+es Por ahora: {0}.
+pt Até agora: {0}.
+ru Сейчас: {0}.
+tr Şimdilik: {0}.
+pl Dotąd: {0}.
+fa تا حالا: {0}.
+
+== Steps: screen, live view, frame rate.
+@ banner_body
+hi आगे: स्क्रीन, लाइव वीडियो, फ़्रेम रेट।
+es Pasos: pantalla, imagen, fotogramas.
+pt Etapas: tela, imagem, quadros.
+ru По шагам: экран, картинка, кадры.
+tr Sırayla: ekran, canlı görüntü, kare hızı.
+pl Kolejno: ekran, podgląd, klatki.
+fa به ترتیب: صفحه، تصویر زنده، نرخ فریم.
+
+# ---- Hazard screens
+
+== No card
+@ hazard_reason
+@ line
+hi कार्ड नहीं है
+es No hay tarjeta
+pt Sem cartão
+ru Нет карты
+tr Kart yok
+pl Brak karty
+fa کارت نیست
+
+== Card error
+@ hazard_reason
+hi कार्ड में ख़राबी
+es Error de la tarjeta
+pt Erro no cartão
+ru Ошибка карты
+tr Kart hatası
+pl Błąd karty
+fa خطای کارت
+
+== Card full
+@ hazard_reason
+hi कार्ड भर गया है
+es Tarjeta llena
+pt Cartão cheio
+ru Карта заполнена
+tr Kart dolu
+pl Karta pełna
+fa کارت پر است
+
+== Card needs formatting
+@ hazard_reason
+hi कार्ड को फ़ॉर्मैट करना होगा
+es Hay que formatear la tarjeta
+pt É preciso formatar o cartão
+ru Карту нужно отформатировать
+tr Kart biçimlendirilmeli
+pl Karta wymaga formatowania
+fa کارت باید فرمت شود
+
+== Recording stopped
+@ hazard_reason
+hi रिकॉर्डिंग रुक गई है
+es La grabación se ha parado
+pt A gravação parou
+ru Запись остановлена
+tr Kayıt durdu
+pl Nagrywanie zatrzymane
+fa ضبط متوقف شد
+
+== Recorder error
+@ hazard_reason
+hi रिकॉर्डर में ख़राबी
+es Error de grabación
+pt Erro de gravação
+ru Сбой записи
+tr Kayıt hatası
+pl Błąd nagrywania
+fa خطای ضبط
+
+== Nothing is being saved.
+@ hazard_body
+hi कुछ भी सेव नहीं हो रहा।
+es No se está guardando nada.
+pt Nada está sendo salvo.
+ru Ничего не сохраняется.
+tr Hiçbir şey kaydedilmiyor.
+pl Nic się nie zapisuje.
+fa هیچ چیز ذخیره نمی‌شود.
+
+== Stop when safe, then press any key.
+@ hazard_body
+hi सुरक्षित जगह रुकें, फिर कोई भी बटन दबाएँ।
+es Pare en un lugar seguro y pulse cualquier botón.
+pt Pare em um lugar seguro e aperte qualquer botão.
+ru Остановитесь в безопасном месте и нажмите любую кнопку.
+tr Güvenli bir yerde durun, sonra bir tuşa basın.
+pl Zatrzymaj się bezpiecznie i naciśnij dowolny przycisk.
+fa در جای امن بایستید و یک دکمه را بزنید.
+
+== TEST RUNNING
+@ hazard
+hi टेस्ट चल रहा है
+es PRUEBA EN CURSO
+pt TESTE EM CURSO
+ru ИДЁТ ТЕСТ
+tr TEST SÜRÜYOR
+pl TRWA TEST
+fa در حال آزمایش
+
+== Recording paused
+@ hazard_reason
+hi रिकॉर्डिंग रोकी गई है
+es Grabación en pausa
+pt Gravação em pausa
+ru Запись на паузе
+tr Kayıt duraklatıldı
+pl Nagrywanie wstrzymane
+fa ضبط موقتاً متوقف است
+
+== Recorder stopped for a test
+@ hazard_body
+hi रिकॉर्डर टेस्ट के लिए रोका गया
+es Grabadora parada para una prueba
+pt Gravador parado para um teste
+ru Запись остановлена для теста
+tr Kaydedici test için durduruldu
+pl Rejestrator zatrzymany na czas testu
+fa ضبط برای آزمایش متوقف شد
+
+== Recorder stopped for a test {0}
+@ hazard_body ~{0} min ago
+hi रिकॉर्डर टेस्ट के लिए रोका गया, {0}
+es Grabadora parada para una prueba {0}
+pt Gravador parado para um teste {0}
+ru Запись остановлена для теста {0}
+tr Kaydedici test için {0} durduruldu
+pl Rejestrator zatrzymany na czas testu {0}
+fa ضبط {0} برای آزمایش متوقف شد
+
+== Camera up {0} · it is not stuck
+@ hazard_body ~{0} h {1} min
+hi कैमरा {0} से चालू है · अटका नहीं है
+es Cámara encendida {0} · no está bloqueada
+pt Câmera ligada há {0} · não travou
+ru Камера работает {0} · она не зависла
+tr Kamera {0} süredir açık · takılmadı
+pl Kamera działa {0} · nie zawiesiła się
+fa دوربین {0} روشن است · گیر نکرده
+
+== The camera is not stuck
+@ hazard_body
+hi कैमरा अटका नहीं है
+es La cámara no está bloqueada
+pt A câmera não travou
+ru Камера не зависла
+tr Kamera takılmadı
+pl Kamera nie zawiesiła się
+fa دوربین گیر نکرده است
+
+== TOO HOT {0}°
+@ hot 85
+hi ज़्यादा गर्म {0}°
+es MUCHO CALOR {0}°
+pt MUITO QUENTE {0}°
+ru ПЕРЕГРЕВ {0}°
+tr ÇOK SICAK {0}°
+pl ZA GORĄCO {0}°
+fa خیلی داغ {0}°
+
+== TOO HOT
+@ hot
+hi ज़्यादा गर्म
+es MUCHO CALOR
+pt MUITO QUENTE
+ru ПЕРЕГРЕВ
+tr ÇOK SICAK
+pl ZA GORĄCO
+fa خیلی داغ
+
+== Switching off to protect itself.
+@ hot_reason
+hi कैमरा बचाव के लिए बंद हो रहा है।
+es Se apaga para protegerse.
+pt Desligando para se proteger.
+ru Выключается, чтобы не сгореть.
+tr Kendini korumak için kapanıyor.
+pl Wyłącza się, żeby się nie uszkodzić.
+fa برای محافظت از خودش خاموش می‌شود.
+
+== The last clip is saved.
+@ hazard_body
+hi आख़िरी क्लिप सेव है।
+es El último clip está guardado.
+pt O último clipe está salvo.
+ru Последний ролик сохранён.
+tr Son klip kaydedildi.
+pl Ostatni klip jest zapisany.
+fa آخرین کلیپ ذخیره شده است.
+
+== Let it cool down, then start it again.
+@ hazard_body
+hi इसे ठंडा होने दें, फिर दोबारा चालू करें।
+es Deje que se enfríe y vuelva a encenderla.
+pt Deixe esfriar e ligue de novo.
+ru Дайте камере остыть и включите снова.
+tr Soğumasını bekleyin, sonra yeniden açın.
+pl Poczekaj, aż ostygnie, i włącz ponownie.
+fa بگذارید خنک شود، بعد دوباره روشن کنید.
+
+== POWER LOST
+@ hazard
+hi बिजली चली गई
+es SIN CORRIENTE
+pt SEM ENERGIA
+ru НЕТ ПИТАНИЯ
+tr GÜÇ KESİLDİ
+pl BRAK ZASILANIA
+fa برق قطع شد
+
+== Saving the last clip
+@ hazard_reason
+hi आख़िरी क्लिप सेव हो रही है
+es Guardando el último clip
+pt Salvando o último clipe
+ru Сохраняю последний ролик
+tr Son klip kaydediliyor
+pl Zapisuję ostatni klip
+fa در حال ذخیرهٔ آخرین کلیپ
+
+== The camera switches off in a moment.
+@ hazard_body
+hi कैमरा थोड़ी देर में बंद हो जाएगा।
+es La cámara se apagará en un momento.
+pt A câmera vai desligar em instantes.
+ru Камера сейчас выключится.
+tr Kamera birazdan kapanacak.
+pl Kamera zaraz się wyłączy.
+fa دوربین تا لحظه‌ای دیگر خاموش می‌شود.
+
+== PARKING OVER
+@ hazard
+hi पार्किंग समय पूरा
+es FIN DEL PARKING
+pt FIM DA VIGIA
+ru ОХРАНА ОКОНЧЕНА
+tr PARK SÜRESİ DOLDU
+pl KONIEC POSTOJU
+fa پایان زمان پارک
+
+== Switching off
+@ hazard_reason
+hi बंद हो रहा है
+es Apagando
+pt Desligando
+ru Выключение
+tr Kapanıyor
+pl Wyłączanie
+fa در حال خاموش شدن
+
+== The parking time is over.
+@ hazard_body
+hi पार्किंग निगरानी का समय पूरा हो गया।
+es Se acabó el tiempo de vigilancia.
+pt O tempo de vigia acabou.
+ru Время охраны на парковке истекло.
+tr Park koruma süresi doldu.
+pl Czas ochrony na postoju minął.
+fa زمان مراقبت در پارک تمام شد.
+
+== This protects the car battery.
+@ hazard_body
+hi इससे गाड़ी की बैटरी बची रहती है।
+es Así se protege la batería del coche.
+pt Isso protege a bateria do carro.
+ru Так аккумулятор машины не разрядится.
+tr Böylece aracın aküsü korunur.
+pl To chroni akumulator samochodu.
+fa این کار از باتری خودرو محافظت می‌کند.
+
+== BATTERY LOW
+@ hazard
+@ page_word
+hi बैटरी कम है
+es BATERÍA BAJA
+pt BATERIA FRACA
+ru БАТАРЕЯ СЕЛА
+tr PİL ZAYIF
+pl SŁABA BATERIA
+fa باتری ضعیف است
+
+== SWITCHING OFF
+@ hazard
+hi बंद हो रहा है
+es APAGANDO
+pt DESLIGANDO
+ru ВЫКЛЮЧЕНИЕ
+tr KAPANIYOR
+pl WYŁĄCZANIE
+fa در حال خاموش شدن
+
+# ---- Menus
+
+== CLOSE
+@ key
+hi बंद करें
+es CERRAR
+pt FECHAR
+ru ЗАКРЫТЬ
+tr KAPAT
+pl ZAMKNIJ
+fa بستن
+
+== BACK
+@ key
+@ perf_key
+@ perf_back
+hi वापस
+es VOLVER
+pt VOLTAR
+ru НАЗАД
+tr GERİ
+pl WSTECZ
+fa بازگشت
+
+== MORE
+@ key
+hi और
+es MÁS
+pt MAIS
+ru ЕЩЁ
+tr DİĞER
+pl WIĘCEJ
+fa بیشتر
+
+== CAMERA
+@ key
+hi कैमरा
+es CÁMARA
+pt CÂMERA
+ru КАМЕРА
+tr KAMERA
+pl KAMERA
+fa دوربین
+
+== PHONE
+@ key
+hi फ़ोन
+es TELÉFONO
+pt CELULAR
+ru ТЕЛЕФОН
+tr TELEFON
+pl TELEFON
+fa گوشی
+
+== DEVICE
+@ key
+hi डिवाइस
+es EQUIPO
+pt APARELHO
+ru СИСТЕМА
+tr CİHAZ
+pl SYSTEM
+fa دستگاه
+
+== MENU › CAMERA
+@ title
+hi मेन्यू › कैमरा
+es MENÚ › CÁMARA
+pt MENU › CÂMERA
+ru МЕНЮ › КАМЕРА
+tr MENÜ › KAMERA
+pl MENU › KAMERA
+fa منو ‹ دوربین
+
+== CAMERA › FRONT CAMERA
+@ title
+hi कैमरा › सामने का कैमरा
+es CÁMARA › CÁMARA FRONTAL
+pt CÂMERA › CÂMERA FRONTAL
+ru КАМЕРА › ПЕРЕДНЯЯ КАМЕРА
+tr KAMERA › ÖN KAMERA
+pl KAMERA › PRZEDNIA KAMERA
+fa دوربین ‹ دوربین جلو
+
+== CAMERA › MORE
+@ title
+hi कैमरा › और
+es CÁMARA › MÁS
+pt CÂMERA › MAIS
+ru КАМЕРА › ЕЩЁ
+tr KAMERA › DİĞER
+pl KAMERA › WIĘCEJ
+fa دوربین ‹ بیشتر
+
+== CAMERA › MORE › ON THE VIDEO
+@ title_right
+hi कैमरा › और › वीडियो पर
+es CÁMARA › MÁS › EN EL VÍDEO
+pt CÂMERA › MAIS › NO VÍDEO
+ru КАМЕРА › ЕЩЁ › НА ВИДЕО
+tr KAMERA › DİĞER › VİDEODA
+pl KAMERA › WIĘCEJ › NA FILMIE
+fa دوربین ‹ بیشتر ‹ روی ویدیو
+
+== MORE › PARKING
+@ title
+hi और › पार्किंग
+es MÁS › PARKING
+pt MAIS › CARRO PARADO
+ru ЕЩЁ › ПАРКОВКА
+tr DİĞER › PARK
+pl WIĘCEJ › PARKING
+fa بیشتر ‹ پارک
+
+== PARKING › MORE
+@ title
+hi पार्किंग › और
+es PARKING › MÁS
+pt CARRO PARADO › MAIS
+ru ПАРКОВКА › ЕЩЁ
+tr PARK › DİĞER
+pl PARKING › WIĘCEJ
+fa پارک ‹ بیشتر
+
+== MENU › PHONE
+@ title
+hi मेन्यू › फ़ोन
+es MENÚ › TELÉFONO
+pt MENU › CELULAR
+ru МЕНЮ › ТЕЛЕФОН
+tr MENÜ › TELEFON
+pl MENU › TELEFON
+fa منو ‹ گوشی
+
+== PHONE › MORE
+@ title
+hi फ़ोन › और
+es TELÉFONO › MÁS
+pt CELULAR › MAIS
+ru ТЕЛЕФОН › ЕЩЁ
+tr TELEFON › DİĞER
+pl TELEFON › WIĘCEJ
+fa گوشی ‹ بیشتر
+
+== MENU › DEVICE
+@ title
+hi मेन्यू › डिवाइस
+es MENÚ › EQUIPO
+pt MENU › APARELHO
+ru МЕНЮ › СИСТЕМА
+tr MENÜ › CİHAZ
+pl MENU › SYSTEM
+fa منو ‹ دستگاه
+
+== DEVICE › SCREEN
+@ title
+hi डिवाइस › स्क्रीन
+es EQUIPO › PANTALLA
+pt APARELHO › TELA
+ru СИСТЕМА › ЭКРАН
+tr CİHAZ › EKRAN
+pl SYSTEM › EKRAN
+fa دستگاه ‹ صفحه
+
+== DEVICE › MORE
+@ title
+hi डिवाइस › और
+es EQUIPO › MÁS
+pt APARELHO › MAIS
+ru СИСТЕМА › ЕЩЁ
+tr CİHAZ › DİĞER
+pl SYSTEM › WIĘCEJ
+fa دستگاه ‹ بیشتر
+
+== DEVICE › MORE › MORE
+@ title
+hi डिवाइस › और › और
+es EQUIPO › MÁS › MÁS
+pt APARELHO › MAIS › MAIS
+ru СИСТЕМА › ЕЩЁ › ЕЩЁ
+tr CİHAZ › DİĞER › DİĞER
+pl SYSTEM › WIĘCEJ › WIĘCEJ
+fa دستگاه ‹ بیشتر ‹ بیشتر
+
+== DEVICE › CARD
+@ title
+hi डिवाइस › कार्ड
+es EQUIPO › TARJETA
+pt APARELHO › CARTÃO
+ru СИСТЕМА › КАРТА
+tr CİHAZ › KART
+pl SYSTEM › KARTA
+fa دستگاه ‹ کارت
+
+== DEVICE › POWER
+@ title
+hi डिवाइस › पावर
+es EQUIPO › ENERGÍA
+pt APARELHO › ENERGIA
+ru СИСТЕМА › ПИТАНИЕ
+tr CİHAZ › GÜÇ
+pl SYSTEM › ZASILANIE
+fa دستگاه ‹ برق
+
+== DEVICE › ABOUT
+@ title
+hi डिवाइस › परिचय
+es EQUIPO › ACERCA DE
+pt APARELHO › SOBRE
+ru СИСТЕМА › О КАМЕРЕ
+tr CİHAZ › HAKKINDA
+pl SYSTEM › O KAMERZE
+fa دستگاه ‹ درباره
+
+== Front {0}
+@ line 2160p
+hi सामने {0}
+es Frontal {0}
+pt Frontal {0}
+ru Передняя {0}
+tr Ön {0}
+pl Przód {0}
+fa جلو {0}
+
+== Front
+@ line
+hi सामने
+es Frontal
+pt Frontal
+ru Передняя
+tr Ön
+pl Przód
+fa جلو
+
+== Rear {0}
+@ line ~not connected
+@ line ~no signal
+hi पीछे {0}
+es Trasera {0}
+pt Traseira {0}
+ru Задняя {0}
+tr Arka {0}
+pl Tył: {0}
+fa عقب {0}
+
+== Clip {0} min
+@ line 3
+hi क्लिप {0} मिनट
+es Clips de {0} min
+pt Clipes de {0} min
+ru Ролики по {0} мин
+tr Klip {0} dk
+pl Klipy po {0} min
+fa کلیپ {0} دقیقه
+
+== Mic {0}
+@ line ~off
+hi माइक {0}
+es Micro {0}
+pt Microfone {0}
+ru Микрофон {0}
+tr Mikrofon {0}
+pl Mikrofon {0}
+fa میکروفون {0}
+
+== Pair a phone
+@ line
+hi फ़ोन जोड़ें
+es Vincular un teléfono
+pt Conectar um celular
+ru Подключить телефон
+tr Telefon eşleştir
+pl Sparuj telefon
+fa اتصال گوشی
+
+== with a code
+@ line
+hi कोड से
+es con un código
+pt com um código
+ru по коду
+tr kodla
+pl kodem
+fa با کد
+
+== Home Wi-Fi
+@ line
+hi घर का Wi-Fi
+es Wi-Fi de casa
+pt Wi-Fi de casa
+ru Домашний Wi-Fi
+tr Ev Wi-Fi ağı
+pl Domowe Wi-Fi
+fa Wi-Fi خانه
+
+== Wi-Fi on
+@ line
+hi Wi-Fi चालू
+es Wi-Fi activado
+pt Wi-Fi ligado
+ru Wi-Fi вкл.
+tr Wi-Fi açık
+pl Wi-Fi wł.
+fa Wi-Fi روشن
+
+== Wi-Fi off
+@ line
+hi Wi-Fi बंद
+es Wi-Fi apagado
+pt Wi-Fi desligado
+ru Wi-Fi выкл.
+tr Wi-Fi kapalı
+pl Wi-Fi wył.
+fa Wi-Fi خاموش
+
+== {0} on the hotspot||{0} on the hotspot
+@ line 4
+@ page_body 4
+hi हॉटस्पॉट पर {0} डिवाइस||हॉटस्पॉट पर {0} डिवाइस
+es {0} conectado||{0} conectados
+pt {0} conectado||{0} conectados
+ru {0} подключён||{0} подключено||{0} подключено
+tr {0} cihaz bağlı||{0} cihaz bağlı
+pl {0} połączony||{0} połączone||{0} połączonych
+fa {0} دستگاه وصل است||{0} دستگاه وصل است
+
+== Card {0}%
+@ line 100
+hi कार्ड {0}%
+es Tarjeta {0}%
+pt Cartão {0}%
+ru Карта {0}%
+tr Kart %{0}
+pl Karta {0}%
+fa کارت {0}%
+
+== Heat {0}°
+@ line 85
+hi तापमान {0}°
+es Temperatura {0}°
+pt Temperatura {0}°
+ru Температура {0}°
+tr Sıcaklık {0}°
+pl Temperatura {0}°
+fa دما {0}°
+
+== Clip length
+@ line
+hi क्लिप की लंबाई
+es Duración del clip
+pt Duração do clipe
+ru Длина ролика
+tr Klip süresi
+pl Długość klipu
+fa طول کلیپ
+
+== Microphone
+@ line
+hi माइक
+es Micrófono
+pt Microfone
+ru Микрофон
+tr Mikrofon
+pl Mikrofon
+fa میکروفون
+
+== Parking
+@ line
+hi पार्किंग
+es Parking
+pt Carro parado
+ru Парковка
+tr Park
+pl Parking
+fa پارک
+
+== IN USE
+@ status
+hi इस्तेमाल में
+es EN USO
+pt EM USO
+ru ВЫБРАНО
+tr KULLANIMDA
+pl WYBRANE
+fa فعال
+
+== AT RESTART
+@ status
+hi रीस्टार्ट पर
+es AL REINICIAR
+pt AO REINICIAR
+ru ПОСЛЕ ПУСКА
+tr AÇILIŞTA
+pl PO RESTARCIE
+fa بعد از راه‌اندازی
+
+== Less detail
+@ line
+hi कम बारीकी
+es Menos detalle
+pt Menos detalhes
+ru Меньше деталей
+tr Daha az ayrıntı
+pl Mniej szczegółów
+fa جزئیات کمتر
+
+== Most detail
+@ line
+hi सबसे साफ़
+es Máximo detalle
+pt Mais detalhes
+ru Больше деталей
+tr En çok ayrıntı
+pl Najwięcej szczegółów
+fa بیشترین جزئیات
+
+== In between
+@ line
+hi बीच का
+es Intermedio
+pt Meio-termo
+ru Среднее
+tr Orta
+pl Pośrednio
+fa متوسط
+
+== Longest loop
+@ line
+hi सबसे लंबी रिकॉर्डिंग
+es Más horas en la tarjeta
+pt Mais horas no cartão
+ru Больше часов на карте
+tr Kartta en uzun süre
+pl Najwięcej godzin na karcie
+fa بیشترین ساعت ضبط
+
+== Not available
+@ line
+hi उपलब्ध नहीं
+es No disponible
+pt Não disponível
+ru Недоступно
+tr Kullanılamıyor
+pl Niedostępne
+fa در دسترس نیست
+
+== Guard {0}
+@ line ~off
+hi निगरानी {0}
+es Vigilante {0}
+pt Vigia {0}
+ru Охрана {0}
+tr Koruma {0}
+pl Strażnik {0}
+fa مراقبت {0}
+
+== Starts after {0}
+@ line ~{0} min
+hi {0} बाद शुरू
+es Empieza tras {0}
+pt Começa após {0}
+ru Включится через {0}
+tr {0} sonra başlar
+pl Start po {0}
+fa شروع پس از {0}
+
+== Off after {0}
+@ line ~{0} h
+@ line ~{0} min
+hi {0} बाद बंद
+es Se apaga tras {0}
+pt Desliga após {0}
+ru Выключится через {0}
+tr {0} sonra kapanır
+pl Wyłączy się po {0}
+fa خاموش پس از {0}
+
+== CLIP
+@ key
+hi क्लिप
+es CLIP
+pt CLIPE
+ru РОЛИК
+tr KLİP
+pl KLIP
+fa کلیپ
+
+== VIDEO
+@ key
+hi वीडियो
+es VÍDEO
+pt VÍDEO
+ru ВИДЕО
+tr VİDEO
+pl FILM
+fa ویدیو
+
+== On the video
+@ line
+hi वीडियो पर
+es En el vídeo
+pt No vídeo
+ru На видео
+tr Videoda
+pl Na filmie
+fa روی ویدیو
+
+== Logo, speed
+@ line
+hi लोगो, स्पीड
+es Logo, velocidad
+pt Logo, velocidade
+ru Логотип, скорость
+tr Logo, hız
+pl Logo, prędkość
+fa لوگو، سرعت
+
+== LOGO
+@ key
+hi लोगो
+es LOGO
+pt LOGO
+ru ЛОГОТИП
+tr LOGO
+pl LOGO
+fa لوگو
+
+== DTT OS mark
+@ line
+hi DTT OS का निशान
+es Marca DTT OS
+pt Marca DTT OS
+ru Знак DTT OS
+tr DTT OS işareti
+pl Znak DTT OS
+fa نشان DTT OS
+
+== in the corner
+@ line
+hi कोने में
+es en la esquina
+pt no canto
+ru в углу
+tr köşede
+pl w rogu
+fa در گوشه
+
+== SPEED
+@ key
+hi स्पीड
+es VELOCIDAD
+pt VELOCIDADE
+ru СКОРОСТЬ
+tr HIZ
+pl PRĘDKOŚĆ
+fa سرعت
+
+== Off
+@ line
+@ value
+hi बंद
+es Nada
+pt Nada
+ru Ничего
+tr Kapalı
+pl Nic
+fa خاموش
+
+== Speed
+@ line
+@ value
+hi स्पीड
+es Velocidad
+pt Velocidade
+ru Скорость
+tr Hız
+pl Prędkość
+fa سرعت
+
+== Speed + place
+@ line
+hi स्पीड + जगह
+es Velocidad + lugar
+pt Velocidade + local
+ru Скорость + место
+tr Hız + konum
+pl Prędkość + miejsce
+fa سرعت + مکان
+
+== Place
+@ line
+hi जगह
+es Lugar
+pt Local
+ru Место
+tr Konum
+pl Miejsce
+fa مکان
+
+== TIMING
+@ key
+hi टाइमिंग
+es TIEMPOS
+pt TEMPOS
+ru ЗАМЕРЫ
+tr ÖLÇÜM
+pl POMIARY
+fa زمان‌گیری
+
+== Performance runs
+@ line
+hi रफ़्तार के टेस्ट
+es Pruebas de aceleración
+pt Testes de aceleração
+ru Замеры разгона
+tr Hızlanma testleri
+pl Pomiary osiągów
+fa آزمون شتاب
+
+== and laps
+@ line
+hi और लैप
+es y vueltas
+pt e voltas
+ru и круги
+tr ve turlar
+pl i okrążenia
+fa و دورها
+
+== The power service
+@ line
+hi पावर सेवा ने
+es El control de energía
+pt O controle de energia
+ru Служба питания
+tr Güç servisi
+pl Usługa zasilania
+fa سرویس برق
+
+== did not answer.
+@ line
+hi जवाब नहीं दिया।
+es no ha respondido.
+pt não respondeu.
+ru не отвечает.
+tr yanıt vermedi.
+pl nie odpowiada.
+fa پاسخ نداد.
+
+== START
+@ key
+hi शुरू
+es INICIO
+pt INÍCIO
+ru СТАРТ
+tr BAŞLAMA
+pl START
+fa شروع
+
+== Ignition wire {0}
+@ line ~auto
+@ line ~yes
+@ line ~no
+hi इग्निशन तार: {0}
+es Cable de contacto: {0}
+pt Fio da ignição: {0}
+ru Провод зажигания: {0}
+tr Kontak kablosu: {0}
+pl Przewód zapłonu: {0}
+fa سیم سوئیچ: {0}
+
+== LIMIT
+@ key
+hi सीमा
+es LÍMITE
+pt LIMITE
+ru ЛИМИТ
+tr SINIR
+pl LIMIT
+fa حد زمان
+
+== WIRE
+@ key
+hi तार
+es CABLE
+pt FIO
+ru ПРОВОД
+tr KABLO
+pl PRZEWÓD
+fa سیم
+
+== PAIR
+@ key
+hi जोड़ें
+es VINCULAR
+pt CONECTAR
+ru СВЯЗАТЬ
+tr EŞLEŞTİR
+pl SPARUJ
+fa اتصال
+
+== WI-FI
+@ key
+hi WI-FI
+es WI-FI
+pt WI-FI
+ru WI-FI
+tr WI-FI
+pl WI-FI
+fa WI-FI
+
+== Hotspot {0}
+@ line ~off
+@ page_body ~off
+hi हॉटस्पॉट {0}
+es Punto de acceso {0}
+pt Hotspot {0}
+ru Точка доступа {0}
+tr Hotspot {0}
+pl Hotspot {0}
+fa هات‌اسپات {0}
+
+== Paired phones
+@ line
+hi जुड़े हुए फ़ोन
+es Teléfonos vinculados
+pt Celulares conectados
+ru Телефоны
+tr Eşleşmiş telefonlar
+pl Sparowane telefony
+fa گوشی‌های متصل
+
+== Sign in a browser
+@ line
+hi ब्राउज़र जोड़ें
+es Entrar desde un navegador
+pt Entrar por um navegador
+ru Вход в браузере
+tr Tarayıcıda oturum aç
+pl Logowanie w przeglądarce
+fa ورود با مرورگر
+
+== Hold to forget
+@ line
+hi दबाए रखकर भुलाएँ
+es Mantener para olvidar
+pt Segurar para esquecer
+ru Сброс удержанием
+tr Basılı tutup unut
+pl Przytrzymaj, by usunąć
+fa نگه داشتن برای حذف
+
+== PHONES
+@ key
+hi फ़ोन
+es TELÉFONOS
+pt CELULARES
+ru ТЕЛЕФОНЫ
+tr TELEFON
+pl TELEFONY
+fa گوشی‌ها
+
+== WEB
+@ key
+hi वेब
+es WEB
+pt WEB
+ru ВЕБ
+tr WEB
+pl WWW
+fa وب
+
+== HOLD
+@ key
+hi दबाए रखें
+es MANTENER
+pt SEGURAR
+ru УДЕРЖАТЬ
+tr BASILI TUT
+pl TRZYMAJ
+fa نگه داشتن
+
+== Key {0} held 10 s
+@ line ~power
+hi बटन {0} को 10 से॰ दबाएँ
+es Botón {0} durante 10 s
+pt Botão {0} por 10 s
+ru Кнопка {0} на 10 с
+tr {0} tuşu 10 sn
+pl Przycisk {0} przez 10 s
+fa دکمهٔ {0} به مدت 10 ثانیه
+
+== power
+@ line
+hi पावर
+es encendido
+pt liga/desliga
+ru питания
+tr güç
+pl zasilania
+fa روشن/خاموش
+
+== forgets all phones
+@ line
+hi सारे फ़ोन भुला देता है
+es olvida todos los teléfonos
+pt esquece todos os celulares
+ru удаляет все телефоны
+tr tüm telefonları unutur
+pl usuwa wszystkie telefony
+fa همهٔ گوشی‌ها حذف می‌شوند
+
+== Now on
+@ line
+hi अभी चालू
+es Ahora activado
+pt Agora ligado
+ru Сейчас вкл.
+tr Şu an açık
+pl Teraz wł.
+fa اکنون روشن
+
+== Now off
+@ line
+hi अभी बंद
+es Ahora apagado
+pt Agora desligado
+ru Сейчас выкл.
+tr Şu an kapalı
+pl Teraz wył.
+fa اکنون خاموش
+
+== {0}% full
+@ line 100
+hi {0}% भरा
+es {0}% ocupado
+pt {0}% usado
+ru Занято {0}%
+tr %{0} dolu
+pl Zajęte {0}%
+fa {0}% پر
+
+== {0} GB free
+@ line 119,2
+hi {0} GB ख़ाली
+es {0} GB libres
+pt {0} GB livres
+ru {0} ГБ свободно
+tr {0} GB boş
+pl Wolne {0} GB
+fa {0} GB خالی
+
+== SCREEN
+@ key
+hi स्क्रीन
+es PANTALLA
+pt TELA
+ru ЭКРАН
+tr EKRAN
+pl EKRAN
+fa صفحه
+
+== Driving: {0}
+@ line ~Speed
+@ line ~Live
+@ line ~Clock
+@ line ~Off@view
+hi चलते समय: {0}
+es En marcha: {0}
+pt Dirigindo: {0}
+ru В пути: {0}
+tr Yolda: {0}
+pl W trasie: {0}
+fa در حرکت: {0}
+
+== Live
+@ line
+@ value
+hi लाइव
+es Directo
+pt Ao vivo
+ru Камера
+tr Canlı
+pl Podgląd
+fa زنده
+
+== Clock
+@ line
+@ value
+hi घड़ी
+es Reloj
+pt Relógio
+ru Часы
+tr Saat
+pl Zegar
+fa ساعت
+
+== Off@view
+@ line
+@ value
+hi बंद
+es Apagada
+pt Desligada
+ru Выкл.
+tr Kapalı
+pl Wył.
+fa خاموش
+
+== Always on
+@ line
+hi हमेशा चालू
+es Siempre encendida
+pt Sempre ligada
+ru Всегда включён
+tr Her zaman açık
+pl Zawsze włączony
+fa همیشه روشن
+
+== Power and heat
+@ line
+hi पावर और तापमान
+es Energía y temperatura
+pt Energia e temperatura
+ru Питание и нагрев
+tr Güç ve sıcaklık
+pl Zasilanie i temperatura
+fa برق و دما
+
+== Timing
+@ line
+hi टाइमिंग
+es Tiempos
+pt Tempos
+ru Замеры
+tr Ölçüm
+pl Pomiary
+fa زمان‌گیری
+
+== Aim, language
+@ line
+hi दिशा, भाषा
+es Encuadre, idioma
+pt Ajuste, idioma
+ru Наводка, язык
+tr Hizalama, dil
+pl Ustawienie, język
+fa تنظیم زاویه، زبان
+
+== VIEW
+@ key
+hi व्यू
+es VISTA
+pt VISÃO
+ru ВИД
+tr GÖRÜNÜM
+pl WIDOK
+fa نما
+
+== SLEEP
+@ key
+hi स्क्रीन बंद
+es APAGADO
+pt APAGAR
+ru СОН
+tr UYKU
+pl UŚPIENIE
+fa خواب
+
+== never
+@ value
+hi कभी नहीं
+es nunca
+pt nunca
+ru никогда
+tr hiç
+pl nigdy
+fa هرگز
+
+== UNIT
+@ key
+hi इकाई
+es UNIDAD
+pt UNIDADE
+ru ЕДИНИЦЫ
+tr BİRİM
+pl JEDNOSTKA
+fa واحد
+
+== POWER
+@ key
+hi पावर
+es ENERGÍA
+pt ENERGIA
+ru ПИТАНИЕ
+tr GÜÇ
+pl ZASILANIE
+fa برق
+
+== Performance
+@ line
+hi परफ़ॉर्मेंस
+es Rendimiento
+pt Desempenho
+ru Динамика
+tr Performans
+pl Osiągi
+fa عملکرد
+
+== 0–100, laps
+@ line
+hi 0–100, लैप
+es 0–100, vueltas
+pt 0–100, voltas
+ru 0–100, круги
+tr 0–100, turlar
+pl 0–100, okrążenia
+fa 0–100، دورها
+
+== Aim
+@ line
+hi दिशा
+es Encuadre
+pt Ajuste da câmera
+ru Наводка камеры
+tr Hizalama
+pl Ustawienie kamery
+fa تنظیم زاویه
+
+== About
+@ line
+hi परिचय
+es Acerca de
+pt Sobre
+ru О камере
+tr Hakkında
+pl O kamerze
+fa درباره
+
+== Language
+@ line
+hi भाषा
+es Idioma
+pt Idioma
+ru Язык
+tr Dil
+pl Język
+fa زبان
+
+== AIM
+@ key
+hi दिशा
+es ENCUADRE
+pt AJUSTE
+ru НАВОДКА
+tr HİZALA
+pl KADR
+fa زاویه
+
+== Guide lines over
+@ line
+hi लाइव वीडियो पर
+es Líneas de ayuda
+pt Linhas de guia
+ru Линии на картинке
+tr Canlı görüntüde
+pl Linie pomocnicze
+fa خط‌های راهنما
+
+== the live picture
+@ line
+hi सीध की लकीरें
+es sobre la imagen
+pt sobre a imagem
+ru для установки
+tr kılavuz çizgileri
+pl na podglądzie
+fa روی تصویر زنده
+
+== ABOUT
+@ key
+hi परिचय
+es ACERCA DE
+pt SOBRE
+ru О КАМЕРЕ
+tr HAKKINDA
+pl O KAMERZE
+fa درباره
+
+== LANGUAGE
+@ key
+hi भाषा
+es IDIOMA
+pt IDIOMA
+ru ЯЗЫК
+tr DİL
+pl JĘZYK
+fa زبان
+
+== AT NEXT START
+@ right_small
+hi अगली बार चालू होने पर
+es AL VOLVER A ENCENDER
+pt AO LIGAR DE NOVO
+ru ПОСЛЕ ПЕРЕЗАПУСКА
+tr SONRAKİ AÇILIŞTA
+pl PO PONOWNYM STARCIE
+fa از روشن شدن بعدی
+
+# ---- Phones, Wi-Fi, sign-in
+
+== PHONE › PAIR A PHONE
+@ title_right
+hi फ़ोन › फ़ोन जोड़ें
+es TELÉFONO › VINCULAR
+pt CELULAR › CONECTAR
+ru ТЕЛЕФОН › ПОДКЛЮЧЕНИЕ
+tr TELEFON › EŞLEŞTİR
+pl TELEFON › PAROWANIE
+fa گوشی ‹ اتصال گوشی
+
+== PHONE › SIGN IN A BROWSER
+@ title_right
+hi फ़ोन › ब्राउज़र जोड़ें
+es TELÉFONO › NAVEGADOR
+pt CELULAR › NAVEGADOR
+ru ТЕЛЕФОН › ВХОД В БРАУЗЕРЕ
+tr TELEFON › TARAYICI
+pl TELEFON › PRZEGLĄDARKA
+fa گوشی ‹ ورود با مرورگر
+
+== PHONE › WI-FI
+@ title
+hi फ़ोन › WI-FI
+es TELÉFONO › WI-FI
+pt CELULAR › WI-FI
+ru ТЕЛЕФОН › WI-FI
+tr TELEFON › WI-FI
+pl TELEFON › WI-FI
+fa گوشی ‹ WI-FI
+
+== PHONE › PAIRED PHONES
+@ title_right
+hi फ़ोन › जुड़े हुए फ़ोन
+es TELÉFONO › VINCULADOS
+pt CELULAR › CONECTADOS
+ru ТЕЛЕФОН › ПОДКЛЮЧЁННЫЕ
+tr TELEFON › EŞLEŞENLER
+pl TELEFON › SPAROWANE
+fa گوشی ‹ گوشی‌های متصل
+
+== FORGET ALL PHONES
+@ title
+hi सारे फ़ोन भुलाएँ
+es OLVIDAR TODOS LOS TELÉFONOS
+pt ESQUECER TODOS OS CELULARES
+ru УДАЛИТЬ ВСЕ ТЕЛЕФОНЫ
+tr TÜM TELEFONLARI UNUT
+pl USUŃ WSZYSTKIE TELEFONY
+fa حذف همهٔ گوشی‌ها
+
+== CLOSES IN {0}
+@ right_big 2:00
+hi {0} में बंद
+es SE CIERRA EN {0}
+pt FECHA EM {0}
+ru ЗАКРОЕТСЯ: {0}
+tr KALAN {0}
+pl ZOSTAŁO {0}
+fa تا بسته شدن {0}
+
+== {0} OF {1}
+@ right_big 10 | 12
+hi {1} में से {0}
+es {0} DE {1}
+pt {0} DE {1}
+ru {0} ИЗ {1}
+tr {0} / {1}
+pl {0} Z {1}
+fa {0} از {1}
+
+== ALLOW?
+@ page_word
+hi अनुमति दें?
+es ¿PERMITIR?
+pt PERMITIR?
+ru РАЗРЕШИТЬ?
+tr İZİN VER?
+pl ZEZWOLIĆ?
+fa اجازه می‌دهید؟
+
+== Check code {0}: it must match the phone.
+@ page_body 4F2A
+hi कोड {0}: फ़ोन पर भी यही दिखना चाहिए।
+es Código {0}: debe ser el mismo en el teléfono.
+pt Código {0}: tem que ser igual ao do celular.
+ru Код {0}: такой же должен быть на телефоне.
+tr Kod {0}: telefondakiyle aynı olmalı.
+pl Kod {0}: musi być taki sam jak w telefonie.
+fa کد {0}: باید با کد روی گوشی یکی باشد.
+
+== If nobody presses a key, the phone is not allowed.
+@ page_body
+hi कोई बटन न दबाने पर फ़ोन को अनुमति नहीं मिलेगी।
+es Si nadie pulsa un botón, no se permite el teléfono.
+pt Se ninguém apertar um botão, o celular não entra.
+ru Если не нажать кнопку, телефон не подключится.
+tr Kimse tuşa basmazsa telefona izin verilmez.
+pl Bez naciśnięcia przycisku telefon nie dostanie zgody.
+fa اگر کسی دکمه‌ای نزند، گوشی اجازه نمی‌گیرد.
+
+== DENY
+@ key
+hi मना करें
+es DENEGAR
+pt NEGAR
+ru ОТКАЗАТЬ
+tr REDDET
+pl ODMÓW
+fa رد کردن
+
+== ALLOW
+@ key
+hi अनुमति दें
+es PERMITIR
+pt PERMITIR
+ru ПРИНЯТЬ
+tr İZİN VER
+pl ZEZWÓL
+fa اجازه
+
+== The Wi-Fi password changes, so phones pair again.
+@ page_body
+hi Wi-Fi पासवर्ड बदलेगा, फ़ोन फिर से जोड़ने होंगे।
+es Cambia la contraseña Wi-Fi; habrá que volver a vincular.
+pt A senha do Wi-Fi muda; conecte os celulares de novo.
+ru Пароль Wi-Fi сменится, телефоны подключите заново.
+tr Wi-Fi şifresi değişir, telefonlar yeniden eşleşir.
+pl Hasło Wi-Fi się zmieni, sparuj telefony ponownie.
+fa رمز Wi-Fi عوض می‌شود و گوشی‌ها باید دوباره وصل شوند.
+
+== Wi-Fi is not running. Its password may not change.
+@ page_body
+hi Wi-Fi बंद है। शायद पासवर्ड न बदले।
+es El Wi-Fi no funciona. Quizá no cambie la contraseña.
+pt O Wi-Fi está parado. A senha talvez não mude.
+ru Wi-Fi не работает. Пароль может не смениться.
+tr Wi-Fi çalışmıyor. Şifre değişmeyebilir.
+pl Wi-Fi nie działa. Hasło może się nie zmienić.
+fa Wi-Fi کار نمی‌کند. شاید رمز عوض نشود.
+
+== Keep holding to forget all phones.
+@ code_line
+hi सारे फ़ोन भुलाने के लिए दबाए रखें।
+es Siga pulsando para olvidar todos los teléfonos.
+pt Continue segurando para esquecer todos os celulares.
+ru Держите, чтобы удалить все телефоны.
+tr Tüm telefonları unutmak için basılı tutun.
+pl Trzymaj dalej, aby usunąć wszystkie telefony.
+fa برای حذف همهٔ گوشی‌ها نگه دارید.
+
+== OK
+@ key
+hi ठीक है
+es VALE
+pt OK
+ru ОК
+tr TAMAM
+pl OK
+fa باشه
+
+== CANCEL
+@ key
+@ perf_key
+hi रद्द करें
+es CANCELAR
+pt CANCELAR
+ru ОТМЕНА
+tr İPTAL
+pl ANULUJ
+fa لغو
+
+== Password  {0}
+@ page_body k7m2-p9xd-4hfa
+hi पासवर्ड  {0}
+es Contraseña  {0}
+pt Senha  {0}
+ru Пароль  {0}
+tr Şifre  {0}
+pl Hasło  {0}
+fa رمز  {0}
+
+== {0} try left||{0} tries left
+@ page_body 5
+hi {0} मौका बाकी||{0} मौके बाकी
+es queda {0} intento||quedan {0} intentos
+pt resta {0} tentativa||restam {0} tentativas
+ru осталась {0} попытка||осталось {0} попытки||осталось {0} попыток
+tr {0} deneme kaldı||{0} deneme kaldı
+pl została {0} próba||zostały {0} próby||zostało {0} prób
+fa {0} بار دیگر می‌توانید||{0} بار دیگر می‌توانید
+
+== SCAN IN THE APP
+@ qr_word
+hi ऐप में स्कैन करें
+es ESCANEE EN LA APP
+pt LEIA NO APP
+ru СКАНИРУЙТЕ
+tr UYGULAMADA TARA
+pl SKANUJ W APLIKACJI
+fa در برنامه اسکن کنید
+
+== Or type the code {0}
+@ qr_line 482 913
+hi या कोड डालें {0}
+es O escriba el código {0}
+pt Ou digite o código {0}
+ru Или введите код {0}
+tr Ya da kodu girin: {0}
+pl Albo wpisz kod {0}
+fa یا این کد را وارد کنید: {0}
+
+== CODE
+@ key
+hi कोड
+es CÓDIGO
+pt CÓDIGO
+ru КОД
+tr KOD
+pl KOD
+fa کد
+
+== type instead
+@ sub
+hi टाइप करें
+es escribirlo
+pt digitar
+ru ввести вручную
+tr elle gir
+pl wpisz ręcznie
+fa وارد کردن کد
+
+== scan instead
+@ sub
+hi स्कैन करें
+es escanear
+pt ler com a câmera
+ru сканировать
+tr tara
+pl zeskanuj
+fa اسکن کنید
+
+== Type this code in the DTT app.
+@ code_line
+hi यह कोड DTT ऐप में डालें।
+es Escriba este código en la app DTT.
+pt Digite este código no app DTT.
+ru Введите этот код в приложении DTT.
+tr Bu kodu DTT uygulamasına girin.
+pl Wpisz ten kod w aplikacji DTT.
+fa این کد را در برنامهٔ DTT وارد کنید.
+
+== Type this code in the browser.
+@ code_line
+hi यह कोड ब्राउज़र में डालें।
+es Escriba este código en el navegador.
+pt Digite este código no navegador.
+ru Введите этот код в браузере.
+tr Bu kodu tarayıcıya girin.
+pl Wpisz ten kod w przeglądarce.
+fa این کد را در مرورگر وارد کنید.
+
+== Opening…
+@ page_line
+hi खुल रहा है…
+es Abriendo…
+pt Abrindo…
+ru Открываю…
+tr Açılıyor…
+pl Otwieram…
+fa در حال باز کردن…
+
+== On home Wi-Fi {0}, connected
+@ page_body FRITZ!Box 7590
+hi घर के Wi-Fi {0} से जुड़ा है
+es En el Wi-Fi de casa {0}, conectada
+pt No Wi-Fi de casa {0}, conectada
+ru Домашний Wi-Fi {0}: подключено
+tr Ev Wi-Fi ağı {0}: bağlı
+pl Domowe Wi-Fi {0}: połączono
+fa به Wi-Fi خانه وصل است: {0}
+
+== On home Wi-Fi {0}, not connected
+@ page_body FRITZ!Box 7590
+hi घर के Wi-Fi {0} से नहीं जुड़ा
+es En el Wi-Fi de casa {0}, sin conexión
+pt No Wi-Fi de casa {0}, sem conexão
+ru Домашний Wi-Fi {0}: нет подключения
+tr Ev Wi-Fi ağı {0}: bağlı değil
+pl Domowe Wi-Fi {0}: brak połączenia
+fa به Wi-Fi خانه وصل نیست: {0}
+
+== On home Wi-Fi
+@ page_body
+hi घर के Wi-Fi पर
+es En el Wi-Fi de casa
+pt No Wi-Fi de casa
+ru В домашней сети Wi-Fi
+tr Ev Wi-Fi ağında
+pl W domowym Wi-Fi
+fa روی Wi-Fi خانه
+
+== Password not known
+@ page_body
+hi पासवर्ड पता नहीं
+es Contraseña desconocida
+pt Senha desconhecida
+ru Пароль неизвестен
+tr Şifre bilinmiyor
+pl Hasło nieznane
+fa رمز نامشخص است
+
+== Password hidden
+@ page_body
+hi पासवर्ड छिपा है
+es Contraseña oculta
+pt Senha oculta
+ru Пароль скрыт
+tr Şifre gizli
+pl Hasło ukryte
+fa رمز پنهان است
+
+== Address {0}
+@ page_body 192.168.100.200
+hi पता {0}
+es Dirección {0}
+pt Endereço {0}
+ru Адрес {0}
+tr Adres {0}
+pl Adres {0}
+fa آدرس {0}
+
+== Hotspot name not known
+@ page_line
+hi हॉटस्पॉट का नाम पता नहीं
+es Nombre del punto de acceso desconocido
+pt Nome do hotspot desconhecido
+ru Имя точки доступа неизвестно
+tr Hotspot adı bilinmiyor
+pl Nazwa hotspotu nieznana
+fa نام هات‌اسپات نامشخص است
+
+== HIDE
+@ key
+hi छिपाएँ
+es OCULTAR
+pt OCULTAR
+ru СКРЫТЬ
+tr GİZLE
+pl UKRYJ
+fa پنهان
+
+== SHOW
+@ key
+hi दिखाएँ
+es MOSTRAR
+pt MOSTRAR
+ru ПОКАЗАТЬ
+tr GÖSTER
+pl POKAŻ
+fa نمایش
+
+== the password
+@ sub
+hi पासवर्ड
+es la contraseña
+pt a senha
+ru пароль
+tr şifreyi
+pl hasło
+fa رمز
+
+== sign in a browser
+@ sub
+hi ब्राउज़र जोड़ें
+es usar navegador
+pt usar navegador
+ru вход в браузере
+tr tarayıcıda aç
+pl w przeglądarce
+fa ورود با مرورگر
+
+== No paired phones.
+@ page_line
+hi कोई फ़ोन नहीं जुड़ा है।
+es No hay teléfonos vinculados.
+pt Nenhum celular conectado.
+ru Нет подключённых телефонов.
+tr Eşleşmiş telefon yok.
+pl Brak sparowanych telefonów.
+fa هیچ گوشی‌ای وصل نشده است.
+
+== Pair one under Phone › Pair.
+@ page_body
+hi फ़ोन › जोड़ें में जाकर जोड़ें।
+es Vincule uno en Teléfono › Vincular.
+pt Conecte um em Celular › Conectar.
+ru Подключите в меню Телефон › Связать.
+tr Telefon › Eşleştir ile ekleyin.
+pl Sparuj w menu Telefon › Sparuj.
+fa از گوشی ‹ اتصال، یکی را وصل کنید.
+
+== ALL
+@ key
+hi सभी
+es TODOS
+pt TODOS
+ru ВСЕ
+tr TÜMÜ
+pl WSZYSTKIE
+fa همه
+
+== forget all
+@ sub
+hi सारे भुलाएँ
+es olvidar todos
+pt esquecer todos
+ru удалить все
+tr tümünü unut
+pl usuń wszystkie
+fa حذف همه
+
+== Remove signs it out of the camera.
+@ page_body
+hi हटाने पर यह कैमरा इस्तेमाल नहीं कर पाएगा।
+es Al quitarlo deja de tener acceso a la cámara.
+pt Ao remover, ele perde o acesso à câmera.
+ru После удаления он потеряет доступ к камере.
+tr Kaldırınca kameraya erişimi biter.
+pl Po usunięciu straci dostęp do kamery.
+fa با حذف، دسترسی‌اش به دوربین قطع می‌شود.
+
+== NEXT
+@ key
+hi अगला
+es SIGUIENTE
+pt PRÓXIMO
+ru ДАЛЬШЕ
+tr SONRAKİ
+pl DALEJ
+fa بعدی
+
+== REMOVE
+@ key
+hi हटाएँ
+es QUITAR
+pt REMOVER
+ru УДАЛИТЬ
+tr KALDIR
+pl USUŃ
+fa حذف
+
+== REMOVE?
+@ page_word
+hi हटाएँ?
+es ¿QUITAR?
+pt REMOVER?
+ru УДАЛИТЬ?
+tr KALDIR?
+pl USUNĄĆ?
+fa حذف شود؟
+
+== It will no longer be able to use the camera.
+@ page_body
+hi इसके बाद यह कैमरा इस्तेमाल नहीं कर पाएगा।
+es Ya no podrá usar la cámara.
+pt Ele não vai mais poder usar a câmera.
+ru Он больше не сможет пользоваться камерой.
+tr Artık kamerayı kullanamayacak.
+pl Nie będzie już mógł korzystać z kamery.
+fa دیگر نمی‌تواند از دوربین استفاده کند.
+
+== FORGET ALL?
+@ page_word
+hi सारे भुलाएँ?
+es ¿OLVIDAR TODOS?
+pt ESQUECER TODOS?
+ru УДАЛИТЬ ВСЕ?
+tr TÜMÜ UNUTULSUN?
+pl USUNĄĆ WSZYSTKIE?
+fa همه حذف شوند؟
+
+== Every phone and browser signs out.
+@ page_line
+hi सारे फ़ोन और ब्राउज़र हट जाएँगे।
+es Se quitan todos los teléfonos y navegadores.
+pt Todos os celulares e navegadores saem.
+ru Отключатся все телефоны и браузеры.
+tr Tüm telefon ve tarayıcıların oturumu kapanır.
+pl Wszystkie telefony i przeglądarki zostaną wylogowane.
+fa همهٔ گوشی‌ها و مرورگرها خارج می‌شوند.
+
+== FORGET
+@ key
+hi भुलाएँ
+es OLVIDAR
+pt ESQUECER
+ru УДАЛИТЬ
+tr UNUT
+pl USUŃ
+fa حذف
+
+== PLEASE WAIT
+@ page_word
+hi कृपया रुकें
+es ESPERE
+pt AGUARDE
+ru ПОДОЖДИТЕ
+tr BEKLEYİN
+pl CZEKAJ
+fa صبر کنید
+
+== Forgetting all phones.
+@ page_line
+hi सारे फ़ोन भुलाए जा रहे हैं।
+es Olvidando todos los teléfonos.
+pt Esquecendo todos os celulares.
+ru Удаляю все телефоны.
+tr Tüm telefonlar unutuluyor.
+pl Usuwam wszystkie telefony.
+fa در حال حذف همهٔ گوشی‌ها.
+
+== This can take a few seconds.
+@ page_body
+hi इसमें कुछ सेकंड लग सकते हैं।
+es Puede tardar unos segundos.
+pt Pode levar alguns segundos.
+ru Это может занять несколько секунд.
+tr Birkaç saniye sürebilir.
+pl To może potrwać kilka sekund.
+fa ممکن است چند ثانیه طول بکشد.
+
+# ---- Facts
+
+== The card is fine.
+@ page_line
+hi कार्ड ठीक है।
+es La tarjeta está bien.
+pt O cartão está bom.
+ru Карта в порядке.
+tr Kart iyi durumda.
+pl Karta działa dobrze.
+fa کارت سالم است.
+
+== No card.
+@ page_line
+hi कार्ड नहीं है।
+es No hay tarjeta.
+pt Sem cartão.
+ru Нет карты.
+tr Kart yok.
+pl Brak karty.
+fa کارت نیست.
+
+== Card error.
+@ page_line
+hi कार्ड में ख़राबी है।
+es Error de la tarjeta.
+pt Erro no cartão.
+ru Ошибка карты.
+tr Kart hatası.
+pl Błąd karty.
+fa خطای کارت.
+
+== The card is full.
+@ page_line
+hi कार्ड भर गया है।
+es La tarjeta está llena.
+pt O cartão está cheio.
+ru Карта заполнена.
+tr Kart dolu.
+pl Karta jest pełna.
+fa کارت پر است.
+
+== The card needs formatting.
+@ page_line
+hi कार्ड को फ़ॉर्मैट करना होगा।
+es Hay que formatear la tarjeta.
+pt É preciso formatar o cartão.
+ru Карту нужно отформатировать.
+tr Kart biçimlendirilmeli.
+pl Karta wymaga formatowania.
+fa کارت باید فرمت شود.
+
+== The card is slow.
+@ page_line
+hi कार्ड धीमा है।
+es La tarjeta es lenta.
+pt O cartão está lento.
+ru Карта медленная.
+tr Kart yavaş.
+pl Karta jest wolna.
+fa کارت کند است.
+
+== Formatting the card.
+@ page_line
+hi कार्ड फ़ॉर्मैट हो रहा है।
+es Formateando la tarjeta.
+pt Formatando o cartão.
+ru Форматирую карту.
+tr Kart biçimlendiriliyor.
+pl Formatuję kartę.
+fa کارت در حال فرمت است.
+
+== The card's state is not known.
+@ page_line
+hi कार्ड की हालत पता नहीं।
+es No se sabe cómo está la tarjeta.
+pt Não há dados sobre o cartão.
+ru Нет данных о карте.
+tr Kartın durumu bilinmiyor.
+pl Stan karty jest nieznany.
+fa وضعیت کارت نامشخص است.
+
+== {0}% full · {1} GB free of {2} GB
+@ page_body 100 | 119,2 | 119,2
+hi {0}% भरा · {2} GB में से {1} GB ख़ाली
+es {0}% ocupado · {1} GB libres de {2} GB
+pt {0}% usado · {1} GB livres de {2} GB
+ru занято {0}% · свободно {1} из {2} ГБ
+tr %{0} dolu · {2} GB içinde {1} GB boş
+pl zajęte {0}% · wolne {1} z {2} GB
+fa {0}% پر · {1} GB از {2} GB خالی
+
+== Writes take {0} ms
+@ page_body 1000
+hi लिखने में {0} ms लगते हैं
+es Cada escritura tarda {0} ms
+pt Cada gravação leva {0} ms
+ru Запись на карту: {0} мс
+tr Karta yazma süresi {0} ms
+pl Zapis trwa {0} ms
+fa هر نوشتن {0} ms طول می‌کشد
+
+== Format the card in the app.
+@ page_body
+hi कार्ड को ऐप में फ़ॉर्मैट करें।
+es La tarjeta se formatea en la app.
+pt Formate o cartão pelo app.
+ru Отформатировать карту можно в приложении.
+tr Kartı uygulamadan biçimlendirin.
+pl Kartę sformatujesz w aplikacji.
+fa کارت را در برنامه فرمت کنید.
+
+== Power from the ignition.
+@ page_line
+hi गाड़ी के इग्निशन से पावर।
+es Alimentación del coche.
+pt Energia do carro.
+ru Питание от зажигания.
+tr Güç kontaktan geliyor.
+pl Zasilanie z zapłonu.
+fa برق از سوئیچ خودرو.
+
+== Power from USB.
+@ page_line
+hi USB से पावर।
+es Alimentación por USB.
+pt Energia pela USB.
+ru Питание от USB.
+tr Güç USB'den geliyor.
+pl Zasilanie z USB.
+fa برق از USB.
+
+== On its own battery.
+@ page_line
+hi अपनी बैटरी पर चल रहा है।
+es Con su propia batería.
+pt Usando a própria bateria.
+ru От своего аккумулятора.
+tr Kendi piliyle çalışıyor.
+pl Na własnej baterii.
+fa با باتری خودش.
+
+== The power source is not known.
+@ page_line
+hi पावर का स्रोत पता नहीं।
+es Origen de la alimentación desconocido.
+pt Origem da energia desconhecida.
+ru Источник питания неизвестен.
+tr Güç kaynağı bilinmiyor.
+pl Źródło zasilania nieznane.
+fa منبع برق نامشخص است.
+
+== Power: {0}
+@ page_line External
+hi पावर: {0}
+es Alimentación: {0}
+pt Energia: {0}
+ru Питание: {0}
+tr Güç: {0}
+pl Zasilanie: {0}
+fa برق: {0}
+
+== Battery {0}
+@ page_body 100 %, 4,12 V
+hi बैटरी {0}
+es Batería {0}
+pt Bateria {0}
+ru Батарея {0}
+tr Pil {0}
+pl Bateria {0}
+fa باتری {0}
+
+== {0}, charging
+@ page_body 100 %, 4,12 V
+hi {0}, चार्ज हो रही है
+es {0}, cargando
+pt {0}, carregando
+ru {0}, заряжается
+tr {0}, şarj oluyor
+pl {0}, ładuje się
+fa {0}، در حال شارژ
+
+== Parked
+@ page_body
+hi गाड़ी पार्क है
+es Aparcado
+pt Estacionado
+ru На парковке
+tr Park halinde
+pl Na postoju
+fa پارک شده
+
+== Not parked
+@ page_body
+hi गाड़ी पार्क नहीं है
+es No aparcado
+pt Não estacionado
+ru Не на парковке
+tr Park halinde değil
+pl Nie na postoju
+fa پارک نشده
+
+== Heat {0}
+@ page_body ~very hot
+hi तापमान {0}
+es Temperatura {0}
+pt Temperatura {0}
+ru Температура {0}
+tr Sıcaklık: {0}
+pl Temperatura {0}
+fa دما {0}
+
+== {0}° camera
+@ page_body 41
+hi कैमरा {0}°
+es cámara {0}°
+pt câmera {0}°
+ru камера {0}°
+tr kamera {0}°
+pl kamera {0}°
+fa دوربین {0}°
+
+== {0}° chip
+@ page_body 110
+hi चिप {0}°
+es chip {0}°
+pt chip {0}°
+ru чип {0}°
+tr çip {0}°
+pl układ {0}°
+fa تراشه {0}°
+
+== Network {0}
+@ page_body DTT-A800S-7F2C
+hi नेटवर्क {0}
+es Red {0}
+pt Rede {0}
+ru Сеть {0}
+tr Ağ {0}
+pl Sieć {0}
+fa شبکه {0}
+
+== Fonts: {0}
+@ page_body Google Sans Flex, Roboto, Roboto Flex,
+hi फ़ॉन्ट: {0}
+es Tipos de letra: {0}
+pt Fontes: {0}
+ru Шрифты: {0}
+tr Yazı tipleri: {0}
+pl Czcionki: {0}
+fa قلم‌ها: {0}
+
+== Icons: {0}
+@ page_body Material Symbols, Apache-2.0
+hi आइकॉन: {0}
+es Iconos: {0}
+pt Ícones: {0}
+ru Значки: {0}
+tr Simgeler: {0}
+pl Ikony: {0}
+fa نمادها: {0}
+
+== Software: {0}
+@ page_body Apache-2.0
+hi सॉफ़्टवेयर: {0}
+es Software: {0}
+pt Software: {0}
+ru Программа: {0}
+tr Yazılım: {0}
+pl Oprogramowanie: {0}
+fa نرم‌افزار: {0}
+
+# ---- Aim, rear viewer
+
+== KEEP THE HORIZON BETWEEN THE LINES
+@ label
+hi क्षितिज को दोनों लकीरों के बीच रखें
+es DEJE EL HORIZONTE ENTRE LAS LÍNEAS
+pt DEIXE O HORIZONTE ENTRE AS LINHAS
+ru ГОРИЗОНТ ДОЛЖЕН БЫТЬ МЕЖДУ ЛИНИЯМИ
+tr UFKU ÇİZGİLERİN ARASINDA TUTUN
+pl HORYZONT MA BYĆ MIĘDZY LINIAMI
+fa افق را بین دو خط نگه دارید
+
+== showing
+@ sub
+hi दिख रहा है
+es en pantalla
+pt na tela
+ru на экране
+tr ekranda
+pl na ekranie
+fa در حال نمایش
+
+== DONE
+@ key
+hi हो गया
+es LISTO
+pt PRONTO
+ru ГОТОВО
+tr BİTTİ
+pl GOTOWE
+fa تمام
+
+== any key
+@ sub
+hi कोई भी बटन
+es cualquier botón
+pt qualquer botão
+ru любая кнопка
+tr herhangi bir tuş
+pl dowolny przycisk
+fa هر دکمه‌ای
+
+# ---- Results
+
+== NOT SAVED
+@ page_word
+hi सेव नहीं हुआ
+es NO GUARDADO
+pt NÃO SALVO
+ru НЕ СОХРАНЕНО
+tr KAYDEDİLMEDİ
+pl NIE ZAPISANO
+fa ذخیره نشد
+
+== The setting could not be saved.
+@ page_line
+hi सेटिंग सेव नहीं हो सकी।
+es No se pudo guardar el ajuste.
+pt Não deu para salvar o ajuste.
+ru Не удалось сохранить настройку.
+tr Ayar kaydedilemedi.
+pl Nie udało się zapisać ustawienia.
+fa تنظیم ذخیره نشد.
+
+== The recorder did not answer.
+@ page_line
+hi रिकॉर्डर ने जवाब नहीं दिया।
+es La grabadora no ha respondido.
+pt O gravador não respondeu.
+ru Запись не ответила на команду.
+tr Kaydedici yanıt vermedi.
+pl Rejestrator nie odpowiada.
+fa ضبط‌کننده پاسخ نداد.
+
+== No space left for event clips.
+@ page_line
+hi इवेंट क्लिप के लिए जगह नहीं बची।
+es No queda espacio para clips de eventos.
+pt Não há mais espaço para clipes de eventos.
+ru Нет места для роликов событий.
+tr Olay klipleri için yer kalmadı.
+pl Brak miejsca na klipy zdarzeń.
+fa جایی برای کلیپ‌های رویداد نمانده.
+
+== TAKE A BREAK
+@ badge_rest
+hi थोड़ा आराम करें
+es HAZ UNA PAUSA
+pt FAÇA UMA PAUSA
+ru СДЕЛАЙТЕ ПЕРЕРЫВ
+tr MOLA VERİN
+pl ZRÓB PRZERWĘ
+fa کمی استراحت کنید
+
+== Recording goes on as before.
+@ page_body
+hi रिकॉर्डिंग पहले की तरह चालू है।
+es La grabación sigue como antes.
+pt A gravação continua como antes.
+ru Запись идёт как прежде.
+tr Kayıt önceki gibi sürüyor.
+pl Nagrywanie trwa jak wcześniej.
+fa ضبط مثل قبل ادامه دارد.
+
+== The camera battery is low.
+@ page_line
+hi कैमरे की बैटरी कम है।
+es La batería de la cámara está baja.
+pt A bateria da câmera está fraca.
+ru Батарея камеры почти разряжена.
+tr Kameranın pili zayıf.
+pl Bateria kamery jest słaba.
+fa باتری دوربین ضعیف است.
+
+== PAIRED
+@ page_word
+hi जुड़ गया
+es VINCULADO
+pt CONECTADO
+ru ПОДКЛЮЧЁН
+tr EŞLEŞTİ
+pl SPAROWANO
+fa وصل شد
+
+== The phone can now use the camera.
+@ page_line
+@ page_body
+hi अब यह फ़ोन कैमरा इस्तेमाल कर सकता है।
+es El teléfono ya puede usar la cámara.
+pt O celular já pode usar a câmera.
+ru Теперь телефон может работать с камерой.
+tr Telefon artık kamerayı kullanabilir.
+pl Telefon może już korzystać z kamery.
+fa گوشی حالا می‌تواند از دوربین استفاده کند.
+
+== CLOSED
+@ page_word
+hi बंद हुआ
+es CERRADO
+pt FECHADO
+ru ЗАКРЫТО
+tr KAPANDI
+pl ZAMKNIĘTO
+fa بسته شد
+
+== Pairing closed.
+@ page_line
+hi फ़ोन जोड़ना बंद हो गया।
+es Se cerró la vinculación.
+pt A conexão foi encerrada.
+ru Подключение закрыто.
+tr Eşleştirme kapandı.
+pl Parowanie zakończone.
+fa اتصال گوشی بسته شد.
+
+== The code expired or there were too many tries.
+@ page_body
+hi कोड का समय पूरा हुआ या बहुत बार गलत कोड डाला गया।
+es El código caducó o hubo demasiados intentos.
+pt O código venceu ou houve tentativas demais.
+ru Код устарел или было слишком много попыток.
+tr Kodun süresi doldu ya da çok fazla deneme yapıldı.
+pl Kod wygasł albo było zbyt wiele prób.
+fa کد منقضی شد یا تلاش‌ها زیاد بود.
+
+== NOT PAIRED
+@ page_word
+hi नहीं जुड़ा
+es NO VINCULADO
+pt NÃO CONECTADO
+ru НЕ ПОДКЛЮЧЁН
+tr EŞLEŞMEDİ
+pl NIE SPAROWANO
+fa وصل نشد
+
+== It was not allowed.
+@ page_body
+hi इसे अनुमति नहीं मिली।
+es No se ha permitido.
+pt O acesso foi negado.
+ru Доступ не разрешён.
+tr İzin verilmedi.
+pl Nie wyrażono zgody.
+fa اجازه داده نشد.
+
+== TIMED OUT
+@ page_word
+hi समय पूरा हुआ
+es TIEMPO AGOTADO
+pt TEMPO ESGOTADO
+ru ВРЕМЯ ВЫШЛО
+tr SÜRE DOLDU
+pl CZAS MINĄŁ
+fa وقت تمام شد
+
+== Nobody pressed a key in time.
+@ page_line
+hi समय पर कोई बटन नहीं दबाया गया।
+es Nadie pulsó un botón a tiempo.
+pt Ninguém apertou um botão a tempo.
+ru Никто не нажал кнопку вовремя.
+tr Zamanında tuşa basılmadı.
+pl Nikt nie nacisnął przycisku na czas.
+fa کسی به‌موقع دکمه‌ای نزد.
+
+== Pair again from the phone.
+@ page_body
+hi फ़ोन से दोबारा जोड़ें।
+es Vuelva a vincular desde el teléfono.
+pt Conecte de novo pelo celular.
+ru Подключите ещё раз с телефона.
+tr Telefondan yeniden eşleştirin.
+pl Sparuj ponownie z telefonu.
+fa دوباره از گوشی وصل شوید.
+
+== NOT CHANGED
+@ page_word
+hi नहीं बदला
+es SIN CAMBIOS
+pt NÃO MUDOU
+ru НЕ ИЗМЕНЕНО
+tr DEĞİŞMEDİ
+pl BEZ ZMIAN
+fa تغییر نکرد
+
+== The camera did not take the setting.
+@ page_line
+hi कैमरे ने यह सेटिंग नहीं ली।
+es La cámara no aceptó el ajuste.
+pt A câmera não aceitou o ajuste.
+ru Камера не приняла настройку.
+tr Kamera ayarı kabul etmedi.
+pl Kamera nie przyjęła ustawienia.
+fa دوربین این تنظیم را نپذیرفت.
+
+== {0} phone or browser signed out.||{0} phones and browsers signed out.
+@ page_line 12
+hi {0} फ़ोन या ब्राउज़र हटाया गया।||{0} फ़ोन और ब्राउज़र हटाए गए।
+es {0} teléfono o navegador quitado.||{0} teléfonos y navegadores quitados.
+pt {0} celular ou navegador removido.||{0} celulares e navegadores removidos.
+ru Отключено {0} устройство.||Отключено {0} устройства.||Отключено {0} устройств.
+tr {0} telefon veya tarayıcı çıkarıldı.||{0} telefon ve tarayıcı çıkarıldı.
+pl Wylogowano {0} urządzenie.||Wylogowano {0} urządzenia.||Wylogowano {0} urządzeń.
+fa {0} گوشی یا مرورگر خارج شد.||{0} گوشی و مرورگر خارج شد.
+
+== FORGOTTEN
+@ page_word
+hi भुला दिए गए
+es OLVIDADOS
+pt ESQUECIDOS
+ru УДАЛЕНЫ
+tr UNUTULDU
+pl USUNIĘTO
+fa حذف شدند
+
+== The Wi-Fi password changed.
+@ page_body
+hi Wi-Fi पासवर्ड बदल गया।
+es La contraseña Wi-Fi ha cambiado.
+pt A senha do Wi-Fi mudou.
+ru Пароль Wi-Fi изменён.
+tr Wi-Fi şifresi değişti.
+pl Hasło Wi-Fi zostało zmienione.
+fa رمز Wi-Fi عوض شد.
+
+== Pair each phone again.
+@ page_body
+hi हर फ़ोन को दोबारा जोड़ें।
+es Vuelva a vincular cada teléfono.
+pt Conecte cada celular de novo.
+ru Подключите каждый телефон заново.
+tr Her telefonu yeniden eşleştirin.
+pl Sparuj ponownie każdy telefon.
+fa هر گوشی را دوباره وصل کنید.
+
+== The Wi-Fi password did not change.
+@ page_body
+hi Wi-Fi पासवर्ड नहीं बदला।
+es La contraseña Wi-Fi no ha cambiado.
+pt A senha do Wi-Fi não mudou.
+ru Пароль Wi-Fi не изменился.
+tr Wi-Fi şifresi değişmedi.
+pl Hasło Wi-Fi się nie zmieniło.
+fa رمز Wi-Fi عوض نشد.
+
+== To change it, do Forget all again.
+@ page_body
+hi बदलने के लिए सारे फ़ोन फिर से भुलाएँ।
+es Para cambiarla, vuelva a olvidar todos.
+pt Para mudar, esqueça todos de novo.
+ru Чтобы сменить, удалите все телефоны ещё раз.
+tr Değiştirmek için tümünü yeniden unutun.
+pl Aby je zmienić, usuń wszystkie jeszcze raz.
+fa برای عوض کردن، دوباره همه را حذف کنید.
+
+== FAILED
+@ page_word
+hi नहीं हुआ
+es NO SE PUDO
+pt NÃO DEU CERTO
+ru НЕ ВЫШЛО
+tr OLMADI
+pl NIE UDAŁO SIĘ
+fa انجام نشد
+
+== Forget all did not finish. Try again.
+@ page_line
+hi सारे फ़ोन नहीं भुलाए गए। फिर कोशिश करें।
+es No se olvidaron todos. Inténtelo otra vez.
+pt Não deu para esquecer todos. Tente de novo.
+ru Удалить все не удалось. Попробуйте снова.
+tr Tümü unutulamadı. Yeniden deneyin.
+pl Nie usunięto wszystkich. Spróbuj ponownie.
+fa حذف همه کامل نشد. دوباره امتحان کنید.
+
+== The Wi-Fi password may not have changed.
+@ page_body
+hi शायद Wi-Fi पासवर्ड नहीं बदला।
+es Quizá la contraseña Wi-Fi no haya cambiado.
+pt A senha do Wi-Fi talvez não tenha mudado.
+ru Пароль Wi-Fi мог не измениться.
+tr Wi-Fi şifresi değişmemiş olabilir.
+pl Hasło Wi-Fi mogło się nie zmienić.
+fa شاید رمز Wi-Fi عوض نشده باشد.
+
+== REMOVED
+@ page_word
+hi हटाया गया
+es QUITADO
+pt REMOVIDO
+ru УДАЛЁН
+tr KALDIRILDI
+pl USUNIĘTO
+fa حذف شد
+
+== It can no longer use the camera.
+@ page_body
+hi अब यह कैमरा इस्तेमाल नहीं कर सकता।
+es Ya no puede usar la cámara.
+pt Ele não pode mais usar a câmera.
+ru Больше не может работать с камерой.
+tr Artık kamerayı kullanamaz.
+pl Nie może już korzystać z kamery.
+fa دیگر نمی‌تواند از دوربین استفاده کند.
+
+== It could not be removed.
+@ page_line
+hi इसे हटाया नहीं जा सका।
+es No se pudo quitar.
+pt Não deu para remover.
+ru Не удалось удалить.
+tr Kaldırılamadı.
+pl Nie udało się usunąć.
+fa حذف نشد.
+
+== NOT AVAILABLE
+@ page_word
+@ perf_headline
+hi उपलब्ध नहीं
+es NO DISPONIBLE
+pt NÃO DISPONÍVEL
+ru НЕДОСТУПНО
+tr KULLANILAMIYOR
+pl NIEDOSTĘPNE
+fa در دسترس نیست
+
+== Pairing did not open.
+@ page_line
+hi फ़ोन जोड़ना शुरू नहीं हुआ।
+es No se pudo empezar a vincular.
+pt Não deu para iniciar a conexão.
+ru Не удалось начать подключение.
+tr Eşleştirme açılamadı.
+pl Nie udało się rozpocząć parowania.
+fa اتصال گوشی شروع نشد.
+
+== camweb did not answer.
+@ page_line
+hi कैमरे ने जवाब नहीं दिया।
+es La cámara no ha respondido.
+pt A câmera não respondeu.
+ru Камера не отвечает.
+tr Kamera yanıt vermedi.
+pl Kamera nie odpowiada.
+fa دوربین پاسخ نداد.
+
+== Browser sign-in did not open.
+@ page_line
+hi ब्राउज़र जोड़ना शुरू नहीं हुआ।
+es No se pudo abrir el acceso web.
+pt Não deu para abrir o acesso pelo navegador.
+ru Не удалось открыть вход в браузере.
+tr Tarayıcı girişi açılamadı.
+pl Nie udało się otworzyć logowania.
+fa ورود با مرورگر باز نشد.
+
+== The power service did not answer.
+@ page_line
+hi पावर सेवा ने जवाब नहीं दिया।
+es El control de energía no ha respondido.
+pt O controle de energia não respondeu.
+ru Служба питания не отвечает.
+tr Güç servisi yanıt vermedi.
+pl Usługa zasilania nie odpowiada.
+fa سرویس برق پاسخ نداد.

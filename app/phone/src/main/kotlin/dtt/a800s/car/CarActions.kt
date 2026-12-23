@@ -7,6 +7,7 @@ import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.camera.logic.KnownSettings
+import dtt.a800s.i18n.tr
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -22,22 +23,22 @@ class CarActions(private val repo: CameraRepository, private val session: Camera
                 CarModel.PAIR_ON_PHONE
             } else {
                 session.reconnect()
-                "Connecting…"
+                tr("Connecting…")
             }
         }
         CarCommand.NONE, CarCommand.CAMERA_VIEW, CarCommand.NOT_EVENT -> ""
         CarCommand.MARK -> guarded(cmd) {
             repo.markMoment()
-            "Marking: 30 s before and after are kept"
+            tr("Marking: 30 s before and after are kept")
         }
         CarCommand.PHOTO -> guarded(cmd) {
             repo.action(CameraAction.PHOTO)
-            "Photo taken"
+            tr("Photo taken")
         }
         CarCommand.MIC -> guarded(cmd) {
             val on = session.state.value?.recording?.audio ?: true
             KnownSettings.setAudio(repo, !on)
-            if (on) "Mic muted" else "Mic on"
+            if (on) tr("Mic muted") else tr("Mic on")
         }
     }
 
@@ -45,9 +46,9 @@ class CarActions(private val repo: CameraRepository, private val session: Camera
     suspend fun notAnEvent(last: LastImpact): String = guarded(CarCommand.NOT_EVENT) {
         val r = repo.notAnEvent(last.clipIds)
         when {
-            r.moved.isNotEmpty() -> "Clip unlocked: back in the loop"
-            r.failed.isNotEmpty() -> "Couldn't unlock: ${r.failed.values.first().code}"
-            else -> "Nothing to unlock"
+            r.moved.isNotEmpty() -> tr("Clip unlocked: back in the loop")
+            r.failed.isNotEmpty() -> tr("Couldn't unlock: {0}", r.failed.values.first().code)
+            else -> tr("Nothing to unlock")
         }
     }
 
@@ -70,8 +71,9 @@ class CarActions(private val repo: CameraRepository, private val session: Camera
             when (e.code) {
                 ErrorCodes.NOT_SUPPORTED -> CarModel.NOT_AVAILABLE
                 ErrorCodes.NOT_CONNECTED -> CarModel.NOT_CONNECTED
-                ErrorCodes.BUSY, ErrorCodes.RATE_LIMITED -> "Camera busy, try again"
-                else -> "Didn't work: ${e.code}"
+                ErrorCodes.EVENT_SPACE_FULL -> tr("Not kept: no space left for event clips")
+                ErrorCodes.BUSY, ErrorCodes.RATE_LIMITED -> tr("Camera busy, try again")
+                else -> tr("Didn't work: {0}", e.code)
             }
         } catch (_: Exception) {
             CarModel.NOT_CONNECTED

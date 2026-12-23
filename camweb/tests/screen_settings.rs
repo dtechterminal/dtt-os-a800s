@@ -1,5 +1,5 @@
 //! The camera screen's settings (API.md §10.1 group `Camera screen`, v1/screen.rs):
-//! `driving_view` and `driving_keys`, owned by the shell. camweb validates them and forwards
+//! `driving_view`, `driving_keys` and `language`, owned by the shell. camweb validates them and forwards
 //! them to the shell's socket (here a stand-in speaking its line protocol); mock mode keeps
 //! them in memory.
 
@@ -29,7 +29,8 @@ fn fake_shell() -> FakeShell {
     let lines = Arc::new(Mutex::new(Vec::new()));
     let seen = lines.clone();
     std::thread::spawn(move || {
-        let mut values = json!({"driving_view": "live", "driving_keys": "hidden"});
+        let mut values =
+            json!({"driving_view": "live", "driving_keys": "hidden", "language": "en"});
         for conn in listener.incoming() {
             let Ok(c) = conn else { return };
             let mut line = String::new();
@@ -84,7 +85,7 @@ fn schema_values_and_validation_in_memory() {
     let doc = get(&ts, &s);
     let g = group(&doc);
     let ids: Vec<&str> = g.iter().map(|e| e["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["driving_view", "driving_keys"]);
+    assert_eq!(ids, ["driving_view", "driving_keys", "language"]);
     let keys = &g[1];
     assert_eq!(keys["label"], "Buttons while driving");
     assert_eq!(keys["type"], "enum");
@@ -171,6 +172,43 @@ fn forwarded_to_the_shell_socket() {
     assert_eq!(r.status, 400, "{}", r.text());
     assert_eq!(r.json()["error"]["code"], "invalid_value");
     assert_eq!(shell.lines.lock().unwrap().len(), n);
+}
+
+/// The language of the camera's screens: the app's eight codes, each option by its own name.
+#[test]
+fn language_of_the_screen() {
+    let shell = fake_shell();
+    let ts = test_server_opts(Opts {
+        screen: Some(Link::Socket(shell.socket.clone())),
+        ..Opts::default()
+    });
+    let p = ts.pair("phone");
+    let s = ts.signer(&p.kid, p.key);
+    let doc = get(&ts, &s);
+    assert_eq!(doc["values"]["language"], "en");
+    let entry = group(&doc)[2].clone();
+    assert_eq!(
+        (&entry["type"], &entry["apply"]),
+        (&json!("enum"), &json!("live"))
+    );
+    let options = entry["options"].as_array().unwrap();
+    let codes: Vec<&str> = options.iter().filter_map(|o| o["value"].as_str()).collect();
+    assert_eq!(codes, ["en", "hi", "es", "pt", "ru", "tr", "pl", "fa"]);
+    assert_eq!(options[4]["label"], "Русский");
+
+    let r = patch(&ts, &s, json!({"language": "ru"}));
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(r.json()["applied"], json!({"language": "live"}));
+    assert_eq!(get(&ts, &s)["values"]["language"], "ru");
+    let sent = "setting language ru".to_owned();
+    assert!(shell.lines.lock().unwrap().contains(&sent));
+
+    for bad in [json!("de"), json!("RU"), json!(4), json!(null)] {
+        let r = patch(&ts, &s, json!({"language": bad}));
+        assert_eq!(r.status, 400, "{}", r.text());
+        assert_eq!(r.json()["error"]["code"], "invalid_value");
+    }
+    assert_eq!(get(&ts, &s)["values"]["language"], "ru");
 }
 
 #[test]
@@ -272,7 +310,7 @@ fn with_recorderd_as_the_recorder() {
     let p = ts.pair("phone");
     let s = ts.signer(&p.kid, p.key);
     let doc = get(&ts, &s);
-    assert_eq!(group(&doc).len(), 2);
+    assert_eq!(group(&doc).len(), 3);
     assert_eq!(doc["values"]["audio"], true);
     assert_eq!(doc["values"]["driving_view"], "live");
 

@@ -60,6 +60,7 @@ import dtt.a800s.camera.SettingsDoc
 import dtt.a800s.camera.SpeedcamLimits
 import dtt.a800s.camera.SpeedcamStatus
 import dtt.a800s.camera.SpeedcamVoiceStatus
+import dtt.a800s.camera.StartPicture
 import dtt.a800s.camera.Still
 import dtt.a800s.camera.StillSize
 import dtt.a800s.camera.Thermal
@@ -74,10 +75,12 @@ import dtt.a800s.camera.VoicePackInfo
 import dtt.a800s.camera.VoiceStatus
 import dtt.a800s.camera.WifiMode
 import dtt.a800s.camera.WifiStatus
+import dtt.a800s.camera.logic.CardSpace
 import dtt.a800s.camera.logic.ClipNames
 import dtt.a800s.camera.logic.Fmp4Index
 import dtt.a800s.camera.logic.GpsLines
 import dtt.a800s.camera.logic.IncidentZip
+import dtt.a800s.camera.logic.StartPictureFile
 import dtt.a800s.camera.logic.Trips
 import dtt.a800s.camera.logic.VoicePacks
 import dtt.a800s.camera.logic.fmt
@@ -171,7 +174,9 @@ class FakeCameraRepository(
     private val lock = Any()
 
     // ---- identity ----
-    val cameraId = "7f2c1c0e5b7d2468"
+    /** A new one after a factory reset, as the real camera's. */
+    @Volatile var cameraId = "7f2c1c0e5b7d2468"
+        private set
     val ssid = "DTT-A800S-7F2C"
     val bssid = "02:3c:7a:91:7f:2c"
     /** The hotspot passphrase (rotated by *Forget all* and a factory reset). */
@@ -354,7 +359,8 @@ class FakeCameraRepository(
     fun setRearCamera(state: FeedState) = setSection { it.copy(cameras = it.cameras + (CameraSide.REAR to it.cameras.getValue(CameraSide.REAR).copy(state = state))) }
 
     /** Phase 1 cameras (stock `cardv`) have no stills, marks or hashing (API §1, feature flags). */
-    var features: Set<Feature> = Feature.entries.toSet()
+    // Navigation is not simulated: the app shows no tile for it here.
+    var features: Set<Feature> = Feature.entries.toSet() - Feature.NAV
 
     // ================= CameraRepository =================
 
@@ -526,6 +532,31 @@ class FakeCameraRepository(
         requireFeature(Feature.VOICE)
         synchronized(lock) { activeVoice = null }
         return voiceStatus()
+    }
+
+    // ---- Start picture (feature start_picture) ----
+
+    private var startPictureId: String? = null
+
+    override suspend fun startPicture(): StartPicture {
+        call(needsAuth = true)
+        requireFeature(Feature.START_PICTURE)
+        return StartPicture(synchronized(lock) { startPictureId })
+    }
+
+    override suspend fun setStartPicture(file: ByteArray): StartPicture {
+        call(needsAuth = true)
+        requireFeature(Feature.START_PICTURE)
+        val id = StartPictureFile.id(file) ?: throw CameraApiException("bad_picture", "start picture refused: checksum", 400)
+        synchronized(lock) { startPictureId = id }
+        return StartPicture(id)
+    }
+
+    override suspend fun resetStartPicture(): StartPicture {
+        call(needsAuth = true)
+        requireFeature(Feature.START_PICTURE)
+        synchronized(lock) { startPictureId = null }
+        return StartPicture(null)
     }
 
     // ---- Speed cameras (feature speedcams) ----
@@ -1036,6 +1067,8 @@ class FakeCameraRepository(
             }
             if (!ok) errors[id] = ErrorCodes.INVALID_VALUE
         }
+        val all = synchronized(lock) { settingsValues.toMap() } + values
+        for (id in values.keys) if (CardSpace.owns(id) && !CardSpace.allowed(id, all.getValue(id), all)) errors[id] = ErrorCodes.INVALID_VALUE
         if (errors.isNotEmpty()) {
             val code = if (errors.values.all { it == "unknown_setting" }) "unknown_setting" else ErrorCodes.INVALID_VALUE
             throw CameraApiException(code, "Nothing applied.", 400, details = errors)
@@ -1061,7 +1094,9 @@ class FakeCameraRepository(
             CameraAction.RECORD_STOP -> setSection { it.copy(recording = it.recording!!.copy(state = RecordingState.STOPPED, since = null)) }
             CameraAction.FACTORY_RESET -> {
                 val known = synchronized(lock) {
-                    activeVoice = null; speedcamList = null; speedcamVoicePack = null
+                    activeVoice = null; speedcamList = null; speedcamVoicePack = null; startPictureId = null
+                    settingsValues.putAll(data.initialValues)
+                    cameraId = ByteArray(8).also(random::nextBytes).toHex()
                     clients.keys.toList().also { clients.clear(); clientMeta.clear() }
                 }
                 if (resetRotates) passphrase = newPassphrase()

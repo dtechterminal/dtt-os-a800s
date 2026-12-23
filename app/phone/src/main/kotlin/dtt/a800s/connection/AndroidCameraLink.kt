@@ -27,6 +27,7 @@ import dtt.a800s.camera.HotspotSecurity
 import dtt.a800s.camera.logic.PairingRules
 import dtt.a800s.data.CarDevice
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.tr
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -99,10 +100,10 @@ class AndroidCameraLink(
     }.getOrDefault(emptyList())
 
     override suspend fun associate(ui: AssociationUi, target: AssociationTarget): Association {
-        val c = cdm ?: throw LinkException(LinkException.Reason.NOT_SUPPORTED, "This phone has no Companion Device Manager.")
+        val c = cdm ?: throw LinkException(LinkException.Reason.NOT_SUPPORTED, tr("This phone has no Companion Device Manager."))
         val (filter, single) = when (target) {
             is AssociationTarget.Exact -> {
-                if (!PairingRules.isPinnableBssid(target.bssid)) throw LinkException(LinkException.Reason.BAD_DEVICE, "BSSID ${target.bssid} cannot be pinned.")
+                if (!PairingRules.isPinnableBssid(target.bssid)) throw LinkException(LinkException.Reason.BAD_DEVICE, tr("BSSID {0} cannot be pinned.", target.bssid))
                 // CDM would add another association for the same camera (A31): reuse the one held.
                 CdmAssociations.reusable(associations(), target)?.let { held ->
                     AppLog.i(TAG, "reusing association ${held.id}")
@@ -123,9 +124,9 @@ class AndroidCameraLink(
 
     @RequiresApi(33)
     private suspend fun associate33(c: CompanionDeviceManager, request: AssociationRequest, ui: AssociationUi): Association {
-        val info = c.associateWithChooser(context, request, ui, "No camera chosen.")
+        val info = c.associateWithChooser(context, request, ui, tr("No camera chosen."))
         val mac = PairingRules.normalizeBssid(info.deviceMacAddress?.toString())
-            ?: throw LinkException(LinkException.Reason.BAD_DEVICE, "The association has no BSSID.")
+            ?: throw LinkException(LinkException.Reason.BAD_DEVICE, tr("The association has no BSSID."))
         val ssid = info.displayName?.toString().orEmpty()
         return Association(info.id, ssid, mac)
     }
@@ -140,20 +141,20 @@ class AndroidCameraLink(
                 }
 
                 override fun onFailure(error: CharSequence?) {
-                    if (cont.isActive) cont.resumeWithException(LinkException(LinkException.Reason.NOT_FOUND, error?.toString() ?: "No camera found."))
+                    if (cont.isActive) cont.resumeWithException(LinkException(LinkException.Reason.NOT_FOUND, error?.toString() ?: tr("No camera found.")))
                 }
             }, main)
         }
         val result = ui.launchSystemChooser(sender)
-        if (result.resultCode != Activity.RESULT_OK) throw LinkException(LinkException.Reason.CANCELLED, "No camera chosen.")
+        if (result.resultCode != Activity.RESULT_OK) throw LinkException(LinkException.Reason.CANCELLED, tr("No camera chosen."))
         val sr = result.data?.getParcelableExtra<ScanResult>(CompanionDeviceManager.EXTRA_DEVICE)
-            ?: throw LinkException(LinkException.Reason.BAD_DEVICE, "The chooser returned no device.")
-        val mac = PairingRules.normalizeBssid(sr.BSSID) ?: throw LinkException(LinkException.Reason.BAD_DEVICE, "Bad BSSID.")
+            ?: throw LinkException(LinkException.Reason.BAD_DEVICE, tr("The chooser returned no device."))
+        val mac = PairingRules.normalizeBssid(sr.BSSID) ?: throw LinkException(LinkException.Reason.BAD_DEVICE, tr("Bad BSSID."))
         return Association(null, sr.SSID, mac)
     }
 
     override suspend fun join(spec: JoinSpec): JoinedLink {
-        if (!PairingRules.isPinnableBssid(spec.bssid)) throw LinkException(LinkException.Reason.BAD_DEVICE, "BSSID ${spec.bssid} cannot be pinned.")
+        if (!PairingRules.isPinnableBssid(spec.bssid)) throw LinkException(LinkException.Reason.BAD_DEVICE, tr("BSSID {0} cannot be pinned.", spec.bssid))
         val b = WifiNetworkSpecifier.Builder()
             .setSsid(spec.ssid)
             .setBssid(MacAddress.fromString(spec.bssid))
@@ -180,7 +181,7 @@ class AndroidCameraLink(
 
             override fun onUnavailable() {
                 released.set(true)
-                available.completeExceptionally(LinkException(LinkException.Reason.UNAVAILABLE, "The camera's Wi-Fi is not available."))
+                available.completeExceptionally(LinkException(LinkException.Reason.UNAVAILABLE, tr("The camera's Wi-Fi is not available.")))
             }
 
             override fun onLost(network: Network) {
@@ -312,7 +313,7 @@ internal suspend fun CompanionDeviceManager.associateWithChooser(
         }
 
         override fun onFailure(error: CharSequence?) {
-            val e = LinkException(LinkException.Reason.NOT_FOUND, error?.toString() ?: "Association failed.")
+            val e = LinkException(LinkException.Reason.NOT_FOUND, error?.toString() ?: tr("Association failed."))
             chooser.completeExceptionally(e)
             created.completeExceptionally(e)
         }

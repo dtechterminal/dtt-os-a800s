@@ -65,12 +65,16 @@ impl Set {
         }
     }
 
-    /// Ids of the catalogue the camera does not require, so older firmware and older packs work.
+    /// Clips the camera plays when a pack has them and does without (a chime) when not: marked
+    /// `optional = true` in the catalogue.
     #[cfg(test)]
-    pub fn extra(self) -> &'static [&'static str] {
+    pub fn optional(self) -> Vec<&'static str> {
         match self {
-            Set::Main => &[],
-            Set::Speedcam => dtt_core::voicepack::DRIVING_EXTRA_CLIPS,
+            Set::Main => Vec::new(),
+            Set::Speedcam => {
+                use dtt_core::{speedcams::OPTIONAL_VOICE_CLIPS, voicepack::GUIDANCE_CLIPS};
+                [OPTIONAL_VOICE_CLIPS, GUIDANCE_CLIPS].concat()
+            }
         }
     }
 }
@@ -120,6 +124,10 @@ pub struct Clip {
     pub id: String,
     pub group: String,
     pub level: String,
+    /// The camera takes a pack without it: a language may have no text for it yet, and a clip
+    /// that is not rendered is left out of the pack.
+    #[serde(default)]
+    pub optional: bool,
     /// The line in each of [`LANGS`], by language ([`Catalog::validate`] checks they are all
     /// there and nothing else is).
     #[serde(flatten)]
@@ -127,10 +135,9 @@ pub struct Clip {
 }
 
 impl Clip {
+    /// Empty when an optional clip has no text in `lang`.
     pub fn text(&self, lang: &str) -> &str {
-        self.lines
-            .get(lang)
-            .unwrap_or_else(|| panic!("{}: no {lang} text", self.id))
+        self.lines.get(lang).map_or("", String::as_str)
     }
 }
 
@@ -219,9 +226,10 @@ impl Catalog {
                 return Err(format!("{}: unknown field {k}", c.id));
             }
             for lang in LANGS {
-                let Some(t) = c.lines.get(lang) else {
-                    return Err(format!("{}: no {lang} text", c.id));
-                };
+                let t = c.text(lang);
+                if c.optional && t.is_empty() {
+                    continue;
+                }
                 if t.trim().is_empty() || t.trim() != t {
                     return Err(format!(
                         "{}: {lang} text is empty or has outer spaces",
@@ -303,15 +311,17 @@ mod tests {
     #[test]
     fn speedcam_catalogue_is_the_speedcam_required_clips() {
         let c = Catalog::parse_set(SPEEDCAM, Set::Speedcam).unwrap();
-        let ours: BTreeSet<&str> = c.clips.iter().map(|x| x.id.as_str()).collect();
-        let set = Set::Speedcam;
-        let camera: BTreeSet<&str> = set.required().iter().chain(set.extra()).copied().collect();
-        assert_eq!(ours, camera);
-        assert_eq!(c.clips.len(), camera.len());
+        let ids = |optional: bool| -> BTreeSet<&str> {
+            let of = c.clips.iter().filter(|x| x.optional == optional);
+            of.map(|x| x.id.as_str()).collect()
+        };
+        let camera = |l: &[&'static str]| l.iter().copied().collect::<BTreeSet<&str>>();
+        assert_eq!(ids(false), camera(Set::Speedcam.required()));
+        assert_eq!(ids(true), camera(&Set::Speedcam.optional()));
         assert!(
             c.clips
                 .iter()
-                .all(|x| set.required().contains(&x.id.as_str()) == (x.group == "speedcam"))
+                .all(|x| x.id.starts_with("nav_") == (x.group == "nav"))
         );
         // The two sets do not mix.
         assert!(Catalog::parse_set(SPEEDCAM, Set::Main).is_err());

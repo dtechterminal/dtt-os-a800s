@@ -26,28 +26,32 @@ import dtt.a800s.ui.theme.Txt
 fun LicencesScreen(speedcams: NetbusRefresher, onBack: () -> Unit) {
     val state by speedcams.state.collectAsStateWithLifecycle()
     val sources = state.sources.map { it.toSource() }.ifEmpty { SpeedcamText.DEFAULT_SOURCES }
-    SubScreen("Licences", onBack) {
+    SubScreen(tr("Licences"), onBack) {
         Group(
-            "Speed cameras",
-            "From netbus.in (netbus.in/drive), fetched by this phone and sent only to its own camera.",
+            tr("Speed cameras"),
+            tr("From netbus.in (netbus.in/drive), fetched by this phone and sent only to its own camera."),
             sources.map { it.name.removePrefix("netbus.in ").replaceFirstChar { c -> c.uppercase() } to credit(it) },
         )
         Group(
-            "Maps",
+            tr("Speed cameras outside India"), null,
+            listOf("OpenStreetMap" to tr("© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.")),
+        )
+        Group(
+            tr("Maps"),
             null,
             listOf(
-                "Map data" to "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright",
-                "Map styles" to "VersaTiles style (MIT); style metadata CC0",
-                "Map library" to "MapLibre Native (BSD-2-Clause)",
+                tr("Map data") to tr("© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright"),
+                tr("Map styles") to "VersaTiles style (MIT); style metadata CC0",
+                tr("Map library") to "MapLibre Native (BSD-2-Clause)",
             ),
         )
         VoiceCredits()
         Group(
-            "App",
+            tr("App"),
             null,
             listOf(
-                "Font" to "Google Sans Flex, SIL Open Font License 1.1",
-                "Libraries" to "AndroidX, Kotlin, kotlinx, OkHttp, Media3, CameraX, ZXing: Apache-2.0; UniFFI runtime: MPL-2.0; JNA: Apache-2.0",
+                tr("Font") to "Google Sans Flex, SIL Open Font License 1.1",
+                tr("Libraries") to "AndroidX, Kotlin, kotlinx, OkHttp, Media3, CameraX, ZXing: Apache-2.0; UniFFI runtime: MPL-2.0; JNA: Apache-2.0",
             ),
         )
         Spacer(Modifier.height(20.dp))
@@ -68,11 +72,12 @@ private fun VoiceCredits() = Group(
     ),
 )
 
-private fun credit(s: SpeedcamSource): String = buildString {
-    append(s.attribution)
-    if (s.licence.isNotBlank()) append(". Licence: ${s.licence}")
-    s.updated?.let { append(". Data of $it") }
-}
+private fun credit(s: SpeedcamSource): String =
+    listOfNotNull(
+        s.attribution,
+        if (s.licence.isNotBlank()) tr("Licence: {0}", s.licence) else null,
+        s.updated?.let { tr("Data of {0}", it) },
+    ).joinToString(". ")
 
 @Composable
 private fun Group(title: String, note: String?, rows: List<Pair<String, String>>) {

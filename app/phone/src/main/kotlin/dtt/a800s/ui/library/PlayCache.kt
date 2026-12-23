@@ -12,6 +12,7 @@ import dtt.a800s.camera.logic.ClipNames
 import dtt.a800s.camera.logic.ClipPlayback
 import dtt.a800s.camera.logic.Fmp4Index
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.tr
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -73,7 +74,7 @@ class PlayCache(
      * [CameraApiException], or [NotPlayable].
      */
     fun prepare(src: ClipPlayback.Source, growing: Boolean, startMs: () -> Long = { 0 }): Flow<Step> = flow {
-        val d = dir()?.apply { mkdirs() } ?: throw NotPlayable("no room on the phone")
+        val d = dir()?.apply { mkdirs() } ?: throw NotPlayable(tr("no room on the phone"))
         val whole = File(d, src.cacheName)
         if (!growing) cached(whole)?.let { emit(it); return@flow }
         val index = if (src.lowRes) null else index(src.path)
@@ -101,13 +102,13 @@ class PlayCache(
                 Fmp4Index.seekable(part, ready)
             } catch (e: Fmp4Index.Fmp4IndexException) {
                 part.delete()
-                throw NotPlayable(e.message ?: "not an MP4")
+                throw NotPlayable(e.message ?: tr("not an MP4"))
             } catch (e: IndexOutOfBoundsException) {
                 // A clip damaged on the card. The copy must go too, or every Play of it ends here again.
                 part.delete()
-                throw NotPlayable("the file is damaged")
+                throw NotPlayable(tr("the file is damaged"))
             } catch (e: IOException) {
-                throw NotPlayable(e.message ?: "cannot read the file")
+                throw NotPlayable(e.message ?: tr("cannot read the file"))
             }
         }
         withContext(io) {
@@ -117,7 +118,7 @@ class PlayCache(
         }
         if (ix.fragmented && ix.fragments.isEmpty()) {
             withContext(io) { ready.delete() }
-            throw NotPlayable("no picture recorded yet")
+            throw NotPlayable(tr("no picture recorded yet"))
         }
         emit(Step.Ready(ready, ix.durationS.takeIf { ix.fragments.isNotEmpty() }))
     }
@@ -154,7 +155,7 @@ class PlayCache(
             try {
                 part.createNewFile()
             } catch (e: IOException) {
-                throw NotPlayable(e.message ?: "no room on the phone")
+                throw NotPlayable(e.message ?: tr("no room on the phone"))
             }
             part.setLastModified(System.currentTimeMillis())
             trim(d, part, layout.end)
@@ -313,16 +314,16 @@ class PlayCache(
 
         /** What the Viewer says when a clip cannot be played. */
         fun message(e: Throwable): String = when (e) {
-            is NotPlayable -> "This clip can't be played on the phone (${e.message})"
+            is NotPlayable -> tr("This clip can't be played on the phone ({0})", e.message)
             is CameraApiException -> when (e.code) {
-                "file_in_use" -> "The camera is still recording this clip. Try again in a minute."
-                "not_found" -> "This clip is no longer on the camera"
-                ErrorCodes.PHONE_FULL -> "The phone's storage is full. Make some room, then play the clip again."
-                ErrorCodes.IO_ERROR -> "The phone can't keep a copy of the clip"
-                "not_connected" -> "The connection to the camera dropped. Try again in a moment."
-                else -> "Couldn't fetch the clip (${e.code})"
+                "file_in_use" -> tr("The camera is still recording this clip. Try again in a minute.")
+                "not_found" -> tr("This clip is no longer on the camera")
+                ErrorCodes.PHONE_FULL -> tr("The phone's storage is full. Make some room, then play the clip again.")
+                ErrorCodes.IO_ERROR -> tr("The phone can't keep a copy of the clip")
+                "not_connected" -> tr("The connection to the camera dropped. Try again in a moment.")
+                else -> tr("Couldn't fetch the clip ({0})", e.code)
             }
-            else -> "Couldn't play the clip"
+            else -> tr("Couldn't play the clip")
         }
 
         /** Under a clip that plays while it downloads: why nothing comes at the moment; null: it comes. */
@@ -332,8 +333,8 @@ class PlayCache(
                 s.failure != null -> message(s.failure)
                 waiting == null -> null
                 waiting.code == ErrorCodes.PHONE_FULL || waiting.code == ErrorCodes.IO_ERROR -> message(waiting)
-                waiting.code == ErrorCodes.NOT_CONNECTED -> "No link to the camera. What is on the phone plays; the rest comes when the camera is back."
-                else -> "The camera is busy. The rest of the clip comes in a moment."
+                waiting.code == ErrorCodes.NOT_CONNECTED -> tr("No link to the camera. What is on the phone plays; the rest comes when the camera is back.")
+                else -> tr("The camera is busy. The rest of the clip comes in a moment.")
             }
         }
     }

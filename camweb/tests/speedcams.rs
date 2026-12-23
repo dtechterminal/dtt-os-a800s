@@ -1,5 +1,5 @@
 //! Speed cameras (API.md §18): `PUT`/`GET /api/v1/speedcams`, the speed-camera voice pack and
-//! the three settings, over raw signed HTTP against camweb in mock mode.
+//! the settings, over raw signed HTTP against camweb in mock mode.
 
 mod common;
 
@@ -224,7 +224,8 @@ fn voice_pack_and_settings() {
     let on_disk: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(
         on_disk,
-        json!({"alerts": true, "volume": 40, "types": "NO_MOBILE", "speak_when_speaker_off": false})
+        json!({"alerts": true, "volume": 40, "types": "NO_MOBILE", "speak_when_speaker_off": false,
+               "overspeed": true, "overspeed_tolerance": 5, "rest_min": 0})
     );
     // Speak with the speaker off: ON/OFF only, stored for speedcamd, shown back.
     let r = patch(json!({"speedcam_speak_when_speaker_off": "true"}));
@@ -246,6 +247,17 @@ fn voice_pack_and_settings() {
         .signed(&signer, "GET", "/api/v1/settings", None, &[])
         .json();
     assert_eq!(s["values"]["speedcam_speak_when_speaker_off"], "ON");
+    let r = patch(json!({"speedcam_overspeed_tolerance": "10", "speedcam_rest_reminder": "90"}));
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(r.json()["applied"]["speedcam_rest_reminder"], "live");
+    let r = patch(json!({"speedcam_rest_reminder": "95"}));
+    assert_eq!(r.status, 400, "{}", r.text());
+    let s = ts
+        .signed(&signer, "GET", "/api/v1/settings", None, &[])
+        .json();
+    assert_eq!(s["values"]["speedcam_overspeed"], "ON", "on by default");
+    assert_eq!(s["values"]["speedcam_overspeed_tolerance"], "10");
+    assert_eq!(s["values"]["speedcam_rest_reminder"], "90");
     let r = patch(json!({"speedcam_speak_when_speaker_off": "OFF"}));
     assert_eq!(r.status, 200, "{}", r.text());
     let on_disk: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
