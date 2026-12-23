@@ -43,6 +43,7 @@ internal object CoreNav {
             val state = when (it.state) {
                 "on" -> NavGuidance.State.ON
                 "arrived" -> NavGuidance.State.ARRIVED
+                "lost" -> NavGuidance.State.LOST
                 else -> NavGuidance.State.OFF
             }
             NavGuidance(state, it.turn, it.exit.toInt(), it.distM, it.road.filter { c -> !c.isISOControl() }.take(120), it.leftM, it.leftS)

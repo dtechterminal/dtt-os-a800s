@@ -34,7 +34,8 @@ data class NavGuidance(
     val leftM: Double,
     val leftS: Double,
 ) {
-    enum class State { ON, OFF, ARRIVED }
+    /** [LOST]: the camera cannot use the map or the route any more and has stopped guiding. */
+    enum class State { ON, OFF, ARRIVED, LOST }
 }
 
 /** Where the camera is, from its GPS. */
