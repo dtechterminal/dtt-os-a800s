@@ -598,6 +598,11 @@ pub trait Storage: Send + Sync {
             "this storage cannot be formatted",
         ))
     }
+    /// Makes what 70mai's recorder needs to accept the card, where it is missing, so that a
+    /// start with it as the fallback records. Only on a card that is wholly recorderd's.
+    fn stock_layout(&self) -> io::Result<()> {
+        Ok(())
+    }
     /// Told after each step of the card writer that changes what is on the card for certain,
     /// so a test can model a power cut at every step and check the order of the writes, and
     /// after each step of its paced write-back, which changes nothing that is certain. The

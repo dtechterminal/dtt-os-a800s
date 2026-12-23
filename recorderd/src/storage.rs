@@ -900,8 +900,47 @@ impl Storage for CardStorage {
         let card = card_mount(&mounts, &self.root)
             .ok_or_else(|| io::Error::other("the recording folder is not a card's mount point"))?
             .clone();
-        format_card(&card, &mounts, label)
+        format_card(&card, &mounts, label)?;
+        // The card is good without them: only 70mai's recorder needs these.
+        if let Err(e) = make_stock_layout(&self.root) {
+            eprintln!("recorderd: the 70mai recorder's marks on the card: {e}");
+        }
+        Ok(())
     }
+
+    fn stock_layout(&self) -> io::Result<()> {
+        if self.whole_card() {
+            make_stock_layout(&self.root)?;
+        }
+        Ok(())
+    }
+}
+
+/// What 70mai's recorder (cardv, our fallback) looks for on a card, else it takes the card for
+/// a new one ("SD card first use", `SD0=NEEDFORMAT`), unmounts it and records nothing: the
+/// empty file `.formated`, and in each of its folders an empty `.sstar.format` and the four
+/// folders of the two cameras (docs/CAMERA-ISSUES.md R26).
+const STOCK_FOLDERS: [&str; 5] = ["Normal", "Event", "Parking", "Photo", "Lapse"];
+const STOCK_SUBFOLDERS: [&str; 4] = ["Front", "Back", ".s_Front", ".s_Back"];
+
+/// Makes what is missing of it under `root`; nothing that is there is changed.
+fn make_stock_layout(root: &Path) -> io::Result<()> {
+    let empty_file = |p: PathBuf| match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(p)
+    {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e),
+        _ => Ok(()),
+    };
+    for folder in STOCK_FOLDERS {
+        for sub in STOCK_SUBFOLDERS {
+            std::fs::create_dir_all(root.join(folder).join(sub))?;
+        }
+        empty_file(root.join(folder).join(".sstar.format"))?;
+    }
+    // Last: with it cardv trusts the rest to be there.
+    empty_file(root.join(".formated"))
 }
 
 /// The volume label `format_sd` gives the card.
@@ -1170,6 +1209,41 @@ mod tests {
         ] {
             assert!(parse_lab_stalls(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_stock_recorders_marks_are_made_and_nothing_is_changed() {
+        let root = std::env::temp_dir().join(format!(
+            "dtt-stock-layout-{}",
+            dtt_core::encoding::random_id()
+        ));
+        let clip = root.join("Normal/Front/NO20261218-090000-000001F.mp4");
+        std::fs::create_dir_all(clip.parent().unwrap()).unwrap();
+        std::fs::write(&clip, b"clip").unwrap();
+        std::fs::write(root.join("Normal/.sstar.format"), b"stock").unwrap();
+        for _ in 0..2 {
+            make_stock_layout(&root).unwrap();
+            assert_eq!(std::fs::read(root.join(".formated")).unwrap(), b"");
+            for f in ["Normal", "Event", "Parking", "Photo", "Lapse"] {
+                assert!(root.join(f).join(".sstar.format").is_file(), "{f}");
+                for sub in ["Front", "Back", ".s_Front", ".s_Back"] {
+                    assert!(root.join(f).join(sub).is_dir(), "{f}/{sub}");
+                }
+            }
+        }
+        assert_eq!(std::fs::read(&clip).unwrap(), b"clip");
+        assert_eq!(
+            std::fs::read(root.join("Normal/.sstar.format")).unwrap(),
+            b"stock"
+        );
+        // The marks are no clips.
+        assert_eq!(scan(&root).len(), 1);
+        // A folder that is not a card's mount point gets none (a lab run).
+        let lab = root.join("dtt-test");
+        std::fs::create_dir(&lab).unwrap();
+        CardStorage::new(&lab).stock_layout().unwrap();
+        assert_eq!(std::fs::read_dir(&lab).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

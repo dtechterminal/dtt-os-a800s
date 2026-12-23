@@ -331,6 +331,13 @@ pub struct Config {
     pub live: Arc<LiveHub>,
 }
 
+/// [`crate::hal::Storage::stock_layout`]; a card without it still records with recorderd.
+fn make_stock_layout(storage: &dyn crate::hal::Storage) {
+    if let Err(e) = storage.stock_layout() {
+        eprintln!("recorderd: the 70mai recorder's marks on the card: {e}");
+    }
+}
+
 /// The background part of a card recovery that has not reported yet.
 struct PendingRecovery {
     /// The card as it was before this run wrote anything.
@@ -1896,6 +1903,7 @@ impl Engine {
         self.log_recovery(&report, &completed);
         let sets = crate::storage::scan_names(&root);
         self.next_index = crate::storage::next_index(&sets);
+        make_stock_layout(self.storage.as_ref());
         Ok(())
     }
 
@@ -1914,12 +1922,14 @@ impl Engine {
         let (tx, rx) = mpsc::channel();
         let (root2, snap2, mark2) = (root.to_owned(), snap.clone(), mark.clone());
         let (key, clock) = (self.key.clone(), self.clock.clone());
+        let storage = self.storage.clone();
         let spawned = std::thread::Builder::new()
             .name("card-recovery".into())
             .spawn(move || {
                 crate::sys::set_thread_nice(10);
                 // It reads whole clips while the first ones of this run are written.
                 crate::sys::set_io_priority(crate::sys::IoPriority::BestEffortLow);
+                make_stock_layout(storage.as_ref());
                 let _ = tx.send(recover_snapshot(
                     &root2,
                     &snap2,
