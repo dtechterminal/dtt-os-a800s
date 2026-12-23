@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -221,7 +222,15 @@ private fun ShareChoice(spec: SettingSpec, values: Map<String, String>, onDismis
     val blocked = spec.options.any { !CardSpace.allowed(spec.id, it.value, values) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (spec.id == CardSpace.Kind.EVENT.percentId || spec.id == CardSpace.Kind.PARKING.percentId) tr("Space for them") else tr("When it is full")) },
+        title = {
+            Text(
+                when (spec.id) {
+                    CardSpace.Kind.EVENT.percentId -> tr("Space for event clips")
+                    CardSpace.Kind.PARKING.percentId -> tr("Space for parking clips")
+                    else -> tr("When it is full")
+                },
+            )
+        },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 spec.options.forEach { o ->
@@ -254,4 +263,5 @@ private fun ShareChoice(spec: SettingSpec, values: Map<String, String>, onDismis
 private fun Heading(text: String) = BoardSection(text, Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp))
 
 @Composable
-internal fun Note(text: String) = Txt(text, style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+internal fun Note(text: String, side: Dp = 20.dp) =
+    Txt(text, style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = side, vertical = 8.dp))

@@ -198,13 +198,13 @@ fun StartPictureScreen(vm: StartPictureViewModel, back: () -> Unit) {
             when {
                 p != null && c != null -> {
                     CropFrame(p, c) { crop = it }
-                    Note(tr("Move the photo with one finger, zoom with two."))
+                    Note(tr("Move the photo with one finger, zoom with two."), 4.dp)
                     BigButton(tr("Use this picture"), enabled = ui.connected && ui.supported && !ui.busy, onClick = {
                         gate.check(tr("Change the start picture")) { vm.use({ render(p, c) }) { chosen = null } }
                     })
                     BigButton(tr("Cancel"), tonal = true, enabled = !ui.busy, onClick = { chosen = null })
                 }
-                ui.connected && !ui.supported -> Note(tr("This camera's software can't show your own picture yet."))
+                ui.connected && !ui.supported -> Note(tr("This camera's software can't show your own picture yet."), 4.dp)
                 else -> {
                     if (ui.known) Current(ui)
                     BigButton(tr("Choose a photo"), icon = BoardIcons.Photo, enabled = ui.connected && !ui.busy, onClick = {
@@ -220,7 +220,7 @@ fun StartPictureScreen(vm: StartPictureViewModel, back: () -> Unit) {
             if (ui.busy) CircularWavyProgressIndicator()
         }
         ui.message?.let { Note(it) }
-        Note(tr("The camera shows its fixed start logo first, for about as long as before. Your picture follows for a few seconds, once the camera records. Starting takes no longer."))
+        Note(tr("The camera's fixed start logo comes first. Your picture follows for a few seconds, once the camera is recording, so it doesn't delay the recording."))
         Spacer(Modifier.height(20.dp))
     }
 }
@@ -236,8 +236,8 @@ private fun Current(ui: StartPictureUi) {
     }
     val b = bitmap
     when {
-        ui.id == null -> Note(tr("Now: the DTT OS start screen."))
-        file == null -> Note(tr("Now: a picture that was sent from another phone."))
+        ui.id == null -> Note(tr("Now: the DTT OS start screen."), 4.dp)
+        file == null -> Note(tr("Now: a picture that was sent from another phone."), 4.dp)
         // Stretched to the panel's shape, as the camera's screen does.
         b != null -> Image(b, tr("The camera's start picture"), Modifier.fillMaxWidth().aspectRatio(StartPictureFile.ASPECT).clip(FRAME), contentScale = ContentScale.FillBounds)
     }
