@@ -176,7 +176,7 @@ out the card and the recorder's share of the CPU.
 
 | Region | `.osm.pbf` | Pack | Junctions | Edges | Restrictions | Build |
 |---|---|---|---|---|---|---|
-| Monaco | 0.6 MB | 0.22 MB | | | | under 1 s |
+| Monaco | 0.7 MB | 0.22 MB | 1,332 | 2,321 | 43 | under 1 s |
 | Liechtenstein | 3.5 MB | 1.5 MB | 10,749 | 23,078 | 78 | under 1 s |
 | Malta | 9.1 MB | 5.6 MB | 44,758 | 96,221 | 413 | 1 s |
 | Luxembourg | 48 MB | 21 MB | 112,701 | 250,183 | 1,595 | 3 s |

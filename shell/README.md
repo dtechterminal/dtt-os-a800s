@@ -163,6 +163,25 @@ ready". In Phase 1 the rear frame is not drawn (stockbridge answers `video …` 
 `unsupported`, cardv's own live view stays), and the Parking columns say the power service did
 not answer.
 
+## Map and compass
+
+`navui.rs` (screens) and `mapview.rs` (the picture); design and costs in
+[docs/NAVIGATION.md](../docs/NAVIGATION.md).
+
+- Open: hold MENU on the stopped live view, or Menu › Device tools › MAP. BACK returns to the
+  live view. While driving the screen stays and its key labels go, like the other pages.
+- **Map**: VIEW switches to the compass; OUT and IN zoom (hold IN: follow the speed again; hold
+  OUT: north up or car up). The picture is drawn by a low-priority thread from the packs in
+  `--maps DIR` (default `/mnt/mmc/.dtt-maps`), at most once a second, and only while shown. It is
+  opaque, so the video layer is off while it shows; recording goes on.
+- **Guidance** shows over the map when a `nav` status section arrives: distance and manoeuvre,
+  the road, what is left, and the route's line (from `/tmp/nav/route.bin`). Nothing on the camera
+  sends that section yet.
+- **Compass**: the GPS course in degrees and words with the speed. Under 1.5 m/s the last
+  heading is held and the screen says so; the camera has no magnetometer.
+- Simulator: `shell-sim shell/sim/nav.script OUT --maps DIR` and
+  `shell-sim shell/sim/guide.script OUT --maps town` (the made-up town with a route).
+
 ## How PLAN §7 is met
 
 1. **Video stays on the video layer.** The overlay is transparent where video shows; the shell
