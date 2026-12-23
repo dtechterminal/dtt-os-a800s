@@ -33,6 +33,7 @@ import dtt.a800s.ui.theme.Dt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * System › Diagnostics: the last live session's figures (latency, frames the player dropped, and

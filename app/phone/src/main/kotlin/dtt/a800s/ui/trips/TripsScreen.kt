@@ -178,7 +178,7 @@ fun TripsScreen(vm: TripsViewModel, onBack: () -> Unit, onTrip: (Trips.Trip) -> 
                         else -> Triple(BlobShapes.Pent, s.onSurfaceVariant, s.surface)
                     }
                     BoardRow(
-                        "${t.from} → ${t.to}", groupShape(i, ui.trips.size),
+                        Format.way(t.from, t.to), groupShape(i, ui.trips.size),
                         subtitle = "${Format.dayTime(t.start.atZone(zone).toLocalDateTime())} · ${Format.km(t.distanceM)} · ${Format.minutes(t.durationS)}",
                         leading = { BlobIcon(if (i % 3 == 2) BoardIcons.Navigate else BoardIcons.Route, shape, bg, fg) },
                         onClick = { onTrip(t) }, onClickLabel = tr("Open trip"),

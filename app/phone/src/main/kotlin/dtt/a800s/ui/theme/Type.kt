@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import dtt.a800s.R
 import dtt.a800s.i18n.I18n
+import dtt.a800s.ui.common.hasRightToLeft
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
@@ -140,13 +141,6 @@ fun Txt(
         // "Start" follows the text's own direction; in a right-to-left layout names and numbers stay with the rest.
         textAlign = if (rtl && (textAlign == null || textAlign == TextAlign.Start)) TextAlign.Right else textAlign,
     )
-}
-
-private fun hasRightToLeft(text: String) = text.any {
-    when (Character.getDirectionality(it)) {
-        Character.DIRECTIONALITY_RIGHT_TO_LEFT, Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC -> true
-        else -> false
-    }
 }
 
 /**

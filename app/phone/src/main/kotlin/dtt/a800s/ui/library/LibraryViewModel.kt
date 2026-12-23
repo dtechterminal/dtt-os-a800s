@@ -15,6 +15,10 @@ import dtt.a800s.connection.Offline
 import dtt.a800s.connection.OfflineNote
 import dtt.a800s.data.Prefs
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trKey
+import dtt.a800s.i18n.trOf
+import dtt.a800s.i18n.trn
 import dtt.a800s.transfer.ClipTransfers
 import dtt.a800s.transfer.Destination
 import dtt.a800s.transfer.TransferItem
@@ -50,13 +54,15 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 
-enum class LibraryFilter(val label: String, val categories: Set<ClipCategory>?) {
-    ALL("All", null),
-    EVENTS("Events", setOf(ClipCategory.EVENT, ClipCategory.PARKING)),
-    NORMAL("Normal", setOf(ClipCategory.NORMAL)),
-    PARKING("Parking", setOf(ClipCategory.PARKING)),
-    PHOTOS("Photos", setOf(ClipCategory.PHOTO)),
+enum class LibraryFilter(private val key: String, val categories: Set<ClipCategory>?) {
+    ALL(trKey("All"), null),
+    EVENTS(trKey("Events"), setOf(ClipCategory.EVENT, ClipCategory.PARKING)),
+    NORMAL(trKey("Normal"), setOf(ClipCategory.NORMAL)),
+    PARKING(trKey("Parking"), setOf(ClipCategory.PARKING)),
+    PHOTOS(trKey("Photos"), setOf(ClipCategory.PHOTO)),
     ;
+
+    val label: String get() = trOf(key)
 
     companion object {
         fun of(c: ClipCategory?): LibraryFilter = when (c) {
@@ -102,10 +108,10 @@ object LibraryGrouping {
                 trip != null -> {
                     val start = trip.start.atZone(zone).toLocalDate()
                     val meta = "${Format.km(trip.distanceM)} · ${Format.minutes(trip.durationS)}"
-                    "t:${trip.start}" to { G("${Format.day(start, today)} · ${trip.from} → ${trip.to}") { meta } }
+                    "t:${trip.start}" to { G("${Format.day(start, today)} · ${Format.way(trip.from, trip.to)}") { meta } }
                 }
-                c.category == ClipCategory.PARKING -> "p:$day" to { G("$day · Parked") { n -> if (n == 1) "1 event" else "$n events" } }
-                else -> "d:$day" to { G(day) { n -> if (n == 1) "1 item" else "$n items" } }
+                c.category == ClipCategory.PARKING -> "p:$day" to { G("$day · ${tr("Parked")}") { n -> trn(n, "{0} event", "{0} events") } }
+                else -> "d:$day" to { G(day) { n -> trn(n, "{0} item", "{0} items") } }
             }
             out.getOrPut(key, g).clips += c
         }
@@ -287,7 +293,7 @@ class LibraryViewModel(
             refreshing = false
             show()
             // Lost the link meanwhile: the offline note says so; an error code would only add noise.
-            if (problem != null && session.connection.value is ConnectionState.Connected) _ui.update { it.copy(error = "Couldn't load clips (${problem.code})") }
+            if (problem != null && session.connection.value is ConnectionState.Connected) _ui.update { it.copy(error = tr("Couldn't load clips ({0})", problem.code)) }
             regroup()
             if (problem == null) listIsIn()
         }
@@ -418,7 +424,7 @@ class LibraryViewModel(
     }
 
     private fun show(s: TransferStatus.Running) = _ui.update {
-        it.copy(progress = s.fraction, busy = if (s.waitingForLink || s.throttled) TransferWords.busy(s) else "Saving ${s.name}")
+        it.copy(progress = s.fraction, busy = if (s.waitingForLink || s.throttled) TransferWords.busy(s) else tr("Saving {0}", s.name))
     }
 
     private fun finish(s: TransferStatus?, thenShare: Boolean) {
@@ -430,7 +436,7 @@ class LibraryViewModel(
             }
             is TransferStatus.Failed -> {
                 _outcomes.tryEmit(HapticEvent.Error)
-                _ui.update { it.copy(busy = null, progress = null, error = "Download failed (${s.code})") }
+                _ui.update { it.copy(busy = null, progress = null, error = tr("Download failed ({0})", s.code)) }
             }
             else -> _ui.update { it.copy(busy = null, progress = null) }
         }
@@ -457,13 +463,13 @@ class LibraryViewModel(
                     it.copy(
                         selected = emptySet(),
                         selecting = false,
-                        error = if (r.failed.isEmpty()) null else "${r.failed.size} locked or in-use clips were kept",
+                        error = if (r.failed.isEmpty()) null else trn(r.failed.size, "{0} locked or in-use clip was kept", "{0} locked or in-use clips were kept"),
                     )
                 }
                 regroup()
             } catch (e: CameraApiException) {
                 AppLog.w("DttLibrary", "delete: ${e.message}")
-                _ui.update { it.copy(error = "Delete failed (${e.code})") }
+                _ui.update { it.copy(error = tr("Delete failed ({0})", e.code)) }
                 _outcomes.tryEmit(HapticEvent.Error)
             }
         }

@@ -296,6 +296,7 @@ private fun appRows(vm: SettingsViewModel, nav: SettingsNav): List<Item> {
         )
     }
     return listOf(
+        languageRow(),
         Item.Toggle(DttIcons.Moon, "Dark theme", "Always dark, also when the phone is light", dark, onChange = vm.prefs::setDarkTheme),
         // Android Auto shows both: "A800S rear" (this app, the media card) and "A800S live"
         // (the dtt.a800s.live package, the live view). Only the card's picture is a choice.

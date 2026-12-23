@@ -36,12 +36,14 @@ object I18n {
     val locale: Locale get() = Locale.getDefault()
 
     /**
-     * The locale for dates and numbers beside texts in [lang]: the [phone]'s own when it speaks
-     * that language (its region decides 12 or 24 hours), else [lang] in the phone's region. Always
-     * with the digits 0-9, which is what the camera, its clip names and the drawn figures use.
+     * The locale for dates and numbers beside texts in [lang]. [phone]: the phone's locales in its
+     * order. Its own for that language where it has one (the region decides 12 or 24 hours), else
+     * [lang] in the phone's region. Persian with the digits 0-9, which is what the camera, its clip
+     * names and the drawn figures use.
      */
-    fun localeFor(lang: String, phone: Locale): Locale {
-        val l = if (phone.language == lang) phone else Locale.Builder().setLanguage(lang).setRegion(phone.country.takeIf { it.length == 2 }.orEmpty()).build()
+    fun localeFor(lang: String, phone: List<Locale>): Locale {
+        val region = phone.map { it.country }.firstOrNull { it.length == 2 }.orEmpty()
+        val l = phone.firstOrNull { it.language == lang && it.country.isNotEmpty() } ?: Locale.Builder().setLanguage(lang).setRegion(region).build()
         return if (lang == "fa") Locale.Builder().setLocale(l.stripExtensions()).setUnicodeLocaleKeyword("nu", "latn").build() else l
     }
 
@@ -111,6 +113,12 @@ fun trKey(text: String): String = text
 
 /**
  * A text known only at run time in the user's language: one marked with [trKey], or the camera's
- * own English (setting labels, errors: app/i18n/camera.txt). Unknown texts stay as they are.
+ * own English (errors, heat steps: app/i18n/camera.txt). Unknown texts stay as they are.
  */
 fun trOf(text: String): String = I18n.text(text)
+
+/** An error's words, "code: sentence" as [dtt.a800s.camera.CameraApiException] makes them: the sentence in the user's language, the code as it is. */
+fun trError(message: String): String {
+    val code = message.substringBefore(": ", "")
+    return if (code.isNotEmpty() && code.all { it in 'a'..'z' || it == '_' }) "$code: ${trOf(message.substringAfter(": "))}" else trOf(message)
+}

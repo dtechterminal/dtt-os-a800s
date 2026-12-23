@@ -8,3 +8,10 @@ import androidx.compose.ui.unit.LayoutDirection
  * things that belong to the layout (a hairline before a column) in a right-to-left language.
  */
 fun DrawScope.fromStart(x: Float): Float = if (layoutDirection == LayoutDirection.Rtl) size.width - x else x
+
+internal fun hasRightToLeft(text: String) = text.any {
+    when (Character.getDirectionality(it)) {
+        Character.DIRECTIONALITY_RIGHT_TO_LEFT, Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC -> true
+        else -> false
+    }
+}

@@ -14,6 +14,7 @@ import dtt.a800s.camera.LiveFrame
 import dtt.a800s.connection.CameraConnectionService
 import dtt.a800s.connection.Want
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.AppLanguage
 import dtt.a800s.live.LiveFrameSink
 import dtt.a800s.live.holdingWifiForLive
 import kotlinx.coroutines.CoroutineScope
@@ -93,7 +94,7 @@ class LiveBridgeProvider : ContentProvider() {
         feed.side.value = side
         launch { feed.status.collect { s -> pipe.send(LiveWire.Rec.Status(s.live, s.note, s.still)) } }
         launch {
-            combine(session.connection, session.state, session.features) { c, s, f -> CarModel.rearLine(CarInputs(c, s, f, null, zone)) }
+            combine(session.connection, session.state, session.features, AppLanguage.shown) { c, s, f, _ -> CarModel.rearLine(CarInputs(c, s, f, null, zone)) }
                 .distinctUntilChanged()
                 .collect { pipe.send(LiveWire.Rec.Line(it)) }
         }

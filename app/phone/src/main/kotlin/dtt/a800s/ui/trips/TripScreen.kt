@@ -91,7 +91,7 @@ fun TripScreen(vm: TripViewModel, onBack: () -> Unit) {
     val zone = ZoneId.systemDefault()
     val map = remember(t) { t?.let(TripMaps::trip) }
     MapSheetScreen(
-        title = t?.let { "${it.from} → ${it.to}" } ?: tr("Trip"),
+        title = t?.let { Format.way(it.from, it.to) } ?: tr("Trip"),
         onBack = onBack,
         mapFraction = 0.5f,
         map = { modifier, fit, attribution ->

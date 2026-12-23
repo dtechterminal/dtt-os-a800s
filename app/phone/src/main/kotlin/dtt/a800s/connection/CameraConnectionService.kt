@@ -16,6 +16,7 @@ import dtt.a800s.DttApp
 import dtt.a800s.camera.CameraState
 import dtt.a800s.camera.Feature
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.AppLanguage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -86,7 +87,7 @@ class CameraConnectionService : LifecycleService() {
             lifecycleScope.launch { stopAfterTheDrive() }
             val nm = getSystemService(NotificationManager::class.java)
             lifecycleScope.launch {
-                combine(session.connection, session.state, session.features, container.linkProgress.segments) { c, s, f, p -> Quad(c, s, f, p) }
+                combine(session.connection, session.state, session.features, container.linkProgress.segments, AppLanguage.shown) { c, s, f, p, _ -> Quad(c, s, f, p) }
                     .collect { (c, s, f, p) ->
                         if (c is ConnectionState.NotPaired) stopSelf()
                         nm.notify(Notifications.ID_LINK, notification(c, s, session.paired.value?.name ?: "A800S", f, p))

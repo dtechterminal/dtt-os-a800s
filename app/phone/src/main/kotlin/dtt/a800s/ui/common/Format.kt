@@ -48,6 +48,9 @@ object Format {
 
     fun dayTime(t: LocalDateTime, today: LocalDate = LocalDate.now()): String = "${day(t.toLocalDate(), today)} ${time(t)}"
 
+    /** "Office → Home". The arrow points to the second name, which is on the left when the names are Persian. */
+    fun way(from: String, to: String): String = if (hasRightToLeft(from) || hasRightToLeft(to)) "$from ← $to" else "$from → $to"
+
     fun g(g: Double): String = String.format(Locale.getDefault(), "%.1f g", g)
 
     /** "3840x2160" → "4K", "1920x1080" → "1080p" (the boards' "REC 4K + 1080p"); null when unparseable. */

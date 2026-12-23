@@ -389,7 +389,7 @@ private fun LandscapeHome(ui: HomeUi, picture: PictureController.Picture, vm: Ho
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp),
                     )
                 }
-                IconButton(onClick = nav.settings) { Icon(DttIcons.Settings, contentDescription = "Settings", tint = MaterialTheme.colorScheme.onSurface) }
+                IconButton(onClick = nav.settings) { Icon(DttIcons.Settings, contentDescription = tr("Settings"), tint = MaterialTheme.colorScheme.onSurface) }
             }
             Row(
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp),
@@ -560,7 +560,7 @@ private fun Figures(ui: HomeUi, onHealth: () -> Unit) {
         else Triple(powerSource(power?.source) ?: "–", tr("Power"), 1.2f),
     )
     val line = MaterialTheme.colorScheme.outlineVariant
-    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Open device health", onClick = onHealth).padding(horizontal = 4.dp, vertical = 2.dp)) {
+    Row(Modifier.fillMaxWidth().clickable(onClickLabel = tr("Open device health"), onClick = onHealth).padding(horizontal = 4.dp, vertical = 2.dp)) {
         cells.forEachIndexed { i, (value, label, weight) ->
             // CSS flex: the hairline and 14 dp padding sit outside each column's share.
             if (i > 0) Spacer(Modifier.width(15.dp))
