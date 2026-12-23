@@ -1,7 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Languages offered in Android's per-app language setting (13+). The camera's voice prompts
-     follow this choice (UI-13); screens not yet translated stay in English. -->
+<!-- Languages offered in Android's per-app language setting (13+), the same as I18n.LANGUAGES. The
+     camera's voice prompts follow this choice (UI-13); texts not yet translated stay in English. -->
 <locale-config xmlns:android="http://schemas.android.com/apk/res/android">
     <locale android:name="en" />
     <locale android:name="hi" />
+    <locale android:name="es" />
+    <locale android:name="pt-BR" />
+    <locale android:name="ru" />
+    <locale android:name="tr" />
+    <locale android:name="pl" />
+    <locale android:name="fa" />
 </locale-config>

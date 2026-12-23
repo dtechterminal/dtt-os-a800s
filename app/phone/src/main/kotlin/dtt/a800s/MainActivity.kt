@@ -2,6 +2,7 @@ package dtt.a800s
 
 import android.app.HandoffActivityData
 import android.app.HandoffActivityDataRequestInfo
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
@@ -15,6 +16,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.connection.Want
+import dtt.a800s.i18n.AppLanguage
+import dtt.a800s.i18n.I18n
 import dtt.a800s.ui.AppNav
 import dtt.a800s.ui.Handoff
 import dtt.a800s.ui.HandoffTarget
@@ -31,6 +34,9 @@ class MainActivity : ComponentActivity() {
     /** Picture-in-picture for the Live screen (see [PipHost]). */
     private val pip by lazy { PipHost(this) }
 
+    /** The language this activity's texts are in. */
+    private var shownIn = ""
+
     /** The screen on top that Handoff can send (Live or a clip's Viewer), else null. */
     @Volatile private var handoffTarget: HandoffTarget? = null
 
@@ -40,9 +46,18 @@ class MainActivity : ComponentActivity() {
     /** An update notification was tapped: [AppNav] opens Settings › Software update. */
     private val openUpdate = MutableStateFlow(false)
 
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        (base.applicationContext as DttApp).updateLanguage(base.resources.configuration)
+        AppLanguage.override(base.resources.configuration)?.let(::applyOverrideConfiguration)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // The screens' view models hold texts: made again in the new language.
+        if (savedInstanceState?.getString(STATE_LANGUAGE)?.equals(I18n.lang) == false) viewModelStore.clear()
+        shownIn = I18n.lang
         pip // registers its receiver with the lifecycle
         if (savedInstanceState == null) {
             handedOff.value = Handoff.parse(intent)
@@ -75,6 +90,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_LANGUAGE, shownIn)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -111,5 +131,6 @@ class MainActivity : ComponentActivity() {
         /** Which screen a notification opens. */
         const val EXTRA_OPEN = "dtt.open"
         const val OPEN_UPDATE = "update"
+        private const val STATE_LANGUAGE = "dtt.language"
     }
 }

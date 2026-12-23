@@ -41,6 +41,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dtt.a800s.camera.logic.GpsLines
 import dtt.a800s.camera.logic.TrackGeo
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.haptics.rememberHaptics
 import kotlinx.coroutines.delay
@@ -302,7 +303,7 @@ fun TrackMap(
                 color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.align(Alignment.BottomEnd).padding(attributionPadding)
-                    .clickable(onClickLabel = "OpenStreetMap copyright") { haptics.perform(HapticEvent.Press); uri.openUri(MapBases.COPYRIGHT_URL) },
+                    .clickable(onClickLabel = tr("OpenStreetMap copyright")) { haptics.perform(HapticEvent.Press); uri.openUri(MapBases.COPYRIGHT_URL) },
             ) {
                 Text(
                     text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface,

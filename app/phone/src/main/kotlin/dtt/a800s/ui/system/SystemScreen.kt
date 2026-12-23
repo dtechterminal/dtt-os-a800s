@@ -58,6 +58,7 @@ import dtt.a800s.connection.ConnectTileService
 import dtt.a800s.connection.JoinFailure
 import dtt.a800s.connection.SimulatedCameraLink
 import dtt.a800s.connection.WifiSharingWords
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.common.CardGroup
 import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.InfoRow
@@ -77,14 +78,14 @@ fun SystemScreen(fake: FakeCameraRepository?, simulatedLink: SimulatedCameraLink
         onPauseOrDispose {}
     }
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        note = if (granted) "Notifications on" else "Notifications stay off; the link notification is still shown in the drawer list"
+        note = if (granted) tr("Notifications on") else tr("Notifications stay off; the link notification is still shown in the drawer list")
     }
-    SubScreen("Notification, tile and widget", onBack) {
+    SubScreen(tr("Notification, tile and widget"), onBack) {
         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             note?.let { Txt(it, style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) }
-            BoardSection("Stay connected")
+            BoardSection(tr("Stay connected"))
             BoardGroup {
-                ActionRow(BoardIcons.Link, BlobShapes.Cookie, "Keep connected in the background", "Shows a notification with Lock clip while connected", "Start", 0, 2) {
+                ActionRow(BoardIcons.Link, BlobShapes.Cookie, tr("Keep connected in the background"), tr("Shows a notification with Lock clip while connected"), tr("Start"), 0, 2) {
                     if (Build.VERSION.SDK_INT >= 33 &&
                         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                     ) {
@@ -92,11 +93,11 @@ fun SystemScreen(fake: FakeCameraRepository?, simulatedLink: SimulatedCameraLink
                     }
                     CameraConnectionService.start(context, "settings")
                 }
-                ActionRow(BoardIcons.Close, BlobShapes.Clover, "Disconnect", "Ends the background link now", "Stop", 1, 2) {
+                ActionRow(BoardIcons.Close, BlobShapes.Clover, tr("Disconnect"), tr("Ends the background link now"), tr("Stop"), 1, 2) {
                     context.startService(CameraConnectionService.intent(context, CameraConnectionService.ACTION_DISCONNECT))
                 }
             }
-            BoardSection("This phone")
+            BoardSection(tr("This phone"))
             BoardGroup {
                 BoardRow(
                     WifiSharingWords.TITLE, groupShape(0, if (liveUpdates != null) 2 else 1), subtitle = WifiSharingWords.detail(keepsOtherWifi),
@@ -106,18 +107,18 @@ fun SystemScreen(fake: FakeCameraRepository?, simulatedLink: SimulatedCameraLink
                 if (allowed != null) {
                     // Android 16 QPR1+: the link notification asks to be a Live Update (status-bar chip).
                     ActionRow(
-                        BoardIcons.Link, BlobShapes.Pent, "Live Update in the status bar",
-                        if (allowed) "On: the link shows as a chip, e.g. REC" else "Off for DTT in Android's settings",
-                        "Settings", 1, 2,
+                        BoardIcons.Link, BlobShapes.Pent, tr("Live Update in the status bar"),
+                        if (allowed) tr("On: the link shows as a chip, e.g. REC") else tr("Off for DTT in Android's settings"),
+                        tr("Settings"), 1, 2,
                     ) { note = openPromotionSettings(context) }
                 }
             }
-            BoardSection("Shortcuts")
+            BoardSection(tr("Shortcuts"))
             BoardGroup {
-                ActionRow(BoardIcons.Tiles, BlobShapes.Pent, "Quick Settings tile", "Connect or disconnect from the shade", "Add", 0, 3) { note = addTile(context) }
-                ActionRow(BoardIcons.Storage, BlobShapes.Sunny, "Home screen widget", "Recording, storage and heat at a glance", "Add", 1, 3) { note = pinWidget(context) }
+                ActionRow(BoardIcons.Tiles, BlobShapes.Pent, tr("Quick Settings tile"), tr("Connect or disconnect from the shade"), tr("Add"), 0, 3) { note = addTile(context) }
+                ActionRow(BoardIcons.Storage, BlobShapes.Sunny, tr("Home screen widget"), tr("Recording, storage and heat at a glance"), tr("Add"), 1, 3) { note = pinWidget(context) }
                 BoardRow(
-                    "Android Auto", groupShape(2, 3), subtitle = "Status, Lock clip and alerts on the car screen, and the rear view while driving",
+                    tr("Android Auto"), groupShape(2, 3), subtitle = tr("Status, Lock clip and alerts on the car screen, and the rear view while driving"),
                     leading = { BlobIcon(BoardIcons.Car, BlobShapes.Burst, BlobTone.Secondary) },
                 )
             }
@@ -147,37 +148,37 @@ private fun promotionAllowed(context: Context): Boolean? =
 
 /** Android's per-app Live Update switch (developer.android.com, "Live Updates": not every phone has it). */
 private fun openPromotionSettings(context: Context): String {
-    if (Build.VERSION.SDK_INT < 36) return "Needs Android 16"
+    if (Build.VERSION.SDK_INT < 36) return tr("Needs Android 16")
     return try {
         context.startActivity(
             Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
                 .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
-        "Turn Live Updates on or off for DTT"
+        tr("Turn Live Updates on or off for DTT")
     } catch (_: ActivityNotFoundException) {
-        "This phone has no Live Update setting"
+        tr("This phone has no Live Update setting")
     }
 }
 
 private fun addTile(context: Context): String {
-    if (Build.VERSION.SDK_INT < 33) return "Edit the Quick Settings panel and drag the A800S tile in"
+    if (Build.VERSION.SDK_INT < 33) return tr("Edit the Quick Settings panel and drag the A800S tile in")
     val sbm = context.getSystemService(StatusBarManager::class.java)
     val main: Executor = ContextCompat.getMainExecutor(context)
     sbm.requestAddTileService(
         ComponentName(context, ConnectTileService::class.java),
-        context.getString(R.string.tile_label),
+        "A800S",
         Icon.createWithResource(context, R.drawable.ic_stat_camera),
         main,
     ) { }
-    return "Confirm on the system prompt"
+    return tr("Confirm on the system prompt")
 }
 
 private fun pinWidget(context: Context): String {
     val awm = AppWidgetManager.getInstance(context)
-    if (!awm.isRequestPinAppWidgetSupported) return "Long-press the home screen and pick the DTT widget"
+    if (!awm.isRequestPinAppWidgetSupported) return tr("Long-press the home screen and pick the DTT widget")
     awm.requestPinAppWidget(ComponentName(context, CameraWidgetReceiver::class.java), null, null)
-    return "Confirm on the system prompt"
+    return tr("Confirm on the system prompt")
 }
 
 /** Only in the simulated build: drive the fake camera the way a real one would behave. */

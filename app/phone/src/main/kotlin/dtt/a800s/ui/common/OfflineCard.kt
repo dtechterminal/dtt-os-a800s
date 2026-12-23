@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dtt.a800s.connection.OfflineNote
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.haptics.onClick
 import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.theme.Dt
@@ -85,7 +86,7 @@ fun OfflineRow(note: OfflineNote, modifier: Modifier = Modifier) {
 
 /** The first connection attempt: a spinner that says what it waits for. */
 @Composable
-fun ConnectingNote(modifier: Modifier = Modifier, text: String = "Connecting to the camera…") {
+fun ConnectingNote(modifier: Modifier = Modifier, text: String = tr("Connecting to the camera…")) {
     Column(modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         CircularWavyProgressIndicator()
         Txt(text, style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)

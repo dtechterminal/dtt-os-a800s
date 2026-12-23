@@ -8,6 +8,7 @@ import dtt.a800s.camera.perf.PerfResultDetail
 import dtt.a800s.camera.perf.PerfResultsPage
 import dtt.a800s.camera.perf.PerfState
 import dtt.a800s.camera.perf.TestSetup
+import dtt.a800s.i18n.tr
 import kotlinx.coroutines.flow.Flow
 import java.time.Instant
 
@@ -343,4 +344,4 @@ object ErrorCodes {
 }
 
 private fun notSupported(feature: String): Nothing =
-    throw CameraApiException(ErrorCodes.NOT_SUPPORTED, "$feature is not supported by this camera.", 501)
+    throw CameraApiException(ErrorCodes.NOT_SUPPORTED, tr("{0} is not supported by this camera.", feature), 501)

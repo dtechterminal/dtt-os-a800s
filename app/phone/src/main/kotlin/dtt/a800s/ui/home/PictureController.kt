@@ -15,6 +15,7 @@ import dtt.a800s.car.RearViewPolicy
 import dtt.a800s.car.watched
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.i18n.tr
 import dtt.a800s.live.LiveFrameSink
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -97,7 +98,7 @@ class PictureController(
     }
 
     /** The phone cannot show the stream (no decoder, decoder failure): back to stills for a while. */
-    fun videoFailed(message: String) = block(60_000, "Live view can't play on this phone ($message)")
+    fun videoFailed(message: String) = block(60_000, tr("Live view can't play on this phone ({0})", message))
 
     private fun toSink(f: LiveFrame) = synchronized(sinkLock) {
         when (f) {
@@ -183,7 +184,7 @@ class PictureController(
     }
 
     private suspend fun run(i: Inputs) {
-        val heatNote = if (i.heatBlocked) "Live view is off while the camera is hot" else null
+        val heatNote = if (i.heatBlocked) tr("Live view is off while the camera is hot") else null
         while (true) {
             // Re-read the values live() itself changes, so a refused stream falls back to stills
             // instead of retrying at once.
@@ -192,7 +193,7 @@ class PictureController(
                 PictureRules.Mode.OFF -> {
                     // A camera without stills (Phase 1): say how to get a picture, then go live after the dwell.
                     val next = PictureRules.nextChangeAtMs(s, nowMs())
-                    val hint = if (next != null && !s.stillSupported) "Tap for live view" else null
+                    val hint = if (next != null && !s.stillSupported) tr("Tap for live view") else null
                     _picture.update { it.copy(mode = PictureRules.Mode.OFF, note = heatNote ?: hint ?: it.note.takeIf { _ -> nowMs() < i.blockedUntil }) }
                     if (next == null) awaitCancellation()
                     delay((next - nowMs()).coerceAtLeast(0))
@@ -254,10 +255,10 @@ class PictureController(
     }
 
     private fun stillProblem(e: CameraApiException): String = when (e.code) {
-        ErrorCodes.HEAT -> "The camera is too hot for pictures"
-        ErrorCodes.CAMERA_UNAVAILABLE -> "No picture from the camera"
-        ErrorCodes.NOT_SUPPORTED -> "This camera build has no still picture; tap for live"
-        else -> "Picture unavailable (${e.code})"
+        ErrorCodes.HEAT -> tr("The camera is too hot for pictures")
+        ErrorCodes.CAMERA_UNAVAILABLE -> tr("No picture from the camera")
+        ErrorCodes.NOT_SUPPORTED -> tr("This camera build has no still picture; tap for live")
+        else -> tr("Picture unavailable ({0})", e.code)
     }
 
     /** One live stream (front). Returns to re-evaluate after the server ends it with a reconnectable code. */
@@ -287,19 +288,19 @@ class PictureController(
             return
         }
         if (!end.byCamera) {
-            block(15_000, "Live view unavailable ($code)")
+            block(15_000, tr("Live view unavailable ({0})", code))
             return
         }
         when (val a = PictureRules.onLiveEnded(code)) {
             PictureRules.EndAction.Reconnect -> delay(250)
-            PictureRules.EndAction.StillsUntilCool -> block(60_000, "Live view is off while the camera is hot")
+            PictureRules.EndAction.StillsUntilCool -> block(60_000, tr("Live view is off while the camera is hot"))
             is PictureRules.EndAction.StillsFor -> block(a.retryAfterMs, endNote(code))
         }
     }
 
     private fun endNote(code: String) = when (code) {
-        ErrorCodes.TOO_MANY_VIEWERS -> "Two viewers are already watching live (Android Auto counts)"
-        else -> "Live view stopped ($code)"
+        ErrorCodes.TOO_MANY_VIEWERS -> tr("Two viewers are already watching live (Android Auto counts)")
+        else -> tr("Live view stopped ({0})", code)
     }
 
     private fun block(ms: Long, note: String) {

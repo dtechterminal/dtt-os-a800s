@@ -34,6 +34,7 @@ import dtt.a800s.car.RearViewPolicy
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Want
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.AppLanguage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -96,7 +97,7 @@ class RearMediaService : MediaLibraryService() {
         container.connection.want(Want.MEDIA)
         // The words follow the camera: subtitle, the Mic button's state and the Camera tab.
         scope.launch {
-            combine(container.connection.connection, container.connection.state) { c, s -> c to s }.distinctUntilChanged().collect { (c, s) ->
+            combine(container.connection.connection, container.connection.state, AppLanguage.shown) { c, s, l -> Triple(c, s, l) }.distinctUntilChanged().collect { (c, s) ->
                 session?.setMediaButtonPreferences(buttons())
                 session?.notifyChildrenChanged(RearMedia.TAB_STATUS, RearMedia.StatusLine.entries.size, null)
                 val id = player.mediaId

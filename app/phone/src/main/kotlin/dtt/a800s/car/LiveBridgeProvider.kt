@@ -96,7 +96,7 @@ class LiveBridgeProvider : ContentProvider() {
         feed.side.value = side
         launch { feed.status.collect { s -> pipe.send(LiveWire.Rec.Status(s.live, s.note, s.still)) } }
         launch {
-            combine(session.connection, session.state, session.features) { c, s, f -> CarModel.rearLine(CarInputs(c, s, f, null, zone)) }
+            combine(session.connection, session.state, session.features, dtt.a800s.i18n.AppLanguage.shown) { c, s, f, _ -> CarModel.rearLine(CarInputs(c, s, f, null, zone)) }
                 .distinctUntilChanged()
                 .collect { pipe.send(LiveWire.Rec.Line(it)) }
         }

@@ -8,6 +8,8 @@ import dtt.a800s.connection.Notifications
 import dtt.a800s.diag.AppLog
 import dtt.a800s.diag.ExitReasons
 import dtt.a800s.diag.ProfilingTriggers
+import dtt.a800s.i18n.AppLanguage
+import dtt.a800s.i18n.SystemTexts
 import dtt.a800s.speedcam.NetbusWorker
 import dtt.a800s.update.UpdateWorker
 import dtt.a800s.widget.CameraWidget
@@ -26,6 +28,8 @@ class DttApp : Application() {
     override fun onCreate() {
         super.onCreate()
         AppLog.init(this, "app ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) ${BuildConfig.CAMERA_BACKEND}")
+        // Before the first text is made.
+        AppLanguage.apply(this)
         container = AppContainer(this)
         Notifications.createChannels(this)
         AndroidAutoTrigger(this).start()
@@ -67,7 +71,16 @@ class DttApp : Application() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        updateLanguage(newConfig)
         container.voice.languageChanged()
+    }
+
+    /** Takes over a change of language from [config], and makes again what is shown outside the activities. The link's notification and Android Auto follow [AppLanguage.shown]. */
+    fun updateLanguage(config: Configuration): Boolean {
+        if (!AppLanguage.apply(this, config)) return false
+        container.scope.launch { SystemTexts.refresh(this@DttApp) }
+        container.voice.languageChanged()
+        return true
     }
 
     override fun onTrimMemory(level: Int) {

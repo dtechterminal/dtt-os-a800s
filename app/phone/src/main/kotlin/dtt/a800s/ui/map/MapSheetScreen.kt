@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.common.BoardIcons
 import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.common.PictureIconButton
@@ -73,7 +74,7 @@ fun MapSheetScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                PictureIconButton(BoardIcons.Back, "Back", onBack)
+                PictureIconButton(BoardIcons.Back, tr("Back"), onBack)
                 Txt(
                     title, style = BoardText.header, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).semantics { heading() },

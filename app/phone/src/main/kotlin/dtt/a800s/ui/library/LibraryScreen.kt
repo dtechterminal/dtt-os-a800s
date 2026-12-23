@@ -57,6 +57,8 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
+import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trn
 import dtt.a800s.ui.common.BoardIcons
 import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.common.ConnectingNote
@@ -114,20 +116,20 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
     LaunchedEffect(vm) { vm.share.collect { context.startActivity(files.share(it, "video/mp4")) } }
     HapticOutcomes(vm.outcomes)
     SubScreen(
-        title = "Library",
+        title = tr("Library"),
         onBack = if (ui.selecting) vm::clearSelection else onBack,
         scroll = false,
         actions = {
             if (!ui.selecting) IconButton(onClick = onPlace, modifier = Modifier.size(48.dp)) {
                 Icon(
-                    DttIcons.Gps, contentDescription = "Find clips near a place", modifier = Modifier.size(22.dp),
+                    DttIcons.Gps, contentDescription = tr("Find clips near a place"), modifier = Modifier.size(22.dp),
                     tint = if (ui.near != null) MaterialTheme.colorScheme.primary else LocalContentColor.current,
                 )
             }
             if (!ui.selecting) IconButton(onClick = { haptics.perform(HapticEvent.Tick); vm.setTimeline(!ui.asTimeline) }, modifier = Modifier.size(48.dp)) {
                 Icon(
                     if (ui.asTimeline) BoardIcons.Tiles else BoardIcons.Timeline,
-                    contentDescription = if (ui.asTimeline) "Show as grid" else "Show as timeline", modifier = Modifier.size(22.dp),
+                    contentDescription = if (ui.asTimeline) tr("Show as grid") else tr("Show as timeline"), modifier = Modifier.size(22.dp),
                 )
             }
             // Saving, sharing and deleting need the camera.
@@ -136,7 +138,7 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
                     .clickable(role = Role.Button) { haptics.perform(HapticEvent.Tick); vm.setSelecting(!ui.selecting) }
                     .padding(horizontal = 14.dp),
                 contentAlignment = Alignment.Center,
-            ) { Txt(if (ui.selecting) "Done" else "Select", style = Dt.style(14f, 600), color = MaterialTheme.colorScheme.primary) }
+            ) { Txt(if (ui.selecting) tr("Done") else tr("Select"), style = Dt.style(14f, 600), color = MaterialTheme.colorScheme.primary) }
         },
     ) {
         LazyRow(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -173,7 +175,7 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
                 if (offline != null) {
                     item(key = LibraryRows.OFFLINE) { OfflineCard(offline, Modifier.padding(top = 4.dp, bottom = 8.dp), extra = offlineExtra(ui)) }
                     if (ui.saved.isNotEmpty()) {
-                        item(key = LibraryRows.SAVED) { GroupHeader("Saved on this phone", if (ui.saved.size == 1) "1 file" else "${ui.saved.size} files") }
+                        item(key = LibraryRows.SAVED) { GroupHeader(tr("Saved on this phone"), trn(ui.saved.size, "{0} file", "{0} files")) }
                         items(ui.saved, key = { LibraryRows.savedKey(it.name) }) { f ->
                             SavedRow(f) { haptics.perform(HapticEvent.Press); runCatching { context.startActivity(files.open(f.file)) } }
                         }
@@ -207,12 +209,12 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
             }
             if (ui.selected.isNotEmpty()) {
                 SelectionBar(
-                    "${ui.selected.size} selected",
+                    trn(ui.selected.size, "{0} selected", "{0} selected"),
                     Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
                     onSave = { vm.download(false) },
                     onGallery = { vm.download(false, Destination.GALLERY) },
                     onShare = { vm.download(true) },
-                    onDelete = { gate.check("Delete ${ui.selected.size} from the camera") { vm.delete() } },
+                    onDelete = { gate.check(trn(ui.selected.size, "Delete {0} from the camera", "Delete {0} from the camera")) { vm.delete() } },
                     onClear = vm::clearSelection,
                 )
             }
@@ -221,13 +223,13 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
 }
 
 private fun emptyText(ui: LibraryUi): String = when {
-    ui.near == null -> "Nothing in this filter yet."
-    else -> "No clips here within ${Format.radius(ui.near.radiusM)} of the place you picked. Clips without a GPS position are left out."
+    ui.near == null -> tr("Nothing in this filter yet.")
+    else -> tr("No clips here within {0} of the place you picked. Clips without a GPS position are left out.", Format.radius(ui.near.radiusM))
 }
 
 private fun offlineExtra(ui: LibraryUi): String? = when {
-    ui.listedAt != null -> "Clips below are the list from ${listTime(ui.listedAt)}. They open once the camera is back."
-    ui.saved.isEmpty() -> "No clips are saved on this phone yet."
+    ui.listedAt != null -> tr("Clips below are the list from {0}. They open once the camera is back.", listTime(ui.listedAt))
+    ui.saved.isEmpty() -> tr("No clips are saved on this phone yet.")
     else -> null
 }
 
@@ -243,7 +245,7 @@ private fun SavedRow(f: SavedFiles.Saved, onOpen: () -> Unit) {
     val s = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(12.dp)).background(s.surfaceContainer)
-            .clickable(onClickLabel = "Open", role = Role.Button, onClick = onOpen).padding(horizontal = 14.dp, vertical = 12.dp),
+            .clickable(onClickLabel = tr("Open"), role = Role.Button, onClick = onOpen).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -283,14 +285,14 @@ private fun PlacePill(p: PickedPlace, onOpen: () -> Unit, onClear: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
-            Modifier.fillMaxHeight().clickable(role = Role.Button, onClickLabel = "Change the place", onClick = onOpen).padding(start = 12.dp, end = 4.dp),
+            Modifier.fillMaxHeight().clickable(role = Role.Button, onClickLabel = tr("Change the place"), onClick = onOpen).padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Icon(DttIcons.Gps, contentDescription = null, tint = s.onPrimary, modifier = Modifier.size(16.dp))
-            Txt("Within ${Format.radius(p.radiusM)}", style = Dt.style(13.5f, 600), color = s.onPrimary, maxLines = 1)
+            Txt(tr("Within {0}", Format.radius(p.radiusM)), style = Dt.style(13.5f, 600), color = s.onPrimary, maxLines = 1)
         }
         Box(Modifier.fillMaxHeight().width(36.dp).clickable(role = Role.Button, onClick = onClear), contentAlignment = Alignment.Center) {
-            Icon(BoardIcons.Close, contentDescription = "Show clips from everywhere", tint = s.onPrimary, modifier = Modifier.size(16.dp))
+            Icon(BoardIcons.Close, contentDescription = tr("Show clips from everywhere"), tint = s.onPrimary, modifier = Modifier.size(16.dp))
         }
     }
 }
@@ -343,7 +345,7 @@ private fun Tile(
     Box(
         modifier.aspectRatio(1f).clip(shape).background(if (picture == null) s.surfaceContainerHigh else Color.Black)
             .combinedClickable(
-                onClickLabel = if (selecting) "Select" else "Open", onLongClickLabel = "Select", role = Role.Button,
+                onClickLabel = if (selecting) tr("Select") else tr("Open"), onLongClickLabel = tr("Select"), role = Role.Button,
                 // [onLongClick] gives its own.
                 onLongClick = onLongClick, hapticFeedbackEnabled = false, onClick = onClick,
             )
@@ -382,7 +384,7 @@ private fun KindBadge(c: Clip, modifier: Modifier) {
     val fixed = LocalFixedColors.current
     val photo = c.category == ClipCategory.PHOTO
     val ink = if (photo) fixed.scrim else fixed.onScrim
-    val text = if (photo) "Photo" else c.durationS?.let(Format::clipDuration)
+    val text = if (photo) tr("Photo") else c.durationS?.let(Format::clipDuration)
     Row(
         modifier.clip(RoundedCornerShape(8.dp)).background(if (photo) fixed.onScrim else fixed.scrim).padding(horizontal = 5.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically,
@@ -401,11 +403,11 @@ private fun SelectionBar(label: String, modifier: Modifier, onSave: () -> Unit, 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Txt(label, style = Dt.style(14f, 600), color = s.onPrimaryContainer, maxLines = 1, modifier = Modifier.padding(end = 6.dp))
-        BarIcon(BoardIcons.Download, "Save to phone", onSave)
-        BarIcon(BoardIcons.Photo, "Save to gallery", onGallery)
-        BarIcon(BoardIcons.Share, "Share", onShare)
-        BarIcon(BoardIcons.Delete, "Delete from camera", onDelete)
-        BarIcon(BoardIcons.Close, "Clear selection", onClear)
+        BarIcon(BoardIcons.Download, tr("Save to phone"), onSave)
+        BarIcon(BoardIcons.Photo, tr("Save to gallery"), onGallery)
+        BarIcon(BoardIcons.Share, tr("Share"), onShare)
+        BarIcon(BoardIcons.Delete, tr("Delete from camera"), onDelete)
+        BarIcon(BoardIcons.Close, tr("Clear selection"), onClear)
     }
 }
 
@@ -419,13 +421,13 @@ private fun BarIcon(icon: ImageVector, description: String, onClick: () -> Unit)
 
 fun clipLabel(c: Clip): String = when (c.category) {
     ClipCategory.EVENT -> when {
-        c.type == "MK" || c.reason == "marked" -> "Locked by you"
+        c.type == "MK" || c.reason == "marked" -> tr("Locked by you")
         // Phase 1 cameras give no reason for EV clips (G-sensor or the camera's own lock button).
-        c.reason == "gsensor" || c.gPeak != null -> "Impact" + (c.gPeak?.let { " · ${Format.g(it)}" } ?: "")
-        else -> "Event"
+        c.reason == "gsensor" || c.gPeak != null -> listOfNotNull(tr("Impact"), c.gPeak?.let(Format::g)).joinToString(" · ")
+        else -> tr("Event")
     }
-    ClipCategory.PARKING -> "Parking event"
-    ClipCategory.PHOTO -> "Photo"
-    ClipCategory.LAPSE -> "Time-lapse"
-    ClipCategory.NORMAL -> "Drive"
+    ClipCategory.PARKING -> tr("Parking event")
+    ClipCategory.PHOTO -> tr("Photo")
+    ClipCategory.LAPSE -> tr("Time-lapse")
+    ClipCategory.NORMAL -> tr("Drive")
 }

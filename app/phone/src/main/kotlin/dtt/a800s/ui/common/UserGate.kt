@@ -8,6 +8,7 @@ import androidx.biometric.compose.rememberAuthenticationLauncher
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.haptics.rememberHaptics
 import java.util.concurrent.atomic.AtomicReference
@@ -95,7 +96,7 @@ fun rememberUserGate(policy: GatePolicy = GatePolicy.app): UserGate {
 }
 
 private fun request(reason: String): AuthenticationRequest =
-    AuthenticationRequest.biometricRequest("Confirm it's you", AuthenticationRequest.Biometric.Fallback.DeviceCredential) {
+    AuthenticationRequest.biometricRequest(tr("Confirm it's you"), AuthenticationRequest.Biometric.Fallback.DeviceCredential) {
         setMinStrength(
             if (Build.VERSION.SDK_INT >= 30) AuthenticationRequest.Biometric.Strength.Class3()
             else AuthenticationRequest.Biometric.Strength.Class2,

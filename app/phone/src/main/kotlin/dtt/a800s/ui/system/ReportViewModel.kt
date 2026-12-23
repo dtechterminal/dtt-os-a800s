@@ -7,6 +7,8 @@ import dtt.a800s.camera.logic.ProblemReport
 import dtt.a800s.camera.logic.ReportKind
 import dtt.a800s.diag.AppLog
 import dtt.a800s.diag.ReportSource
+import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trError
 import dtt.a800s.ui.haptics.HapticEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -84,7 +86,7 @@ class ReportViewModel(
             } catch (e: Throwable) {
                 // UnsatisfiedLinkError included: without the redaction rules nothing may be shared.
                 AppLog.e(TAG, "report failed", e)
-                Phase.Failed("Could not put the report together: ${e.javaClass.simpleName}")
+                Phase.Failed(tr("Could not put the report together: {0}", e.javaClass.simpleName))
             }
             _state.update { it.copy(phase = phase) }
             _outcomes.tryEmit(if (phase is Phase.Preview) HapticEvent.Success else HapticEvent.Error)
@@ -99,7 +101,7 @@ class ReportViewModel(
 
     fun save() = preview { r, name ->
         val where = source.saveToDownloads(r, name)
-        _state.update { it.copy(note = "Saved to $where. Attach it to the issue.") }
+        _state.update { it.copy(note = tr("Saved to {0}. Attach it to the issue.", where)) }
         _outcomes.tryEmit(HapticEvent.Success)
     }
 
@@ -117,7 +119,7 @@ class ReportViewModel(
                 throw e
             } catch (e: Exception) {
                 AppLog.w(TAG, "report action failed", e)
-                _state.update { it.copy(note = "That did not work: ${e.message ?: e.javaClass.simpleName}") }
+                _state.update { it.copy(note = tr("That did not work: {0}", e.message?.let(::trError) ?: e.javaClass.simpleName)) }
                 _outcomes.tryEmit(HapticEvent.Error)
             }
         }

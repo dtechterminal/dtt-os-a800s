@@ -2,6 +2,9 @@ package dtt.a800s.i18n
 
 import org.testng.annotations.AfterMethod
 import org.testng.annotations.Test
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.test.assertEquals
 
 @Test(singleThreaded = true)
@@ -30,5 +33,36 @@ class TrTest {
     @Test
     fun aTagFindsItsLanguage() {
         assertEquals(listOf("pt", "ru", "en", "fa"), listOf("pt-PT", "ru", "de-DE", "fa_IR").map(I18n::match))
+    }
+
+    @Test
+    fun thePhonesFirstKnownLanguageIsTaken() {
+        assertEquals("hi", I18n.firstOf(listOf("ta-IN", "hi-IN", "en-IN")))
+        assertEquals("en", I18n.firstOf(listOf("de-DE")))
+        assertEquals("en", I18n.firstOf(emptyList()))
+    }
+
+    @Test
+    fun datesAndNumbersFollowTheTexts() {
+        fun of(lang: String, vararg phone: String) = I18n.localeFor(lang, phone.map(Locale::forLanguageTag))
+        // The phone's own locale for the language, also when another one is first.
+        assertEquals("en-GB", of("en", "en-GB").toLanguageTag())
+        assertEquals("hi-IN", of("hi", "hi", "en-US", "hi-IN").toLanguageTag())
+        // A language the phone doesn't speak, in the phone's region; no region known.
+        assertEquals("ru-IN", of("ru", "en-IN").toLanguageTag())
+        assertEquals("es", of("es", "en").toLanguageTag())
+        // Persian words with the digits the camera and the clip names use.
+        val day = LocalDate.of(2026, 12, 3).format(DateTimeFormatter.ofPattern("d MMM", of("fa", "fa-IR")))
+        assertEquals("3 دسامبر", day)
+        assertEquals("1.5", String.format(of("fa", "fa-IR"), "%.1f", 1.5).replace('\u066B', '.'))
+    }
+
+    @Test
+    fun theCamerasWordsAreLookedUp() {
+        I18n.set("es", mapOf("no SD card" to "no hay tarjeta SD"))
+        assertEquals("storage: no hay tarjeta SD", trError("storage: no SD card"))
+        assertEquals("no hay tarjeta SD", trError("no SD card"))
+        assertEquals("sd_error: something new", trError("sd_error: something new"))
+        assertEquals("Kept", trOf(trKey("Kept")))
     }
 }

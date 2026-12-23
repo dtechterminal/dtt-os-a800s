@@ -77,6 +77,8 @@ android {
         sourceCompatibility = v
         targetCompatibility = v
     }
+    // The language can be chosen in the app: a bundle must carry all of them.
+    bundle { language { enableSplit = false } }
     buildFeatures {
         compose = true
         buildConfig = true
@@ -205,6 +207,12 @@ dependencies {
 tasks.register("testDebugUnitTest") {
     group = "verification"
     description = "Unit tests of the full flavour (the live flavour runs the same code)."
-    dependsOn("testFullDebugUnitTest")
+    dependsOn("testFullDebugUnitTest", "checkTexts")
+}
+// The keys of tr() and trn(), and the translations in assets/i18n (README "Languages").
+tasks.register<Exec>("checkTexts") {
+    group = "verification"
+    description = "Checks the texts to translate and their translations."
+    commandLine("python3", rootProject.file("../tools/i18n/extract.py").path, "--check")
 }
 tasks.named("lint") { dependsOn("lintLiveDebug") }

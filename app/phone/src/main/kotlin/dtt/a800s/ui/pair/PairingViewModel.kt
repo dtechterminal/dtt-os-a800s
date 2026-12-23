@@ -26,6 +26,9 @@ import dtt.a800s.connection.JoinedLink
 import dtt.a800s.connection.LinkException
 import dtt.a800s.data.PairedCamera
 import dtt.a800s.data.PairingStore
+import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trError
+import dtt.a800s.i18n.trn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -124,13 +127,13 @@ class PairingViewModel(
     fun onScanned(text: String): Boolean {
         if (_step.value !is PairStep.Scan || job?.isActive == true) return false
         if (!PairingQr.isDtt(text)) {
-            _step.value = PairStep.Scan("That QR code isn't from a DTT camera. Scan the code on the camera display.")
+            _step.value = PairStep.Scan(tr("That QR code isn't from a DTT camera. Scan the code on the camera display."))
             return false
         }
         val qr = try {
             PairingQr.parse(text)
         } catch (_: PairingQrException) {
-            _step.value = PairStep.Scan("That pairing code is damaged or from a newer camera. Try again, or enter the code instead.")
+            _step.value = PairStep.Scan(tr("That pairing code is damaged or from a newer camera. Try again, or enter the code instead."))
             return false
         }
         job = viewModelScope.launch { pairByQr(text, qr) }
@@ -141,14 +144,14 @@ class PairingViewModel(
         _step.value = PairStep.Finding(exact = true)
         val a = associate(AssociationTarget.Exact(qr.ssid, qr.bssid)) { e ->
             when (e.reason) {
-                LinkException.Reason.CANCELLED -> PairStep.Intro("No camera chosen. Scan the code again to retry.")
-                LinkException.Reason.NOT_FOUND -> PairStep.Failed("Camera not found", "The camera in the QR code isn't nearby. Make sure it is on and still shows the code.")
-                else -> PairStep.Failed("Couldn't start pairing", e.message ?: e.reason.name)
+                LinkException.Reason.CANCELLED -> PairStep.Intro(tr("No camera chosen. Scan the code again to retry."))
+                LinkException.Reason.NOT_FOUND -> PairStep.Failed(tr("Camera not found"), tr("The camera in the QR code isn't nearby. Make sure it is on and still shows the code."))
+                else -> PairStep.Failed(tr("Couldn't start pairing"), e.message ?: e.reason.name)
             }
         } ?: return
         // CDM was asked for exactly this BSSID; refuse anything else (API §3.2 step 3).
         if (!PairingRules.bssidMatches(qr.bssid, a.bssid)) {
-            fail("This isn't the camera you scanned", "Android chose a different network. Nothing was saved.")
+            fail(tr("This isn't the camera you scanned"), tr("Android chose a different network. Nothing was saved."))
             return
         }
         _step.value = PairStep.Joining(qr.ssid)
@@ -162,16 +165,16 @@ class PairingViewModel(
                 // The secret in the scanned code no longer matches: the camera shows a new one.
                 ErrorCodes.BAD_SIGNATURE -> {
                     dropLink()
-                    _step.value = PairStep.Scan("The camera now shows a new QR code. Scan it again.")
+                    _step.value = PairStep.Scan(tr("The camera now shows a new QR code. Scan it again."))
                 }
                 else -> failFor(e)
             }
         } catch (e: LinkException) {
-            fail("Couldn't connect to ${qr.ssid}", e.message ?: e.reason.name)
+            fail(tr("Couldn't connect to {0}", qr.ssid), e.message ?: e.reason.name)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            fail("Pairing failed", e.message ?: e.javaClass.simpleName)
+            fail(tr("Pairing failed"), e.message ?: e.javaClass.simpleName)
         }
     }
 
@@ -181,12 +184,12 @@ class PairingViewModel(
         if (current.busy) return
         val code = PairingRules.normalizeCode(input)
         if (!PairingRules.isCompleteCode(code)) {
-            _step.value = current.copy(error = "Enter all ${PairingRules.CODE_LENGTH} digits")
+            _step.value = current.copy(error = tr("Enter all {0} digits", PairingRules.CODE_LENGTH))
             return
         }
         val passphrase = passphraseInput.trim()
         if (current.needsPassphrase && !PairingRules.isPassphrase(passphrase)) {
-            _step.value = current.copy(error = "Enter the Wi-Fi passphrase the camera shows (8 to 63 characters)")
+            _step.value = current.copy(error = tr("Enter the Wi-Fi passphrase the camera shows (8 to 63 characters)"))
             return
         }
         _step.value = current.copy(busy = true, error = null)
@@ -198,20 +201,20 @@ class PairingViewModel(
         try {
             var a = association
             if (joined == null || a == null) {
-                _step.value = current.copy(progress = "Looking for the camera. Choose it when Android asks.")
+                _step.value = current.copy(progress = tr("Looking for the camera. Choose it when Android asks."))
                 a = associate(AssociationTarget.AnyDtt) { e ->
                     when (e.reason) {
-                        LinkException.Reason.CANCELLED -> form.copy(busy = false, error = "No camera chosen. Try again and choose the camera.")
-                        LinkException.Reason.NOT_FOUND -> PairStep.Failed("Camera not found", "Make sure the camera is on and showing a pairing code, then try again.")
-                        else -> PairStep.Failed("Couldn't start pairing", e.message ?: e.reason.name)
+                        LinkException.Reason.CANCELLED -> form.copy(busy = false, error = tr("No camera chosen. Try again and choose the camera."))
+                        LinkException.Reason.NOT_FOUND -> PairStep.Failed(tr("Camera not found"), tr("Make sure the camera is on and showing a pairing code, then try again."))
+                        else -> PairStep.Failed(tr("Couldn't start pairing"), e.message ?: e.reason.name)
                     }
                 } ?: return
                 if (!PairingRules.cdmMatches(a.ssid)) {
-                    fail("Not a DTT camera", "${a.ssid} is not an A800S network.")
+                    fail(tr("Not a DTT camera"), tr("{0} is not an A800S network.", a.ssid))
                     return
                 }
                 current = current.copy(ssid = a.ssid)
-                _step.value = current.copy(progress = "Connecting to ${a.ssid}…")
+                _step.value = current.copy(progress = tr("Connecting to {0}…", a.ssid))
                 // The typed path doesn't know the security type: WPA2 also reaches a WPA3 transition hotspot.
                 val hello = try {
                     joinAndCheck(a, passphrase, HotspotSecurity.WPA2_PSK, expectCameraId = null)
@@ -220,7 +223,7 @@ class PairingViewModel(
                     discardCreated()
                     _step.value = form.copy(
                         ssid = a.ssid, busy = false,
-                        error = "Couldn't join ${a.ssid}. Check the Wi-Fi passphrase on the camera display.",
+                        error = tr("Couldn't join {0}. Check the Wi-Fi passphrase on the camera display.", a.ssid),
                     )
                     return
                 } ?: return
@@ -239,16 +242,16 @@ class PairingViewModel(
                         ?: (current.attemptsLeft - 1)
                     _step.value = current.copy(
                         attemptsLeft = left, busy = false, progress = null,
-                        error = "That code didn't match. The camera now shows a new code. $left ${if (left == 1) "try" else "tries"} left.",
+                        error = trn(left, "That code didn't match. The camera now shows a new code. {0} try left.", "That code didn't match. The camera now shows a new code. {0} tries left."),
                     )
                 }
-                ErrorCodes.RATE_LIMITED -> _step.value = current.copy(busy = false, progress = null, error = "Wait a second and try again.")
+                ErrorCodes.RATE_LIMITED -> _step.value = current.copy(busy = false, progress = null, error = tr("Wait a second and try again."))
                 else -> failFor(e)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            fail("Pairing failed", e.message ?: e.javaClass.simpleName)
+            fail(tr("Pairing failed"), e.message?.let(::trError) ?: e.javaClass.simpleName)
         }
     }
 
@@ -287,11 +290,11 @@ class PairingViewModel(
         repo.bind(LinkBinding(j.networkHandle))
         val hello = repo.hello()
         if (expectCameraId != null && !hello.cameraId.equals(expectCameraId, ignoreCase = true)) {
-            fail("This isn't the camera you scanned", "The camera on this network has a different id. Nothing was saved.")
+            fail(tr("This isn't the camera you scanned"), tr("The camera on this network has a different id. Nothing was saved."))
             return null
         }
         if (hello.pairing.state != PairingWindowState.OPEN) {
-            fail("Pairing is closed", "Press Pair phone on the camera (or hold its Wi-Fi button for 3 seconds) until it shows a code, then try again.")
+            fail(tr("Pairing is closed"), tr("Press Pair phone on the camera (or hold its Wi-Fi button for 3 seconds) until it shows a code, then try again."))
             return null
         }
         return hello
@@ -301,7 +304,7 @@ class PairingViewModel(
     private fun bundleMatches(bundle: PairingBundle, a: Association, expectCameraId: String?): Boolean {
         val ok = PairingRules.bssidMatches(a.bssid, bundle.bssid) && bundle.ssid == a.ssid &&
             (expectCameraId == null || bundle.cameraId.equals(expectCameraId, ignoreCase = true))
-        if (!ok) fail("This isn't the camera you chose", "The camera reported a different network or id. Nothing was saved.")
+        if (!ok) fail(tr("This isn't the camera you chose"), tr("The camera reported a different network or id. Nothing was saved."))
         return ok
     }
 
@@ -318,7 +321,7 @@ class PairingViewModel(
                 Confirmation.Approved -> break
                 is Confirmation.Pending -> {
                     if (++polls > MAX_POLLS) {
-                        fail("Nobody approved", "The camera didn't say yes in time. Nothing was saved.")
+                        fail(tr("Nobody approved"), tr("The camera didn't say yes in time. Nothing was saved."))
                         return
                     }
                     _step.value = PairStep.Approval(bundle.cameraName, bundle.checkCode, c.expiresInS)
@@ -363,13 +366,13 @@ class PairingViewModel(
     }
 
     private fun failFor(e: CameraApiException) = when (e.code) {
-        ErrorCodes.TOO_MANY_ATTEMPTS -> fail("Too many wrong codes", "The camera closed pairing. Press Pair phone on the camera to start again.")
-        ErrorCodes.PAIRING_CLOSED -> fail("Pairing is closed", "The code expired or the camera left pairing. Press Pair phone on the camera to start again.")
-        ErrorCodes.APPROVAL_PENDING -> fail("The camera is busy", "Another phone is waiting for the camera's Approve button. Try again in a minute.")
-        ErrorCodes.PAIRING_DENIED -> fail("Not allowed", "Someone pressed Deny on the camera. Nothing was saved.")
-        ErrorCodes.APPROVAL_TIMEOUT -> fail("Nobody approved", "Press Approve on the camera within a minute. Start pairing again on the camera.")
-        ErrorCodes.RATE_LIMITED -> fail("Too many tries", "Wait a minute, then try again.")
-        else -> fail("Pairing failed", e.message ?: e.code)
+        ErrorCodes.TOO_MANY_ATTEMPTS -> fail(tr("Too many wrong codes"), tr("The camera closed pairing. Press Pair phone on the camera to start again."))
+        ErrorCodes.PAIRING_CLOSED -> fail(tr("Pairing is closed"), tr("The code expired or the camera left pairing. Press Pair phone on the camera to start again."))
+        ErrorCodes.APPROVAL_PENDING -> fail(tr("The camera is busy"), tr("Another phone is waiting for the camera's Approve button. Try again in a minute."))
+        ErrorCodes.PAIRING_DENIED -> fail(tr("Not allowed"), tr("Someone pressed Deny on the camera. Nothing was saved."))
+        ErrorCodes.APPROVAL_TIMEOUT -> fail(tr("Nobody approved"), tr("Press Approve on the camera within a minute. Start pairing again on the camera."))
+        ErrorCodes.RATE_LIMITED -> fail(tr("Too many tries"), tr("Wait a minute, then try again."))
+        else -> fail(tr("Pairing failed"), e.message?.let(::trError) ?: e.code)
     }
 
     fun retry() {

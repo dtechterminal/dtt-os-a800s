@@ -168,6 +168,59 @@ CARGO_TARGET_DIR=/tmp/dtt-host cargo build -p camweb -p recorderd               
 ./gradlew :core-bridge:testDebugUnitTest -Pdtt.core.hostLibDir=/tmp/dtt-host/debug -Pdtt.camweb.bin=/tmp/dtt-host/debug/camweb -Pdtt.recorderd.bin=/tmp/dtt-host/debug/recorderd
 ```
 
+## Languages
+
+The app speaks English, Hindi, Spanish, Portuguese (Brazil), Russian, Turkish, Polish and Persian,
+as far as each is translated; a text without a translation stays English. It follows the phone's
+language, or the one chosen in Settings › This app › Language. On Android 13 and later that choice
+is Android's own per-app language, so the phone's settings show the same one; before that the app
+keeps it itself (`i18n/AppLanguage.kt`). A change starts the screens again and renews what is shown
+outside them: the link's notification, the notification channels, the widget, Android Auto and,
+where the camera has the voice, its spoken warnings. The car app `dtt.a800s.live` takes the
+language from the full app when its car session starts.
+
+**In the code** the English text is the key (`camera/…/i18n/Tr.kt`):
+
+| | |
+|---|---|
+| `tr("Format card")`, `tr("{0} of {1} clips", a, b)` | a text, with what goes in it |
+| `trn(n, "{0} clip", "{0} clips")` | a text that counts; `{0}` is the number, `{1}` … the rest |
+| `trKey("Events")` and later `trOf(key)` | a literal in a place that is made before the language is set: an enum's constructor |
+| `trOf(text)`, `trError(message)` | the camera's own English (errors, heat steps), listed in `i18n/camera.txt` |
+| `cameraText(text)` | the names, options and help of the camera's settings |
+
+Write whole sentences, not pieces joined with `+`: other languages order them differently. Only
+literals, and never in a top-level `val` or a `const`: it would keep the language it was made in.
+Don't compare translated texts. Units (km/h, MB, °C) are not translated. Dates and numbers use
+`Locale.getDefault()`, which the app sets with the language, in the phone's region. Clip names, the
+stamp on the video and everything sent to the camera or to GitHub stay in English.
+
+Persian runs from right to left. Layouts turn by themselves; what is drawn by hand uses
+`DrawScope.fromStart()` (`ui/common/Rtl.kt`), and what shows time (the player's bar, a clip's
+length) stays left to right. `Txt` keeps texts of only numbers and Latin names left to right. The
+digits are 0-9, as on the camera.
+
+**The texts.** `tools/i18n/extract.py` collects the keys into `i18n/keys/AREA.json`, one area per
+source folder, with the files that use each (`shared.json`: used in several areas). They are for
+translators and are not in the APK. A translation is
+`phone/src/main/assets/i18n/LANG/AREA.json`, `{"English": "translation"}`, with the same `{0}` …;
+a counting text has its key and its forms joined with `||`, in the order of `I18n.pluralForm`:
+two for es, pt, tr, hi and fa (one, other), three for ru and pl (one, few, many).
+
+```sh
+tools/i18n/extract.py               # after new or changed texts: write the keys, then check
+tools/i18n/extract.py --missing es  # what Spanish still lacks, by area
+```
+
+`./gradlew testDebugUnitTest` runs the check too (`checkTexts`, needs `python3`): a key that isn't
+a literal, a translation of a text the app doesn't have, other placeholders or a wrong number of
+plural forms fail it. Missing translations are only reported.
+
+**A new language**: its code and own name in `I18n.LANGUAGES`, its plural rule in `pluralForm`
+(and `RIGHT_TO_LEFT` if it is), the number of forms in `PLURALS` of `extract.py`, a line in
+`phone/src/main/res/xml/locales_config.xml`, and the tables in `assets/i18n/LANG/`. The few texts
+Android itself reads (the tile's and widget's names) are in `res/values-LANG/strings.xml`.
+
 ## Architecture
 
 ```
