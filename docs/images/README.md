@@ -4,7 +4,7 @@ Pictures used by the top-level README.
 
 | Path | What | Made by |
 |---|---|---|
-| `icon.svg`, `icon.png` | The app's launcher icon as a rounded square | Hand-copied from `app/phone/src/main/res/drawable/ic_launcher_foreground.xml` on `@color/launcher_background` (`#4355B9`); the PNG is `magick -background none -density 480 icon.svg -resize 256x256 -depth 8 icon.png` |
+| `icon.svg`, `icon.png` | The app's launcher icon as a rounded square | Same drawing as `ic_launcher_foreground.xml` on `ic_launcher_background.xml` (`app/phone/src/main/res/drawable`): the DTT mark of `shell/assets/logo/dtt-logo-paths.json` on a gradient. `camweb/web/icon.svg` is the same file; the PNG is a 256x256 render of the SVG |
 | `app/*-dark.png`, `app/*-light.png` | Phone app screenshots, dark and light | `tools/screenshots/app.sh` (below) |
 | `../../shell/screens/*.png` | The camera's own screen | The `shell` simulator: `cargo run -p shell --bin shell-sim -- shell/sim/screens.script shell/screens` (shell/README.md) |
 
