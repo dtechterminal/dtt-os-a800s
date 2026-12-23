@@ -39,7 +39,6 @@
  "Recent events": "رویدادهای اخیر",
  "Recording · connected": "در حال ضبط · متصل",
  "Removed from the camera": "از دوربین حذف شده",
- "Routes on offline maps": "مسیرها روی نقشهٔ آفلاین",
  "Still · {0} s · tap for live": "ثابت · {0} ثانیه · برای پخش زنده ضربه بزنید",
  "Tap for live view": "برای تصویر زنده ضربه بزنید",
  "The camera is too hot for pictures": "دوربین برای ارسال تصویر بیش از حد داغ است",
@@ -52,5 +51,6 @@
  "time synced": "ساعت همگام",
  "{0} sat||{0} sats": "{0} ماهواره||{0} ماهواره",
  "{0} this week": "{0} در این هفته",
- "{0} · {1} free": "{0} · {1} خالی"
+ "{0} · {1} free": "{0} · {1} خالی",
+ "Turn-by-turn on offline maps": "راهنمایی پیچ‌به‌پیچ روی نقشهٔ آفلاین"
 }

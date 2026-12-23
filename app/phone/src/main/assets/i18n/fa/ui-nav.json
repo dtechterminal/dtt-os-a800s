@@ -45,7 +45,6 @@
  "The camera does not have this map yet. Send it to the camera first.": "دوربین هنوز این نقشه را ندارد. اول آن را به دوربین بفرستید.",
  "The camera has no GPS position yet. A route starts where the camera is.": "دوربین هنوز موقعیت GPS ندارد. مسیر از جای دوربین شروع می‌شود.",
  "The camera has no memory card. Maps are kept on the card.": "دوربین کارت حافظه ندارد. نقشه‌ها روی کارت نگه داشته می‌شوند.",
- "The camera has the route. This camera's software does not guide along it yet: it shows no turns and says nothing.": "مسیر به دوربین رسیده است. نرم‌افزار این دوربین هنوز در مسیر راهنمایی نمی‌کند: نه پیچ‌ها را نشان می‌دهد و نه چیزی می‌گوید.",
  "The camera is checking the map…": "دوربین در حال بررسی نقشه است…",
  "The car and that place are on different maps. A route stays on one map.": "خودرو و آن مکان روی دو نقشهٔ جدا هستند. هر مسیر باید روی یک نقشه باشد.",
  "The car is moving: maps can be sent and removed when it stands still.": "خودرو در حرکت است: ارسال و حذف نقشه فقط وقتی ایستاده باشد ممکن است.",
@@ -68,5 +67,7 @@
  "{0} on this phone, {1} on the camera": "{0} در این گوشی، {1} روی دوربین",
  "{0} · map data of {1}": "{0} · دادهٔ نقشه از {1}",
  "{0} · on the camera": "{0} · روی دوربین",
- "{0} · {1} left": "{0} · {1} مانده"
+ "{0} · {1} left": "{0} · {1} مانده",
+ "The camera has the route and starts guiding when it has a GPS fix.": "مسیر به دوربین رسیده است و با پیدا شدن موقعیت GPS راهنمایی شروع می‌شود.",
+ "The camera cannot read the map for this route, so it does not guide. Check the card, or send the map again.": "دوربین نمی‌تواند نقشهٔ این مسیر را بخواند، برای همین راهنمایی نمی‌کند. کارت را بررسی کنید یا نقشه را دوباره بفرستید."
 }

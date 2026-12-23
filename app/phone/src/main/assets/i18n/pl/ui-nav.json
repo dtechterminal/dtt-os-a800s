@@ -45,7 +45,6 @@
  "The camera does not have this map yet. Send it to the camera first.": "Kamera nie ma jeszcze tej mapy. Najpierw wyślij ją do kamery.",
  "The camera has no GPS position yet. A route starts where the camera is.": "Kamera nie ma jeszcze pozycji GPS. Trasa zaczyna się tam, gdzie jest kamera.",
  "The camera has no memory card. Maps are kept on the card.": "W kamerze nie ma karty pamięci. Mapy są przechowywane na karcie.",
- "The camera has the route. This camera's software does not guide along it yet: it shows no turns and says nothing.": "Kamera ma trasę. Oprogramowanie tej kamery jeszcze po niej nie prowadzi: nie pokazuje skrętów i nic nie mówi.",
  "The camera is checking the map…": "Kamera sprawdza mapę…",
  "The car and that place are on different maps. A route stays on one map.": "Auto i to miejsce są na różnych mapach. Trasa musi się mieścić na jednej mapie.",
  "The car is moving: maps can be sent and removed when it stands still.": "Auto jedzie: mapy można wysyłać i usuwać na postoju.",
@@ -68,5 +67,7 @@
  "{0} on this phone, {1} on the camera": "{0} w tym telefonie, {1} w kamerze",
  "{0} · map data of {1}": "{0} · dane mapy z {1}",
  "{0} · on the camera": "{0} · w kamerze",
- "{0} · {1} left": "Pozostało {0} · {1}"
+ "{0} · {1} left": "Pozostało {0} · {1}",
+ "The camera has the route and starts guiding when it has a GPS fix.": "Kamera ma trasę i zacznie prowadzić, gdy złapie sygnał GPS.",
+ "The camera cannot read the map for this route, so it does not guide. Check the card, or send the map again.": "Kamera nie może odczytać mapy dla tej trasy, więc nie prowadzi. Sprawdź kartę albo wyślij mapę jeszcze raz."
 }

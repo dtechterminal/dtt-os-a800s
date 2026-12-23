@@ -45,7 +45,6 @@
  "The camera does not have this map yet. Send it to the camera first.": "Bu harita henüz kamerada yok. Önce kameraya gönderin.",
  "The camera has no GPS position yet. A route starts where the camera is.": "Kamera henüz GPS konumu almadı. Rota kameranın bulunduğu yerden başlar.",
  "The camera has no memory card. Maps are kept on the card.": "Kamerada SD kart yok. Haritalar kartta saklanır.",
- "The camera has the route. This camera's software does not guide along it yet: it shows no turns and says nothing.": "Rota kamerada. Bu kameranın yazılımı henüz rotada yol göstermiyor: dönüşleri göstermez ve sesli bilgi vermez.",
  "The camera is checking the map…": "Kamera haritayı kontrol ediyor…",
  "The car and that place are on different maps. A route stays on one map.": "Araç ve o yer farklı haritalarda. Rota tek bir harita içinde kalır.",
  "The car is moving: maps can be sent and removed when it stands still.": "Araç hareket halinde: haritalar araç durunca gönderilip kaldırılabilir.",
@@ -68,5 +67,7 @@
  "{0} on this phone, {1} on the camera": "Bu telefonda {0}, kamerada {1}",
  "{0} · map data of {1}": "{0} · harita verisi: {1}",
  "{0} · on the camera": "{0} · kamerada",
- "{0} · {1} left": "{0} · {1} kaldı"
+ "{0} · {1} left": "{0} · {1} kaldı",
+ "The camera has the route and starts guiding when it has a GPS fix.": "Rota kamerada. GPS konumu alınınca kamera yol göstermeye başlar.",
+ "The camera cannot read the map for this route, so it does not guide. Check the card, or send the map again.": "Kamera bu rotanın haritasını okuyamıyor, bu yüzden yol göstermiyor. Kartı kontrol edin veya haritayı yeniden gönderin."
 }

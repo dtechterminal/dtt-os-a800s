@@ -45,7 +45,6 @@
  "The camera does not have this map yet. Send it to the camera first.": "В регистраторе ещё нет этой карты. Сначала отправьте её.",
  "The camera has no GPS position yet. A route starts where the camera is.": "У регистратора пока нет координат GPS. Маршрут начинается там, где он находится.",
  "The camera has no memory card. Maps are kept on the card.": "В регистраторе нет карты памяти. Навигационные карты хранятся на ней.",
- "The camera has the route. This camera's software does not guide along it yet: it shows no turns and says nothing.": "Маршрут в регистраторе. ПО этого регистратора пока не умеет вести по нему: повороты не показываются и не озвучиваются.",
  "The camera is checking the map…": "Регистратор проверяет карту…",
  "The car and that place are on different maps. A route stays on one map.": "Машина и это место на разных картах. Маршрут строится только в пределах одной карты.",
  "The car is moving: maps can be sent and removed when it stands still.": "Машина едет: отправлять и удалять карты можно, когда она стоит.",
@@ -68,5 +67,7 @@
  "{0} on this phone, {1} on the camera": "{0} на этом телефоне, {1} в регистраторе",
  "{0} · map data of {1}": "{0} · данные карты от {1}",
  "{0} · on the camera": "{0} · в регистраторе",
- "{0} · {1} left": "Осталось {0} · {1}"
+ "{0} · {1} left": "Осталось {0} · {1}",
+ "The camera has the route and starts guiding when it has a GPS fix.": "Маршрут в регистраторе. Он начнёт вести, когда поймает сигнал GPS.",
+ "The camera cannot read the map for this route, so it does not guide. Check the card, or send the map again.": "Регистратор не может прочитать карту для этого маршрута и поэтому не ведёт по нему. Проверьте карту памяти или отправьте карту ещё раз."
 }
