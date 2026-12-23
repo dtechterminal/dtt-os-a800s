@@ -82,7 +82,10 @@ fn a_stalled_engine_makes_the_feeds_drop_whole_gops_low_resolution_first() {
     // machine needs to make frames for that...
     let t = Instant::now();
     while QUEUE_DROPS.snapshot()[slot(StreamId::FRONT_MAIN)].1 == 0 {
-        assert!(t.elapsed() < Duration::from_secs(60), "the queue never filled");
+        assert!(
+            t.elapsed() < Duration::from_secs(60),
+            "the queue never filled"
+        );
         std::thread::sleep(Duration::from_millis(1));
     }
     // ... and then stalls 250 ms out of every 300 ms.
