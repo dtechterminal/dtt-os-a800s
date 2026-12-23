@@ -24,6 +24,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.testng.annotations.AfterMethod
@@ -89,6 +90,7 @@ class ViewerPlaceTest {
         var now = T0
         val log = GrowingLog(rig, now0 - 1_200, now0)
         val trips = TripsRepository(log, Steady(rig.manager), backgroundScope, clock = { now })
+        runCurrent() // its look at the connection, which drops what is known, comes before the first read
         assertEquals(1, trips.trips().size)
 
         // Half an hour later, driving on: an impact clip of the last minute. The logs can't be read again.
@@ -123,6 +125,7 @@ class ViewerPlaceTest {
         var now = T0
         val log = GrowingLog(rig, end - 1_200, end)
         val trips = TripsRepository(log, Steady(rig.manager), backgroundScope, clock = { now })
+        runCurrent() // its look at the connection, which drops what is known, comes before the first read
         // Parking mode after the drive, the GPS off: where the drive ended.
         assertEquals(true, trips.placeOf(T0.epochSecond - 600, T0.epochSecond - 570, parked = true)?.parked)
         assertNull(trips.placeOf(T0.epochSecond - 600, T0.epochSecond - 570, parked = false), "no fix since: nobody knows")
