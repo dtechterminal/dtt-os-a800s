@@ -20,6 +20,8 @@ import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Offline
 import dtt.a800s.connection.OfflineNote
+import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trn
 import dtt.a800s.ui.common.BigNumber
 import dtt.a800s.ui.common.CardGroup
 import dtt.a800s.ui.common.ConnectingNote
@@ -73,9 +75,9 @@ class TripViewModel(private val startS: Long, private val repo: TripsRepository,
     private suspend fun load() {
         val next = try {
             val t = repo.trips().firstOrNull { it.start.epochSecond == startS }
-            TripUi(t, loading = false, message = if (t == null) "This trip is no longer in the camera's GPS logs" else null)
+            TripUi(t, loading = false, message = if (t == null) tr("This trip is no longer in the camera's GPS logs") else null)
         } catch (e: CameraApiException) {
-            TripUi(null, loading = false, message = "Couldn't read GPS logs (${e.code})")
+            TripUi(null, loading = false, message = tr("Couldn't read GPS logs ({0})", e.code))
         }
         _ui.value = next
     }
@@ -89,21 +91,22 @@ fun TripScreen(vm: TripViewModel, onBack: () -> Unit) {
     val zone = ZoneId.systemDefault()
     val map = remember(t) { t?.let(TripMaps::trip) }
     MapSheetScreen(
-        title = t?.let { "${it.from} → ${it.to}" } ?: "Trip",
+        title = t?.let { "${it.from} → ${it.to}" } ?: tr("Trip"),
         onBack = onBack,
         mapFraction = 0.5f,
         map = { modifier, fit, attribution ->
             if (map != null && t != null) {
                 TrackMap(
-                    map, "Route from ${t.from} to ${t.to}, ${Format.km(t.distanceM)}" + (t.hardBrakes?.let { ", $it hard brakes marked" } ?: ""),
+                    map, t.hardBrakes?.let { trn(it, "Route from {1} to {2}, {3}, {0} hard brake marked", "Route from {1} to {2}, {3}, {0} hard brakes marked", t.from, t.to, Format.km(t.distanceM)) }
+                        ?: tr("Route from {0} to {1}, {2}", t.from, t.to, Format.km(t.distanceM)),
                     modifier, fitPadding = fit, attributionPadding = attribution,
                 )
             }
         },
     ) {
-        ui.offline?.let { OfflineCard(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), extra = if (t != null) "This trip is from the last time the phone read the camera's GPS logs." else null) }
+        ui.offline?.let { OfflineCard(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), extra = if (t != null) tr("This trip is from the last time the phone read the camera's GPS logs.") else null) }
         if (ui.connecting) ConnectingNote()
-        else if (ui.loading && t == null && ui.offline == null) ConnectingNote(text = "Reading the camera's GPS logs…")
+        else if (ui.loading && t == null && ui.offline == null) ConnectingNote(text = tr("Reading the camera's GPS logs…"))
         ui.message?.let { Text(it, Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         if (t != null) {
             Text(
@@ -115,25 +118,27 @@ fun TripScreen(vm: TripViewModel, onBack: () -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                BigNumber(Format.km(t.distanceM), "Driven")
-                BigNumber(Format.minutes(t.durationS), "Time")
-                BigNumber(if (t.durationS > 0) "${(t.distanceM / t.durationS * 3.6).roundToInt()} km/h" else "–", "Average")
-                BigNumber(t.hardBrakes?.toString() ?: "–", "Hard brakes")
+                BigNumber(Format.km(t.distanceM), tr("Driven"))
+                BigNumber(Format.minutes(t.durationS), tr("Time"))
+                BigNumber(if (t.durationS > 0) "${(t.distanceM / t.durationS * 3.6).roundToInt()} km/h" else "–", tr("Average"))
+                BigNumber(t.hardBrakes?.toString() ?: "–", tr("Hard brakes"))
             }
             if (t.brakePoints.isNotEmpty()) {
-                SectionTitle("Hard braking")
+                SectionTitle(tr("Hard braking"))
                 CardGroup {
                     t.brakePoints.forEach { p ->
                         InfoRow(
                             DttIcons.Bolt, Format.time(java.time.Instant.ofEpochSecond(p.t), zone),
-                            (p.speed?.let { "From ${it.roundToInt()} km/h · " } ?: "") + Trips.formatLatLon(p.lat, p.lon),
+                            listOfNotNull(p.speed?.let { tr("From {0} km/h", it.roundToInt()) }, Trips.formatLatLon(p.lat, p.lon)).joinToString(" · "),
                         )
                     }
                 }
             }
             Text(
-                "Worked out on this phone from the camera's GPS logs. The ring marks the start, the filled dot the end." +
-                    if (t.hardBrakes == null) " Hard brakes need the logs' speed, which this camera doesn't give in a known unit yet." else "",
+                listOfNotNull(
+                    tr("Worked out on this phone from the camera's GPS logs. The ring marks the start, the filled dot the end."),
+                    if (t.hardBrakes == null) tr("Hard brakes need the logs' speed, which this camera doesn't give in a known unit yet.") else null,
+                ).joinToString(" "),
                 Modifier.padding(20.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }

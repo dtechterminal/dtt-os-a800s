@@ -75,12 +75,15 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.R
 import dtt.a800s.connection.WifiSharingWords
 import dtt.a800s.camera.fake.FakeCameraRepository
 import dtt.a800s.camera.logic.PairingRules
+import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trn
 import dtt.a800s.ui.common.BigButton
 import dtt.a800s.ui.common.BlobShapes
 import dtt.a800s.ui.common.BlobTone
@@ -119,14 +122,14 @@ fun PairScreen(vm: PairingViewModel, ui: PendingAssociationUi, fake: FakeCameraR
             is PairStep.Intro -> Intro(s, fake, lanDenied, vm.keepsOtherWifi, onScan = { lan(vm::scan) }, onCode = { lan(vm::enterCodeInstead) })
             is PairStep.Scan -> Scan(s, fake, onText = { if (vm.onScanned(it)) haptics.perform(HapticEvent.Success) }, onCode = vm::enterCodeInstead, onCancel = vm::cancel)
             is PairStep.Finding -> Waiting(
-                "Looking for your camera",
-                if (s.exact) "Allow the connection when Android asks." else "Choose it when Android asks. Only cameras named DTT-A800S are shown.",
+                tr("Looking for your camera"),
+                if (s.exact) tr("Allow the connection when Android asks.") else tr("Choose it when Android asks. Only cameras named DTT-A800S are shown."),
             )
-            is PairStep.Joining -> Waiting("Connecting to ${s.ssid}", "This takes a few seconds.")
+            is PairStep.Joining -> Waiting(tr("Connecting to {0}", s.ssid), tr("This takes a few seconds."))
             is PairStep.EnterCode -> EnterCode(s, fake, vm::submitCode, vm::cancel, onKey = { haptics.perform(HapticEvent.Key) })
             is PairStep.Approval -> Approval(s, fake, vm::cancel)
             is PairStep.Done -> Done(s, vm.keepsOtherWifi, onDone)
-            is PairStep.Failed -> Page(top = 24.dp, bottom = { BigButton("Try again", vm::retry) }) {
+            is PairStep.Failed -> Page(top = 24.dp, bottom = { BigButton(tr("Try again"), vm::retry) }) {
                 Hero(spinning = false)
                 CenterTitle(s.title)
                 CenterText(s.message)
@@ -165,7 +168,7 @@ private fun Page(top: androidx.compose.ui.unit.Dp, onBack: (() -> Unit)? = null,
             Column {
                 if (onBack != null) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = rememberHaptics().onClick(action = onBack), modifier = Modifier.size(48.dp)) { Icon(BoardIcons.Back, contentDescription = "Back", modifier = Modifier.size(22.dp)) }
+                        IconButton(onClick = rememberHaptics().onClick(action = onBack), modifier = Modifier.size(48.dp)) { Icon(BoardIcons.Back, contentDescription = tr("Back"), modifier = Modifier.size(22.dp)) }
                     }
                 }
                 Column(Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = top), verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
@@ -186,9 +189,9 @@ private fun Hero(spinning: Boolean, paired: Boolean = false) {
     Box(Modifier.fillMaxWidth().height(196.dp), contentAlignment = Alignment.Center) {
         if (!paired) {
             Box(Modifier.size(184.dp).rotate(angle).clip(BlobShapes.Cookie).background(MaterialTheme.colorScheme.primaryContainer)
-                .semantics { if (spinning) contentDescription = "Looking for the camera" })
+                .semantics { if (spinning) contentDescription = tr("Looking for the camera") })
         }
-        Image(painterResource(R.drawable.art_dashcam), contentDescription = "The A800S dash cam", modifier = Modifier.width(214.dp).aspectRatio(320f / 214f))
+        Image(painterResource(R.drawable.art_dashcam), contentDescription = tr("The A800S dash cam"), modifier = Modifier.width(214.dp).aspectRatio(320f / 214f))
         if (paired) {
             // PairDone: a green cookie with a tick, 62 dp right of centre, 4 dp from the top.
             Box(
@@ -237,31 +240,31 @@ private fun Intro(s: PairStep.Intro, fake: FakeCameraRepository?, lanDenied: Boo
     Page(
         top = 24.dp,
         bottom = {
-            BigButton("Scan the QR code", onScan, icon = BoardIcons.Photo)
-            TextLink("Enter the code instead", onCode)
+            BigButton(tr("Scan the QR code"), onScan, icon = BoardIcons.Photo)
+            TextLink(tr("Enter the code instead"), onCode)
         },
     ) {
         Hero(spinning = false)
-        CenterTitle("Pair your A800S")
-        CenterText(s.reset ?: "Turn the camera on. Pairing happens once, over the camera's own Wi-Fi. No account, and nothing leaves the car.", Modifier.padding(bottom = 6.dp))
+        CenterTitle(tr("Pair your A800S"))
+        CenterText(s.reset ?: tr("Turn the camera on. Pairing happens once, over the camera's own Wi-Fi. No account, and nothing leaves the car."), Modifier.padding(bottom = 6.dp))
         BoardGroup {
             BoardRow(
-                "Scan the code on the camera", groupShape(0, 3), subtitle = "Press Pair phone on it to show the code",
+                tr("Scan the code on the camera"), groupShape(0, 3), subtitle = tr("Press Pair phone on it to show the code"),
                 leading = { BlobIcon(BoardIcons.Monitor, BlobShapes.Cookie, BlobTone.Primary) },
             )
             BoardRow(
-                "Android asks once", groupShape(1, 3), subtitle = "Allow DTT to manage the camera",
+                tr("Android asks once"), groupShape(1, 3), subtitle = tr("Allow DTT to manage the camera"),
                 leading = { BlobIcon(BoardIcons.Shield, BlobShapes.Clover, BlobTone.Secondary) },
             )
             BoardRow(
-                "After that, no prompts", groupShape(2, 3),
-                subtitle = "Connects when you start driving." + if (keepsOtherWifi) " Your phone keeps its internet." else "",
+                tr("After that, no prompts"), groupShape(2, 3),
+                subtitle = if (keepsOtherWifi) tr("Connects when you start driving. Your phone keeps its internet.") else tr("Connects when you start driving."),
                 leading = { BlobIcon(BoardIcons.Car, BlobShapes.Pent, BlobTone.Tertiary) },
             )
         }
         s.note?.let { Note(it, error = true) }
         WifiSharingWords.note(keepsOtherWifi)?.let { Note(it) }
-        if (lanDenied) Note("To talk to the camera over its Wi-Fi, allow DTT to find and connect to nearby devices.", error = true)
+        if (lanDenied) Note(tr("To talk to the camera over its Wi-Fi, allow DTT to find and connect to nearby devices."), error = true)
         if (fake != null) {
             val d by fake.display.collectAsStateWithLifecycle()
             SimulatedHint(if (d.pairingOpen) "The simulated camera is in pairing mode." else "The simulated camera isn't in pairing mode.")
@@ -272,15 +275,15 @@ private fun Intro(s: PairStep.Intro, fake: FakeCameraRepository?, lanDenied: Boo
 
 @Composable
 private fun Scan(s: PairStep.Scan, fake: FakeCameraRepository?, onText: (String) -> Unit, onCode: () -> Unit, onCancel: () -> Unit) {
-    Page(top = 4.dp, onBack = onCancel, bottom = { TextLink("Enter the code instead", onCode) }) {
-        PageTitle("Scan the camera's QR code")
-        Para("Point the phone at the code on the A800S display. It carries the camera's Wi-Fi details, so there is nothing to type.")
+    Page(top = 4.dp, onBack = onCancel, bottom = { TextLink(tr("Enter the code instead"), onCode) }) {
+        PageTitle(tr("Scan the camera's QR code"))
+        Para(tr("Point the phone at the code on the A800S display. It carries the camera's Wi-Fi details, so there is nothing to type."))
         QrScanner(
             onText = onText,
             modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(22.dp))
                 .border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(22.dp)),
             denied = {
-                Para("The app needs the camera only to read this code. You can enter the code and Wi-Fi passphrase from the camera display instead.")
+                Para(tr("The app needs the camera only to read this code. You can enter the code and Wi-Fi passphrase from the camera display instead."))
             },
         )
         s.error?.let { Note(it, error = true) }
@@ -362,18 +365,20 @@ private fun EnterCode(s: PairStep.EnterCode, fake: FakeCameraRepository?, onSubm
     Page(
         top = 4.dp, onBack = onCancel,
         bottom = {
-            BigButton(if (s.busy) "Pairing…" else "Pair", submit, icon = if (s.busy) null else BoardIcons.Check, enabled = !s.busy && ready)
+            BigButton(if (s.busy) tr("Pairing…") else tr("Pair"), submit, icon = if (s.busy) null else BoardIcons.Check, enabled = !s.busy && ready)
         },
     ) {
-        PageTitle("Enter the code on the camera")
+        PageTitle(tr("Enter the code on the camera"))
         Para(
-            (s.ssid?.let { "The ${PairingRules.suffix(it)} display is showing a 6-digit code." } ?: "The A800S display is showing a 6-digit code.") +
-                " It proves this phone is in the car." + (if (s.needsPassphrase) " The display also shows the Wi-Fi passphrase." else ""),
+            listOfNotNull(
+                tr("The {0} display is showing a 6-digit code. It proves this phone is in the car.", s.ssid?.let(PairingRules::suffix) ?: "A800S"),
+                if (s.needsPassphrase) tr("The display also shows the Wi-Fi passphrase.") else null,
+            ).joinToString(" "),
         )
         Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-            CameraDisplay("Pair a phone: enter this code in the app", "••• •••", s.ssid)
+            CameraDisplay(tr("Pair a phone: enter this code in the app"), "••• •••", s.ssid)
         }
-        FieldLabel("Pairing code")
+        FieldLabel(tr("Pairing code"))
         BasicTextField(
             value = code,
             onValueChange = { v ->
@@ -383,12 +388,13 @@ private fun EnterCode(s: PairStep.EnterCode, fake: FakeCameraRepository?, onSubm
             },
             enabled = !s.busy,
             singleLine = true,
-            textStyle = Dt.style(36f, 700, width = 122, tracking = 0.14f).copy(color = colors.onSurface, textAlign = TextAlign.Center),
+            // Left to right in every language: a right-to-left line would swap the two groups of digits.
+            textStyle = Dt.style(36f, 700, width = 122, tracking = 0.14f).copy(color = colors.onSurface, textAlign = TextAlign.Center, textDirection = TextDirection.Ltr),
             cursorBrush = SolidColor(colors.primary),
             visualTransformation = CodeGrouping,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = if (s.needsPassphrase) ImeAction.Next else ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { submit() }),
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Pairing code" },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = tr("Pairing code") },
             decorationBox = { inner ->
                 Box(
                     Modifier.fillMaxWidth().height(76.dp).clip(RoundedCornerShape(22.dp)).background(colors.surfaceContainerLowest)
@@ -401,19 +407,19 @@ private fun EnterCode(s: PairStep.EnterCode, fake: FakeCameraRepository?, onSubm
             },
         )
         if (s.needsPassphrase) {
-            FieldLabel("Wi-Fi passphrase")
+            FieldLabel(tr("Wi-Fi passphrase"))
             val focus = remember { MutableInteractionSource() }
             val focused by focus.collectIsFocusedAsState()
             BasicSecureTextField(
                 state = passphrase,
                 enabled = !s.busy,
                 inputTransformation = InputTransformation.maxLengthTrim(63),
-                textStyle = Dt.style(18f, 500).copy(color = colors.onSurface),
+                textStyle = Dt.style(18f, 500).copy(color = colors.onSurface, textDirection = TextDirection.Ltr),
                 cursorBrush = SolidColor(colors.primary),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                 onKeyboardAction = { submit() },
                 interactionSource = focus,
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Wi-Fi passphrase" },
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = tr("Wi-Fi passphrase") },
                 decorator = { inner ->
                     Box(
                         Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(18.dp)).background(colors.surfaceContainerLowest)
@@ -425,7 +431,7 @@ private fun EnterCode(s: PairStep.EnterCode, fake: FakeCameraRepository?, onSubm
             )
         }
         Note(
-            s.error ?: s.progress ?: "${s.attemptsLeft} tries left. No code on the display? Press Menu on the camera, then Pair phone.",
+            s.error ?: s.progress ?: trn(s.attemptsLeft, "{0} try left. No code on the display? Press Menu on the camera, then Pair phone.", "{0} tries left. No code on the display? Press Menu on the camera, then Pair phone."),
             error = s.error != null,
         )
         if (s.busy) CircularWavyProgressIndicator(Modifier.size(32.dp).align(Alignment.CenterHorizontally))
@@ -439,23 +445,23 @@ private fun EnterCode(s: PairStep.EnterCode, fake: FakeCameraRepository?, onSubm
 /** The camera asks for a button press; both screens show the same 4-digit check code (UI-12). */
 @Composable
 private fun Approval(s: PairStep.Approval, fake: FakeCameraRepository?, onCancel: () -> Unit) {
-    Page(top = 4.dp, onBack = onCancel, bottom = { TextLink("Cancel", onCancel) }) {
-        PageTitle("Press Approve on the camera")
-        Para("Check that the camera shows the same number, then press Approve there.")
+    Page(top = 4.dp, onBack = onCancel, bottom = { TextLink(tr("Cancel"), onCancel) }) {
+        PageTitle(tr("Press Approve on the camera"))
+        Para(tr("Check that the camera shows the same number, then press Approve there."))
         Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
             CameraDisplay(
-                "Pair this phone?", s.checkCode.ifEmpty { "––––" }.toList().joinToString(" "), "Approve · Deny",
-                bigDescription = "Check code ${s.checkCode.toList().joinToString(" ")}",
+                tr("Pair this phone?"), s.checkCode.ifEmpty { "––––" }.toList().joinToString(" "), tr("Approve · Deny"),
+                bigDescription = tr("Check code {0}", s.checkCode.toList().joinToString(" ")),
             )
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             CircularWavyProgressIndicator(Modifier.size(28.dp))
             Txt(
-                s.expiresInS?.let { "Waiting for the camera · $it s left" } ?: "Waiting for the camera…",
+                s.expiresInS?.let { tr("Waiting for the camera · {0} s left", it) } ?: tr("Waiting for the camera…"),
                 Dt.style(14.5f, 500), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.onSurface,
             )
         }
-        Note("If the numbers differ, press Deny on the camera: another device may be in the middle.")
+        Note(tr("If the numbers differ, press Deny on the camera: another device may be in the middle."))
         if (fake != null) {
             val d by fake.display.collectAsStateWithLifecycle()
             d.approval?.let { a ->
@@ -477,26 +483,26 @@ private fun Done(s: PairStep.Done, keepsOtherWifi: Boolean, onDone: () -> Unit) 
         top = 28.dp,
         bottom = {
             if (asksNotifications) {
-                Note("Android then asks to show notifications: impacts, and Lock clip from the notification.")
+                Note(tr("Android then asks to show notifications: impacts, and Lock clip from the notification."))
                 Spacer(Modifier.height(8.dp))
             }
-            BigButton("Open A800S", { if (asksNotifications) notify.launch(Manifest.permission.POST_NOTIFICATIONS) else onDone() })
+            BigButton(tr("Open A800S"), { if (asksNotifications) notify.launch(Manifest.permission.POST_NOTIFICATIONS) else onDone() })
         },
     ) {
         Hero(spinning = false, paired = true)
-        CenterTitle("Paired")
-        CenterText("A800S · ${s.cameraName}. This was the only time you had to confirm anything.", Modifier.padding(bottom = 6.dp))
+        CenterTitle(tr("Paired"))
+        CenterText(tr("A800S · {0}. This was the only time you had to confirm anything.", s.cameraName), Modifier.padding(bottom = 6.dp))
         BoardGroup {
             BoardRow(
-                "Connects by itself", groupShape(0, 3), subtitle = "When your car's Bluetooth or Android Auto connects, or from the Quick Settings tile",
+                tr("Connects by itself"), groupShape(0, 3), subtitle = tr("When your car's Bluetooth or Android Auto connects, or from the Quick Settings tile"),
                 leading = { BlobIcon(BoardIcons.Car, BlobShapes.Cookie, BlobTone.Primary) },
             )
             BoardRow(
-                "Your phone keeps its internet", groupShape(1, 3), subtitle = WifiSharingWords.pairingRow(keepsOtherWifi),
+                tr("Your phone keeps its internet"), groupShape(1, 3), subtitle = WifiSharingWords.pairingRow(keepsOtherWifi),
                 leading = { BlobIcon(BoardIcons.Wifi, BlobShapes.Clover, BlobTone.Secondary) },
             )
             BoardRow(
-                "At home", groupShape(2, 3), subtitle = "The camera joins your home Wi-Fi and syncs event clips to your own NAS",
+                tr("At home"), groupShape(2, 3), subtitle = tr("The camera joins your home Wi-Fi and syncs event clips to your own NAS"),
                 leading = { BlobIcon(BoardIcons.Nas, BlobShapes.Pent, BlobTone.Tertiary) },
             )
         }

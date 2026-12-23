@@ -19,6 +19,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import dtt.a800s.R
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.tr
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -175,7 +176,7 @@ class PipHost(private val activity: ComponentActivity) : DefaultLifecycleObserve
         val (n, d) = PipActions.aspect(l.width, l.height)
         b.setAspectRatio(Rational(n, d))
         hint?.takeIf { !it.isEmpty }?.let { b.setSourceRectHint(it) }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) b.setTitle(activity.getString(R.string.pip_title))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) b.setTitle(tr("A800S live"))
         val sdkFull = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) Build.VERSION.SDK_INT_FULL else Build.VERSION.SDK_INT * 100_000
         val maxOverlay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA && Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.CINNAMON_BUN_2) {
             activity.maxNumPictureInPictureOverlayActions
@@ -196,13 +197,12 @@ class PipHost(private val activity: ComponentActivity) : DefaultLifecycleObserve
     }
 
     private fun remoteAction(a: PipAction): RemoteAction {
-        val (icon, title) = when (a) {
-            PipAction.LOCK_CLIP -> R.drawable.ic_lock to R.string.pip_lock_clip
-            PipAction.SWITCH_CAMERA -> R.drawable.ic_switch_camera to R.string.pip_switch_camera
+        val (icon, text) = when (a) {
+            PipAction.LOCK_CLIP -> R.drawable.ic_lock to tr("Lock clip")
+            PipAction.SWITCH_CAMERA -> R.drawable.ic_switch_camera to tr("Switch camera")
         }
         val intent = Intent(ACTION_PIP).setPackage(activity.packageName).putExtra(EXTRA_ACTION, a.name)
         val pi = PendingIntent.getBroadcast(activity, a.ordinal + 1, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val text = activity.getString(title)
         return RemoteAction(Icon.createWithResource(activity, icon), text, text, pi)
     }
 

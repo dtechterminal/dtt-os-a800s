@@ -1,5 +1,6 @@
 package dtt.a800s.ui.common
 
+import dtt.a800s.i18n.tr
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -40,8 +41,8 @@ object Format {
     fun time(t: Instant, zone: ZoneId = ZoneId.systemDefault()): String = time(LocalDateTime.ofInstant(t, zone))
 
     fun day(d: LocalDate, today: LocalDate = LocalDate.now()): String = when (d) {
-        today -> "Today"
-        today.minusDays(1) -> "Yesterday"
+        today -> tr("Today")
+        today.minusDays(1) -> tr("Yesterday")
         else -> d.format(DateTimeFormatter.ofPattern("EEE d MMM", Locale.getDefault()))
     }
 

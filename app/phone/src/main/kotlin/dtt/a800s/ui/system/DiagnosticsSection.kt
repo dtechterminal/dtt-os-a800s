@@ -17,6 +17,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.diag.ExitReasons
 import dtt.a800s.diag.ExitRecord
 import dtt.a800s.diag.ProfileStore
+import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trOf
 import dtt.a800s.live.LiveDiagnostics
 import dtt.a800s.ui.common.BlobIcon
 import dtt.a800s.ui.common.BlobShapes
@@ -46,48 +48,48 @@ fun DiagnosticsSection(profiles: ProfileStore, files: DeviceFiles, onReport: () 
     val exits by produceState<List<ExitRecord>?>(null) { value = withContext(Dispatchers.IO) { ExitReasons.read(context) } }
     val saved by profiles.files.collectAsStateWithLifecycle()
     Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        BoardSection("Diagnostics")
+        BoardSection(tr("Diagnostics"))
         BoardGroup {
             BoardRow(
-                "Report a problem", groupShape(0, 1),
-                subtitle = "Opens a GitHub issue with redacted logs from the app and the camera; you see everything first",
-                onClick = onReport, onClickLabel = "Report",
+                tr("Report a problem"), groupShape(0, 1),
+                subtitle = tr("Opens a GitHub issue with redacted logs from the app and the camera; you see everything first"),
+                onClick = onReport, onClickLabel = tr("Report"),
                 leading = { BlobIcon(BoardIcons.Upload, BlobShapes.Burst, BlobTone.Secondary) },
             )
         }
         BoardGroup {
             val session = live
             val liveText = if (session == null) {
-                "No live view yet in this run of the app"
+                tr("No live view yet in this run of the app")
             } else {
                 buildString {
                     append(session.where).append(": ")
                     val l = session.latency
-                    if (l == null) append("no frames") else append(
-                        String.format(Locale.ROOT, "latency %.0f ms (p95 %.0f ms) over %d frames, %d dropped by the app", l.p50Ms, l.p95Ms, l.frames, l.dropped),
+                    if (l == null) append(tr("no frames")) else append(
+                        tr("latency {0} ms (p95 {1} ms) over {2} frames, {3} dropped by the app", l.p50Ms.roundToInt(), l.p95Ms.roundToInt(), l.frames, l.dropped),
                     )
-                    append("\nFrame drops on screen: ").append(session.jank?.line() ?: session.jankNote)
+                    append("\n").append(tr("Frame drops on screen: {0}", session.jank?.line() ?: session.jankNote))
                 }
             }
             BoardRow(
-                "Last live view", groupShape(0, 2), subtitle = liveText,
+                tr("Last live view"), groupShape(0, 2), subtitle = liveText,
                 leading = { BlobIcon(BoardIcons.Videocam, BlobShapes.Cookie, BlobTone.Secondary) },
             )
             BoardRow(
-                "Phone heat", groupShape(1, 2), subtitle = phoneHeat(context),
+                tr("Phone heat"), groupShape(1, 2), subtitle = phoneHeat(context),
                 leading = { BlobIcon(BoardIcons.Heat, BlobShapes.Clover, BlobTone.Secondary) },
             )
         }
-        BoardSection("Why the app last stopped")
+        BoardSection(tr("Why the app last stopped"))
         val list = exits
         BoardGroup {
             when {
-                Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> InfoLine("Needs Android 11 or later", 0, 1)
-                list == null -> InfoLine("Reading…", 0, 1)
-                list.isEmpty() -> InfoLine("Nothing recorded yet", 0, 1)
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> InfoLine(tr("Needs Android 11 or later"), 0, 1)
+                list == null -> InfoLine(tr("Reading…"), 0, 1)
+                list.isEmpty() -> InfoLine(tr("Nothing recorded yet"), 0, 1)
                 else -> list.forEachIndexed { i, e ->
                     BoardRow(
-                        e.label, groupShape(i, list.size),
+                        trOf(e.label), groupShape(i, list.size),
                         subtitle = DateUtils.getRelativeTimeSpanString(e.atMs).toString() +
                             (e.description?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "") +
                             (if (e.pssKb > 0) " · ${e.pssKb / 1024} MB" else ""),
@@ -95,26 +97,26 @@ fun DiagnosticsSection(profiles: ProfileStore, files: DeviceFiles, onReport: () 
                 }
             }
         }
-        BoardSection("Performance profiles")
+        BoardSection(tr("Performance profiles"))
         BoardGroup {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN) {
-                InfoLine("Android 17 records these when the app runs out of memory, starts slowly or misbehaves", 0, 1)
+                InfoLine(tr("Android 17 records these when the app runs out of memory, starts slowly or misbehaves"), 0, 1)
             } else {
                 val total = saved.sumOf { it.length() }
                 val summary = if (saved.isEmpty()) {
-                    "None yet. Android records one when the app runs out of memory, starts cold, uses too much CPU or misbehaves; the last 3 are kept (50 MB at most)."
+                    tr("None yet. Android records one when the app runs out of memory, starts cold, uses too much CPU or misbehaves; the last 3 are kept (50 MB at most).")
                 } else {
-                    "${saved.size} kept, ${total / 1024 / 1024} MB · newest ${DateUtils.getRelativeTimeSpanString(saved.first().lastModified())}"
+                    tr("{0} kept, {1} MB · newest {2}", saved.size, total / 1024 / 1024, DateUtils.getRelativeTimeSpanString(saved.first().lastModified()))
                 }
-                BoardRow("Profiles", groupShape(0, if (saved.isEmpty()) 1 else 3), subtitle = summary, leading = { BlobIcon(BoardIcons.Logs, BlobShapes.Pent, BlobTone.Secondary) })
+                BoardRow(tr("Profiles"), groupShape(0, if (saved.isEmpty()) 1 else 3), subtitle = summary, leading = { BlobIcon(BoardIcons.Logs, BlobShapes.Pent, BlobTone.Secondary) })
                 if (saved.isNotEmpty()) {
                     BoardRow(
-                        "Share profiles", groupShape(1, 3), subtitle = "Through the share sheet; nothing is uploaded by the app",
-                        onClick = { context.startActivity(files.share(saved, "application/gzip")) }, onClickLabel = "Share",
+                        tr("Share profiles"), groupShape(1, 3), subtitle = tr("Through the share sheet; nothing is uploaded by the app"),
+                        onClick = { context.startActivity(files.share(saved, "application/gzip")) }, onClickLabel = tr("Share"),
                         leading = { BlobIcon(BoardIcons.Share, BlobShapes.Sunny, BlobTone.Secondary) },
                     )
                     BoardRow(
-                        "Delete profiles", groupShape(2, 3), onClick = profiles::clear, onClickLabel = "Delete",
+                        tr("Delete profiles"), groupShape(2, 3), onClick = profiles::clear, onClickLabel = tr("Delete"),
                         leading = { BlobIcon(BoardIcons.Delete, BlobShapes.Burst, BlobTone.Secondary) },
                     )
                 }
@@ -129,15 +131,15 @@ private fun InfoLine(text: String, index: Int, count: Int) {
 }
 
 private fun phoneHeat(context: Context): String {
-    val pm = context.getSystemService(PowerManager::class.java) ?: return "Unknown"
+    val pm = context.getSystemService(PowerManager::class.java) ?: return tr("Unknown")
     val status = when (pm.currentThermalStatus) {
-        PowerManager.THERMAL_STATUS_NONE -> "Normal"
-        PowerManager.THERMAL_STATUS_LIGHT -> "Warm"
-        PowerManager.THERMAL_STATUS_MODERATE -> "Warm (moderate)"
-        PowerManager.THERMAL_STATUS_SEVERE -> "Hot: live view is reduced"
-        PowerManager.THERMAL_STATUS_CRITICAL -> "Very hot: live view pauses"
-        PowerManager.THERMAL_STATUS_EMERGENCY, PowerManager.THERMAL_STATUS_SHUTDOWN -> "Critical: live view pauses"
-        else -> "Unknown"
+        PowerManager.THERMAL_STATUS_NONE -> tr("Normal")
+        PowerManager.THERMAL_STATUS_LIGHT -> tr("Warm")
+        PowerManager.THERMAL_STATUS_MODERATE -> tr("Warm (moderate)")
+        PowerManager.THERMAL_STATUS_SEVERE -> tr("Hot: live view is reduced")
+        PowerManager.THERMAL_STATUS_CRITICAL -> tr("Very hot: live view pauses")
+        PowerManager.THERMAL_STATUS_EMERGENCY, PowerManager.THERMAL_STATUS_SHUTDOWN -> tr("Critical: live view pauses")
+        else -> tr("Unknown")
     }
-    return "$status · recording on the camera is never affected"
+    return tr("{0} · recording on the camera is never affected", status)
 }

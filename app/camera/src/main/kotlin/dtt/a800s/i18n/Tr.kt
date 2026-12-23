@@ -32,6 +32,9 @@ object I18n {
 
     fun set(lang: String, texts: Map<String, String>) { table = Table(lang, texts) }
 
+    /** For dates and numbers in the app's texts: the app makes [localeFor] the process's default with [set]. */
+    val locale: Locale get() = Locale.getDefault()
+
     /**
      * The locale for dates and numbers beside texts in [lang]: the [phone]'s own when it speaks
      * that language (its region decides 12 or 24 hours), else [lang] in the phone's region. Always
