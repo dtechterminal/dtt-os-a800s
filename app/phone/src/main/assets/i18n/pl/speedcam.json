@@ -1,0 +1,18 @@
+{
+ "Couldn't reach netbus.in ({0})": "Nie udało się połączyć z netbus.in ({0})",
+ "Couldn't send to the camera ({0})": "Nie udało się wysłać do kamery ({0})",
+ "English": "angielski",
+ "Hindi": "hindi",
+ "Lost the camera while sending": "Utracono połączenie z kamerą podczas wysyłania",
+ "The camera is busy; trying again shortly": "Kamera jest zajęta, wkrótce kolejna próba",
+ "The camera refused the alert voice ({0})": "Kamera odrzuciła głos alertów ({0})",
+ "The camera refused the list ({0})": "Kamera odrzuciła listę ({0})",
+ "The camera's software is too old for this alert voice; update the camera": "Oprogramowanie kamery jest za stare dla tego głosu alertów. Zaktualizuj kamerę",
+ "The list is too large for the camera": "Lista jest za duża dla kamery",
+ "attribution.json names no known layer": "attribution.json nie zawiera żadnej znanej warstwy",
+ "netbus.in answered {0}": "Odpowiedź netbus.in: {0}",
+ "netbus.in answered {0} for {1}": "Odpowiedź netbus.in: {0}, plik: {1}",
+ "netbus.in sent a file this app can't read": "netbus.in przysłał plik, którego ta aplikacja nie odczyta",
+ "netbus.in's files have no usable cameras": "W plikach z netbus.in nie ma kamer, których można użyć",
+ "netbus.in's {0} is over {1} MB": "Plik {0} z netbus.in ma ponad {1} MB"
+}
