@@ -437,7 +437,7 @@ jobs:
             echo
             echo "---"
             echo
-            echo "- Camera: \`dtt-os-$VERSION.dttpkg\` (counter $(sed -n 's/.*"counter":\([0-9]*\).*/\1/p' dist/release.json), slot update, A/B with automatic fallback). Install from the app (Update), which uploads it to the camera."
+            echo "- Camera: \`dtt-os-$VERSION.dttpkg\` (counter $(sed -n 's/.*"counter":\([0-9]*\).*/\1/p' dist/release.json), slot update, A/B with automatic fallback), for cameras set up for updates over Wi-Fi; that way has not been proven on a camera yet. To install by SD card, use \`dtt-os-$VERSION-slot.img\` as the README's Install section says."
             echo "- Android: \`dtt-a800s-full-$VERSION.apk\` (dtt.a800s) and \`dtt-a800s-live-$VERSION.apk\` (dtt.a800s.live). Install both; they update the earlier builds in place."
             echo "- Source: \`dtt-os-$VERSION-sources.tar\` is the corresponding source of the GPL and LGPL software in the camera image (busybox, mtd-utils, U-Boot tools, libnl, the GCC runtime, Linux headers), with the licence texts, the Buildroot configuration and \`SOURCES.md\` on how to rebuild; \`dtt-os-$VERSION-legal-manifest.csv\` lists every package and licence. Our own code is this repository at \`$TAG\`."
             echo "- \`release.json\` is the machine-readable index the app reads; \`SHA256SUMS\` lists every asset."
