@@ -478,3 +478,40 @@ pub fn route_check(args: &[String]) -> Res<()> {
     }
     Ok(())
 }
+
+pub fn search_cmd(args: &[String]) -> Res<()> {
+    let (pos, opts) = parse(args, &["near"])?;
+    let [pack, query] = pos.as_slice() else {
+        return Err("search PACK \"WORDS\" [--near LAT,LON]".into());
+    };
+    let mut p = open(pack, 64)?;
+    let sec = p.search_section()?;
+    let near = opt(&opts, "near").map(latlon).transpose()?;
+    let t = Instant::now();
+    let found = dtt_nav::search::search(&sec, query, near, 10);
+    println!(
+        "{} found in {:.1} ms ({} KiB scanned)",
+        found.len(),
+        t.elapsed().as_secs_f64() * 1e3,
+        sec.len() / 1024
+    );
+    for f in found {
+        let what = match f.kind {
+            dtt_nav::format::kind::STREET => "street",
+            dtt_nav::format::kind::POI => "point",
+            _ => "place",
+        };
+        println!(
+            "  {:.5},{:.5}  {what:6} {}{}",
+            f.pos.lat(),
+            f.pos.lon(),
+            Name::parse(&f.name).local,
+            if f.place.is_empty() {
+                String::new()
+            } else {
+                format!(", {}", Name::parse(&f.place).local)
+            }
+        );
+    }
+    Ok(())
+}

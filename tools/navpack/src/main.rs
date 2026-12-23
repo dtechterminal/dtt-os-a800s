@@ -35,6 +35,8 @@ const USAGE: &str = "dtt-navpack: map packs for DTT Dashcam
   route-check PACK [--starts N] [--goals M] [--seed S] [--pages N] [--no-reference]
       Routes N x M random pairs and checks each: it adds up, breaks no restriction, and
       costs exactly what a plain Dijkstra over the whole graph finds.
+  search PACK WORDS [--near LAT,LON]
+      Finds places, streets and points by name, as the app does.
 
 Map data: (c) OpenStreetMap contributors, ODbL. A pack carries that credit.";
 
@@ -48,6 +50,7 @@ fn main() {
         Some("bench-draw") => bench_draw(&args[1..]),
         Some("route") => routecmd::route_cmd(&args[1..]),
         Some("route-check") => routecmd::route_check(&args[1..]),
+        Some("search") => routecmd::search_cmd(&args[1..]),
         _ => {
             eprintln!("{USAGE}");
             std::process::exit(2);

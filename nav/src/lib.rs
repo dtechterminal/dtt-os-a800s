@@ -22,6 +22,7 @@ pub mod raster;
 pub mod reader;
 pub mod render;
 pub mod route;
+pub mod search;
 pub mod session;
 pub mod tile;
 pub mod varint;
