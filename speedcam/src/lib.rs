@@ -5,6 +5,7 @@
 //! - [`geo`]: distances and bearings near the car.
 //! - [`index`]: the 0.01° grid over the stored list.
 //! - [`engine`]: which camera is ahead, and what to say when.
+//! - [`rest`]: the rest reminder's driving clock.
 //! - [`speech`]: clip sequences, PCM WAVs for the stock recorder, the chime without a voice pack.
 //!
 //! - [`sim`]: bench test tracks (`--sim-track`).
@@ -18,5 +19,6 @@ pub mod feed;
 pub mod geo;
 pub mod index;
 pub mod player;
+pub mod rest;
 pub mod sim;
 pub mod speech;
