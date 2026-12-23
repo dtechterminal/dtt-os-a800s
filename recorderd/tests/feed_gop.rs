@@ -78,7 +78,14 @@ fn a_stalled_engine_makes_the_feeds_drop_whole_gops_low_resolution_first() {
         None,
     );
     drop(tx);
-    // An engine that stalls 250 ms out of every 300 ms.
+    // The engine takes nothing until the stall has reached the main stream, however long this
+    // machine needs to make frames for that...
+    let t = Instant::now();
+    while QUEUE_DROPS.snapshot()[slot(StreamId::FRONT_MAIN)].1 == 0 {
+        assert!(t.elapsed() < Duration::from_secs(60), "the queue never filled");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // ... and then stalls 250 ms out of every 300 ms.
     let mut got: [Vec<(u64, bool)>; 2] = [Vec::new(), Vec::new()];
     let mut next_stall = Instant::now();
     loop {
