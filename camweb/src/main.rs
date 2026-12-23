@@ -13,6 +13,9 @@ pub(crate) fn main() -> ExitCode {
     if args.get(1).map(String::as_str) == Some("rearfix") {
         return camweb::rearfix::run(&args[2..]);
     }
+    if args.get(1).map(String::as_str) == Some("mapstore") {
+        return camweb::mapstore::run(&args[2..]);
+    }
     let cfg = match cli::parse(&args[1..]) {
         Ok(c) => c,
         Err(CliError::Help) => {

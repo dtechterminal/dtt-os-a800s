@@ -176,6 +176,22 @@ Spoken speed-camera alerts (speedcam/README.md, API.md §18). The phone fetches 
 | speedcamd socket | `/tmp/speedcam.sock` (0600): `status` → `{"ok":true,"data":{"speedcam":…}}`; `subscribe` → snapshot, then `state` lines when the section changes. Section `speedcam`: `enabled` (alerts on and a list), `cameras` (count), `voice` `pack`/`chime`/`off` (`off`: `speedcam_volume` 0, or the last alert was silent because the speaker is off), `gps` `fix`/`no_fix`/`no_mux`/`sim` (bench run), `alert` `{distance_m (to 10 m), type, limit_kmh, over}` for the nearest camera ahead within 1 km, else null (`over`: above its limit plus the tolerance), `rest_min` (minutes driven) for 60 s after the rest reminder, else null | speedcamd, shell |
 | Lists by country | Branch `speedcam-data` of the app's repository, written only by `.github/workflows/speedcams.yml` (off until the repository variable `SPEEDCAM_LISTS` is `on`): `index.json` (`dtt-speedcam-index` v1: `countries[]` `{code, cameras, updated, bytes, sha256, center}`), `<CC>.json` (`dtt-speedcam-country` v1: `records` with netbus.in's field names). tools/speedcamgen/README.md | speedcamgen, app |
 
+## Maps and the route
+
+Offline maps, guidance and the compass (docs/NAVIGATION.md, API.md §20). The phone builds nothing: it holds pack files, searches, routes and sends; camweb checks and stores; the shell draws; the follower (not built yet) follows and speaks.
+
+| Identifier | Value | Used by |
+|---|---|---|
+| Pack | `<name>.dttmap`: `DTTMAP01`, header with id (16 bytes), bounding box, dates, the file's length, the sections (id, offset, length, CRC-32), name and credit, its own CRC-32; then sections in 8 KiB pages, one CRC-32 per page (`dtt_nav::format`, nav/README.md). Built by `dtt-navpack build` from an OpenStreetMap extract; carries "© OpenStreetMap contributors" | navpack, app, camweb, shell |
+| Packs on the camera | `/mnt/mmc/.dtt-maps/*.dttmap` (a sent one is `<id as 32 hex>.dttmap`); all files there at most 192 MiB with cardv, 2 GiB with recorderd; `upload.part` is the upload in progress. Written only by `camweb mapstore`, read by camweb (group `media`) and the shell, always with `pread`, never mapped | camweb, shell |
+| Card writer | `/run/dtt/mapstore.sock` (0660, group `dtt-ctl`), `camweb mapstore` as user `sdfix` with CAP_DAC_OVERRIDE, on demand (camweb's rule `start:mapstore`, gone after 120 s idle). One request per connection, answered `ok` or `err <why>`: `put <offset>` + frames (u32 LE length, bytes; 0 ends, `0xffffffff` gives up; at most 4 MiB) appended to `upload.part` and synced; `cut <length>`; `commit <32 hex>` (`upload.part` → `<id>.dttmap`); `remove <name>` (`[A-Za-z0-9._-]`, at most 64, not hidden). Nothing outside the folder | camweb |
+| Limits in a pack | A tile at most 1 MiB, 64 ways out of a junction, 20,000 points in a line, 20,000 edges in a cell, a route line 200,000 points (`dtt_nav::format::MAX_*`); a reader refuses the file beyond them | navpack, shell, camweb, app |
+| Route | `DTTRTE01` + pack id (16) + f32 LE start and end fraction (0–1) + u32 LE driving time ms + u32 LE edge count (1–50,000) + u32 LE edges + CRC-32 of all before (`dtt_nav::session::encode`). On the camera `/tmp/nav/route.bin` (RAM; 0644 in a 0755 folder, camweb's), written whole then renamed; missing: no guidance | app, camweb, shell, follower |
+| Endpoints | `GET /api/v1/nav`; `PUT /api/v1/nav/packs/{id}?offset&size` (4 MiB chunks), `DELETE /api/v1/nav/packs/{id}`; `PUT`/`DELETE /api/v1/nav/route`; feature `nav`; 409 `moving`, 413 `maps_full`, 507 `no_space`, 400 `bad_route`, 409 `pack_missing` | app, camweb |
+| Moving | camweb asks the GPS mux (`/tmp/gps.sock`, `subscribe` only, group `gps`; one short connection, the answer kept 2 s and refreshed on the side for 10 s): a valid fix at 2 m/s or more refuses pack uploads and removals. No mux or no fix: allowed | camweb |
+| `nav` section | `{"state":"on"\|"off"\|"arrived","route":N,"turn","exit","dist_m","road","left_m","left_s"}` in the screen feed (`dtt_nav::session::section_json`); the shell draws guidance from it and reads the route file again when `route` changes | follower, shell |
+| Privacy | Positions, destinations, routes and road names of the drive: never in a log, the activity log, the diagnostics bundle or any request the camera or the app makes to anyone but each other. Saved and recent places stay on the phone | all |
+
 ## Recovery and Phase 1 only
 
 | Identifier | Value | Used by |

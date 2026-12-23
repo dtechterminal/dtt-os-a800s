@@ -218,6 +218,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "dtt-core",
+ "dtt-nav",
  "flate2",
  "hyper",
  "hyper-util",
@@ -616,6 +617,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "chacha20poly1305",
+ "dtt-nav",
  "ed25519-dalek",
  "flate2",
  "getrandom",

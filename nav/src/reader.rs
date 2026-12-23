@@ -151,19 +151,26 @@ fn io_err(e: std::io::Error) -> Error {
     Error::Io(e.to_string())
 }
 
+/// The header of a pack, checked (its CRC, and the file is as long as it says), without the
+/// rest: enough to list a pack.
+pub fn header_of<S: Source>(src: &mut S) -> Result<Header, Error> {
+    let mut probe = [0u8; format::HEADER_PROBE];
+    src.read_at(0, &mut probe).map_err(|_| Error::Magic)?;
+    let len = Header::probe(&probe)?;
+    let mut hb = vec![0u8; len];
+    src.read_at(0, &mut hb).map_err(io_err)?;
+    let header = Header::decode(&hb)?;
+    if header.file_len != src.len() {
+        return Err(Error::Corrupt("file length"));
+    }
+    Ok(header)
+}
+
 impl<S: Source> Pack<S> {
     /// Opens a pack: reads and checks the header and the page checksums. `cache_pages` pages
     /// of 8 KiB are kept in memory (at least 8).
     pub fn open(mut src: S, cache_pages: usize) -> Result<Pack<S>, Error> {
-        let mut probe = [0u8; format::HEADER_PROBE];
-        src.read_at(0, &mut probe).map_err(|_| Error::Magic)?;
-        let len = Header::probe(&probe)?;
-        let mut hb = vec![0u8; len];
-        src.read_at(0, &mut hb).map_err(io_err)?;
-        let header = Header::decode(&hb)?;
-        if header.file_len != src.len() {
-            return Err(Error::Corrupt("file length"));
-        }
+        let header = header_of(&mut src)?;
         let need = |id| header.section(id).ok_or(Error::Corrupt("section missing"));
         let pc = need(sec::PAGECRC)?;
         if pc.off % PAGE as u64 != 0 || pc.len != pc.off / PAGE as u64 * 4 {

@@ -20,6 +20,7 @@ pub mod http;
 pub mod listing;
 pub mod mains;
 pub mod mockrec;
+pub mod nav;
 pub mod pairing;
 pub mod performance;
 pub mod recorder;
@@ -90,6 +91,7 @@ pub const FEATURES_PHASE1: &[&str] = &[
     "speedcams",
     "diagnostics",
     "start_picture",
+    "nav",
 ];
 /// Every v1 feature (mock mode simulates the ones Phase 1 lacks).
 pub const FEATURES_ALL: &[&str] = &[
@@ -115,6 +117,7 @@ pub const FEATURES_ALL: &[&str] = &[
     "speedcams",
     "diagnostics",
     "start_picture",
+    "nav",
 ];
 
 /// How v1 is set up for this process.
@@ -157,6 +160,8 @@ pub struct V1Config {
     pub screen: screen::Link,
     /// Where `GET /api/v1/diagnostics` finds the logs and the rest ([`diagnostics`]).
     pub diag: diagnostics::DiagCfg,
+    /// The route file and the GPS mux of the maps ([`nav`]).
+    pub nav: nav::Cfg,
 }
 
 impl V1Config {
@@ -184,6 +189,11 @@ impl V1Config {
                 diagnostics::DiagCfg::under(&data_dir)
             } else {
                 diagnostics::DiagCfg::camera()
+            },
+            nav: if mock {
+                nav::Cfg::under(&data_dir)
+            } else {
+                nav::Cfg::camera()
             },
             screen: if mock {
                 screen::Link::Memory
@@ -351,6 +361,8 @@ pub struct V1 {
     pub speedcams: speedcams::Speedcams,
     /// The camera screen's settings, owned by the shell ([`screen`]).
     pub screen: screen::Screen,
+    /// Map packs and the route (§20).
+    pub nav: nav::Nav,
     inner: Mutex<Inner>,
     cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
     /// Downloads being sent (API.md §8.4: at most 2).
@@ -457,6 +469,7 @@ impl V1 {
             rec,
             speedcams: speedcams::Speedcams::new(cfg.speedcams_dir.clone()),
             screen: screen::Screen::new(cfg.screen.clone()),
+            nav: nav::Nav::default(),
             inner: Mutex::new(Inner {
                 verifier: Verifier::new(keys, random_id()),
                 pairing,
@@ -1288,6 +1301,16 @@ pub fn routes(state: &AppState, r: &mut Router) {
         Method::PUT,
         "/api/v1/speedcams/voice",
         Async(speedcams::voice_install),
+    );
+    r.route(g.clone(), "/api/v1/nav", Blocking(nav::status));
+    const PACK: &str = "/api/v1/nav/packs/{id}";
+    r.route(Method::PUT, PACK, Async(nav::upload));
+    r.route(Method::DELETE, PACK, Blocking(nav::remove));
+    r.route(Method::PUT, "/api/v1/nav/route", Async(nav::route_put));
+    r.route(
+        Method::DELETE,
+        "/api/v1/nav/route",
+        Blocking(nav::route_delete),
     );
     if state.mock.is_some() {
         mockrec::debug_routes(r);

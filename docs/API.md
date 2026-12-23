@@ -74,16 +74,17 @@ Any status ≥ 400 that has a body uses:
 
 | HTTP | Codes |
 |---|---|
-| 400 | `bad_request`, `invalid_json`, `invalid_value`, `unknown_setting`, `bad_voice_pack`, `bad_speedcams` |
+| 400 | `bad_request`, `invalid_json`, `invalid_value`, `unknown_setting`, `bad_voice_pack`, `bad_speedcams`, `bad_picture`, `bad_route` |
 | 401 | `auth_required`, `unknown_key`, `bad_signature`, `stale_epoch`, `clock_skew`, `replay`, `session_expired` |
 | 403 | `csrf_header_missing`, `origin_mismatch`, `host_not_allowed`, `not_on_hotspot`, `pairing_denied` |
 | 404 | `not_found`, `no_thumbnail`, `not_hashed`, `no_telemetry` |
-| 409 | `busy`, `pairing_closed`, `session_replaced`, `approval_pending`, `approval_timeout`, `upload_offset_mismatch`, `file_in_use`, `protected`, `event_space_full`, `confirm_required`, `no_fix`, `no_heading`, `no_line`, `no_session` |
-| 413 | `too_large` |
+| 409 | `busy`, `pairing_closed`, `session_replaced`, `approval_pending`, `approval_timeout`, `upload_offset_mismatch`, `file_in_use`, `protected`, `event_space_full`, `confirm_required`, `no_fix`, `no_heading`, `no_line`, `no_session`, `moving`, `pack_missing` |
+| 413 | `too_large`, `maps_full` |
 | 416 | (no body) range not satisfiable |
 | 422 | `not_fragmented` |
 | 429 | `too_many_attempts`, `rate_limited` |
 | 501 | `not_supported` |
+| 507 | `no_space` |
 | 503 | `pairing_mode`, `sd_missing`, `sd_busy`, `too_many_viewers`, `camera_unavailable`, `heat`, `unavailable` |
 
 ### 2.4 Pagination
@@ -877,6 +878,7 @@ The Go camweb's `PUT /api/firmware` (staging a vendor `FW_DR2800.bin` for the bo
 | `GET /api/v1/performance/results`, `GET`/`DELETE /api/v1/performance/results/{id}`, `GET /api/v1/performance/results/{id}/export` | auth | 17.6 |
 | `GET`/`PUT /api/v1/speedcams`, `GET`/`PUT /api/v1/speedcams/voice` | auth | 18 |
 | `GET /api/v1/diagnostics` | auth | 19 |
+| `GET /api/v1/nav`, `PUT`/`DELETE /api/v1/nav/packs/{id}`, `PUT`/`DELETE /api/v1/nav/route` | auth | 20 |
 | `GET /api/v1/debug/*` | auth, development builds only | 13 |
 | `POST /api/v1/debug/pairing/open`, `/pairing/approve`, `/pairing/deny`, `/web-login/open` | mock only, loopback only, no auth (stand-ins for the camera display) | camweb README |
 
@@ -1246,3 +1248,51 @@ The camera's speaker is the stock recorder's in Phase 1: the alerts go through i
 
 - **Redaction** (docs/DIAGNOSTICS.md, `dtt_core::redact`): every file goes through the shared rules (GPS positions, MAC addresses beyond the OUI, e-mail addresses, phone numbers, IMEIs, values of secret, SSID and identity keys) and the secrets camweb knows: the hotspot passphrase and SSID, the home network's name, the paired clients' names and the camera id, each replaced by `[secret]` wherever it appears. The log store was already redacted when it was written. No key material is ever read.
 
+---
+
+## 20. Maps and the route
+
+Offline maps and turn-by-turn guidance on the camera's own screen (docs/NAVIGATION.md). The phone holds the map files, searches, computes the route and sends both; the camera draws the map, follows the route and speaks. Feature flag `nav` (Phase 1 included; additive, 24 Dec 2026): a camera without it has none of these endpoints, and the app shows nothing of maps. Formats: `dtt_nav` (`.dttmap` packs, `DTTMAP01`; routes, `DTTRTE01`), CONTRACTS "Maps and the route".
+
+The camera never sends a position, a destination or a route to anyone, never logs them, and they are not in the diagnostics bundle (§19): the route is kept in RAM only, and the log says "a route was stored" and no more.
+
+### 20.1 State: `GET /api/v1/nav`
+
+```json
+{"packs": [{"id": "5f0c…32 hex", "name": "Luxembourg", "credit": "© OpenStreetMap contributors",
+            "bytes": 21364560, "built": 1798070400, "data": 1797984000, "bbox": [5.73, 49.44, 6.53, 50.18]}],
+ "max_bytes": 201326592, "used_bytes": 21364560, "other_bytes": 0, "free_bytes": 5368709120, "card": true,
+ "chunk_bytes": 4194304, "route_edges": 50000, "moving": false,
+ "upload": {"id": "…", "size": 5551045, "received_bytes": 4194304, "state": "receiving", "error": null},
+ "route": {"pack": "5f0c…", "edges": 412, "ms": 1260000}, "guidance": null}
+```
+
+- `packs`: the readable packs in the card's `.dtt-maps` folder (at most 64 files are looked at), from each file's checked header. `id` names this build of the pack; `bbox` is west, south, east, north; `data` the date of the map data or `null`. A pack copied to the card with a computer is listed like one that was sent.
+- `max_bytes`: all files in the folder together, 192 MiB while the stock recorder records (it tolerates 500 MB of files that are not its own) and 2 GiB with recorderd. `used_bytes` counts every file there; `other_bytes` those that are not readable packs (an unfinished upload, a damaged file). `free_bytes` is the card's; `null` and `card: false` without a card.
+- `moving`: `true` at 2 m/s and more (the GPS mux), `false` below, `null` without a fix or a mux. Only `true` refuses card writes.
+- `upload`: the pack being sent or checked, else `null`. `state` `receiving`, `verifying` (the camera is reading it back) or `failed` with `error` `bad_pack` (not a pack, a wrong checksum), `wrong_id` (the file's id is not the one in the path) or `unreadable`. A failed upload is removed and stays listed until the next one starts.
+- `route`: the route the camera holds (its pack, number of edges, driving time), else `null`.
+- `guidance`: where the drive stands (docs/NAVIGATION.md "The `nav` section": `state`, `turn`, `exit`, `dist_m`, `road`, `left_m`, `left_s`), `null` while nothing follows the route.
+
+### 20.2 Packs: `PUT`/`DELETE /api/v1/nav/packs/{id}`
+
+`PUT /api/v1/nav/packs/{id}?offset=N&size=TOTAL`, body one chunk of the file (at most 4 MiB, `Content-Type: application/octet-stream`, signed like any body, §4) → 200 `{"received_bytes", "state"}`. `id` is the 32 lowercase hex digits of the pack's header. As for update packages (§11): chunks in order, `size` with `offset=0`, which starts over and drops an earlier unfinished upload (one upload at a time); `409 upload_offset_mismatch` with `details.received_bytes` otherwise; a chunk that fails or is cut off leaves the file as it was before it. `GET /api/v1/nav` `upload.received_bytes` says where to go on.
+
+- Before anything is written: 400 `invalid_value` (id, offset, a size under 1 KiB); 503 `sd_missing`; **409 `moving`** (`retry_after_s` 10: the card is not written while the car moves, asked before every chunk); 413 `maps_full` when the folder would pass `max_bytes` (`details`: `max_bytes`, `used_bytes` of what would stay, `size`; a pack with the same id is replaced and does not count); 507 `no_space` when the card has less than the size plus 8 MiB free; 409 `busy` while another chunk is written or a pack is checked; 413 `too_large` for a chunk over 4 MiB or past `size`.
+- Each chunk is on the card before its answer (one `fdatasync`), so at most 4 MiB wait in memory.
+- With the last chunk the answer says `"state": "verifying"`: the camera opens the file as a pack (header CRC, sizes, the id against the path) and reads every section against its CRC-32, off the request. Then the file gets its name (`<id>.dttmap`, replacing the same id, also under another file name) and `upload` becomes `null`; or it is removed and `upload.state` is `failed`. Poll `GET /api/v1/nav`. On the camera's SD card about 10 s per 100 MB.
+- Behind the CRCs the camera trusts nothing either: every reader of a pack checks every number it uses (docs/NAVIGATION.md "Hostile files"), so a file made to pass the CRCs can show a wrong map but not crash or exhaust the screen program.
+
+`DELETE /api/v1/nav/packs/{id}` → 200 with the §20.1 document: the pack (every file with that id), an upload of it, and a route on it. 409 `moving`, 503 `sd_missing`, 404 `not_found`.
+
+*Factory reset* (§10.2) removes the route. The packs are files on the card, like the clips, and stay; *Format card* removes them.
+
+### 20.3 The route: `PUT`/`DELETE /api/v1/nav/route`
+
+`PUT /api/v1/nav/route`, body the route (`dtt_nav::session::encode`: `DTTRTE01`, the pack's id, where on the first and last edge it starts and ends, the driving time, the edge numbers, CRC-32; 44 bytes and 4 per edge, at most 50,000 edges, `Content-Type: application/octet-stream`, signed) → 200 with the §20.1 document. It replaces the route being driven; guidance starts with the next GPS fix. Allowed while moving: it is not a card write.
+
+- 400 `bad_route` with `details.reason`: `format` (not a route, wrong CRC, no or too many edges), `map` (the pack cannot be opened) or `impossible` (an edge that is not in the pack, edges that do not follow each other, a forbidden turn). Nothing more is said or logged about why.
+- 409 `pack_missing` (`details.pack`): no pack with the route's id is on the card. The phone sends the pack, then the route.
+- 413 `too_large` over 200,044 bytes.
+
+`DELETE /api/v1/nav/route` → 200 with the §20.1 document: guidance ends. Removing a route that is not there is no error.

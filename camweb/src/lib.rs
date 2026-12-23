@@ -18,6 +18,7 @@ pub mod httputil;
 pub mod lengths;
 pub mod live;
 pub mod logx;
+pub mod mapstore;
 pub mod rearfix;
 pub mod router;
 pub mod serve_content;

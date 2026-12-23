@@ -26,6 +26,9 @@ dtt-core = { path = "../core", features = ["bundle"] }
 # RustCrypto crate of the sha2 family, already in the lockfile.
 md5 = { package = "md-5", version = "0.11.0" }
 perf = { path = "../perf" }
+# Map packs and routes a phone sends are checked with the reader the screen uses (no
+# dependencies of its own).
+dtt-nav = { path = "../nav" }
 # Gunzips the speed-camera list a phone pushes (PUT /api/v1/speedcams). Pure Rust backend
 # (miniz_oxide), no zlib.
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
