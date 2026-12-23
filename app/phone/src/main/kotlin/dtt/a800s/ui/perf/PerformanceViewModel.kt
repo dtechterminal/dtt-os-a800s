@@ -15,6 +15,7 @@ import dtt.a800s.camera.perf.SpeedUnit
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.haptics.HapticEvent
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,14 +49,14 @@ data class DashboardUi(
 ) {
     val unit: SpeedUnit get() = settings.speedUnit
     val tone: PerfMath.Tone get() = state?.let(PerfMath::tone) ?: PerfMath.Tone.IDLE
-    val word: String get() = state?.let(PerfMath::stateWord) ?: if (connected) "NOT AVAILABLE" else "NOT CONNECTED"
+    val word: String get() = state?.let(PerfMath::stateWord) ?: if (connected) tr("NOT AVAILABLE") else tr("NOT CONNECTED")
     val hint: String get() = when {
-        !connected -> "Connect to the camera to time runs"
-        !available -> "This camera has no Performance mode"
+        !connected -> tr("Connect to the camera to time runs")
+        !available -> tr("This camera has no Performance mode")
         else -> state?.let { PerfMath.stateHint(it, unit) } ?: ""
     }
     val armed: Boolean get() = state?.state in setOf(Perf.WAITING, Perf.ARMED, Perf.RUNNING, Perf.DONE)
-    val testLabel: String get() = state?.test?.let(PerfMath::label) ?: "No test chosen"
+    val testLabel: String get() = state?.test?.let(PerfMath::label) ?: tr("No test chosen")
 }
 
 /**
@@ -146,9 +147,10 @@ class PerformanceViewModel(
         const val TRAIL = 20
 
         /** The constellation settings of §17.7 the camera accepts. */
-        val GPS_MODES = linkedMapOf(
-            "chip" to "As the chip comes", "gps" to "GPS", "gps_glonass" to "GPS + GLONASS", "gps_bds" to "GPS + BeiDou",
-            "gps_bds_glonass" to "GPS + BeiDou + GLONASS",
-        )
+        val GPS_MODES: Map<String, String>
+            get() = linkedMapOf(
+                "chip" to tr("As the chip comes"), "gps" to "GPS", "gps_glonass" to "GPS + GLONASS", "gps_bds" to "GPS + BeiDou",
+                "gps_bds_glonass" to "GPS + BeiDou + GLONASS",
+            )
     }
 }

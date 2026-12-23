@@ -21,6 +21,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import dtt.a800s.camera.perf.PowerUnit
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.common.BigButton
 import dtt.a800s.ui.common.BlobIcon
 import dtt.a800s.ui.common.BlobShapes
@@ -58,11 +59,11 @@ data class VehicleForm(
 ) {
     /** Null with a reason when it can't be saved. */
     fun problem(): String? = when {
-        name.isBlank() -> "Give the car a name"
-        mass.toDoubleOrNull()?.takeIf { it in 300.0..5000.0 } == null -> "Weight with driver: 300 to 5,000 kg"
-        year.isNotBlank() && year.toIntOrNull()?.takeIf { it in 1900..2100 } == null -> "Year: four digits"
-        cdA.toDoubleOrNull()?.takeIf { it in 0.1..3.0 } == null -> "Drag area: 0.1 to 3.0 m²"
-        loss.toDoubleOrNull()?.takeIf { it in 0.0..40.0 } == null -> "Drivetrain loss: 0 to 40 %"
+        name.isBlank() -> tr("Give the car a name")
+        mass.toDoubleOrNull()?.takeIf { it in 300.0..5000.0 } == null -> tr("Weight with driver: 300 to 5,000 kg")
+        year.isNotBlank() && year.toIntOrNull()?.takeIf { it in 1900..2100 } == null -> tr("Year: four digits")
+        cdA.toDoubleOrNull()?.takeIf { it in 0.1..3.0 } == null -> tr("Drag area: 0.1 to 3.0 m²")
+        loss.toDoubleOrNull()?.takeIf { it in 0.0..40.0 } == null -> tr("Drivetrain loss: 0 to 40 %")
         else -> null
     }
 
@@ -125,7 +126,7 @@ class GarageViewModel(private val store: PerfStore, private val newId: () -> Str
 fun GarageScreen(vm: GarageViewModel, onBack: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val f = ui.form
-    SubScreen(if (f == null) "Garage" else if (f.id == null) "Add a car" else "Edit car", if (f == null) onBack else vm::close) {
+    SubScreen(if (f == null) tr("Garage") else if (f.id == null) tr("Add a car") else tr("Edit car"), if (f == null) onBack else vm::close) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (f == null) List(ui, vm) else Editor(f, vm)
         }
@@ -137,26 +138,26 @@ private fun List(ui: GarageUi, vm: GarageViewModel) {
     val s = MaterialTheme.colorScheme
     val haptics = rememberHaptics()
     if (ui.vehicles.isEmpty()) {
-        Txt("No cars yet. Add one to see power estimates on your results.", BoardText.body, color = s.onSurfaceVariant)
+        Txt(tr("No cars yet. Add one to see power estimates on your results."), BoardText.body, color = s.onSurfaceVariant)
     }
     BoardGroup {
         ui.vehicles.forEachIndexed { i, v ->
             BoardRow(
                 v.name, groupShape(i, ui.vehicles.size), subtitle = v.summary,
                 leading = { BlobIcon(BoardIcons.Car, BlobShapes.Sunny, if (v.id == ui.selected) BlobTone.Primary else BlobTone.Secondary) },
-                onClick = { vm.select(v) }, onClickLabel = "Use this car",
+                onClick = { vm.select(v) }, onClickLabel = tr("Use this car"),
                 trailing = {
-                    if (v.id == ui.selected) GoodBadge("In use")
+                    if (v.id == ui.selected) GoodBadge(tr("In use"))
                     Txt(
-                        "Edit", BoardText.rowSub, color = s.primary,
+                        tr("Edit"), BoardText.rowSub, color = s.primary,
                         modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button) { haptics.perform(HapticEvent.Press); vm.edit(v) }.padding(horizontal = 8.dp, vertical = 6.dp),
                     )
                 },
             )
         }
     }
-    BigButton("Add a car", vm::add, icon = BoardIcons.Car, tonal = ui.vehicles.isNotEmpty())
-    BoardSection("Power unit")
+    BigButton(tr("Add a car"), vm::add, icon = BoardIcons.Car, tonal = ui.vehicles.isNotEmpty())
+    BoardSection(tr("Power unit"))
     Segmented(PowerUnit.entries, ui.power, { it.label }, vm::setPower)
 }
 
@@ -167,22 +168,22 @@ private fun Editor(f: VehicleForm, vm: GarageViewModel) {
         Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(s.surfaceContainerLow).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Field("Name", f.name) { v -> vm.change { it.copy(name = v) } }
-        Field("Weight with driver (kg)", f.mass, KeyboardType.Number) { v -> vm.change { it.copy(mass = v) } }
-        Field("Year", f.year, KeyboardType.Number) { v -> vm.change { it.copy(year = v) } }
-        Txt("Drive", BoardText.rowSub, color = s.onSurfaceVariant)
+        Field(tr("Name"), f.name) { v -> vm.change { it.copy(name = v) } }
+        Field(tr("Weight with driver (kg)"), f.mass, KeyboardType.Number) { v -> vm.change { it.copy(mass = v) } }
+        Field(tr("Year"), f.year, KeyboardType.Number) { v -> vm.change { it.copy(year = v) } }
+        Txt(tr("Drive"), BoardText.rowSub, color = s.onSurfaceVariant)
         Segmented(Vehicle.DRIVETRAINS.keys.toList(), f.drivetrain, { Vehicle.DRIVETRAINS.getValue(it) }, { v -> vm.change { it.copy(drivetrain = v) } })
-        Txt("Engine", BoardText.rowSub, color = s.onSurfaceVariant)
+        Txt(tr("Engine"), BoardText.rowSub, color = s.onSurfaceVariant)
         val intakes = Vehicle.INTAKES.keys.toList()
         Segmented(intakes.take(3), f.intake.takeIf { it in intakes.take(3) }, { Vehicle.INTAKES.getValue(it) }, { v -> vm.change { it.copy(intake = v) } })
         Segmented(intakes.drop(3), f.intake.takeIf { it in intakes.drop(3) }, { Vehicle.INTAKES.getValue(it) }, { v -> vm.change { it.copy(intake = v) } })
-        Field("Drag area CdA (m²)", f.cdA, KeyboardType.Decimal) { v -> vm.change { it.copy(cdA = v) } }
-        Field("Drivetrain loss (%)", f.loss, KeyboardType.Number) { v -> vm.change { it.copy(loss = v) } }
-        Txt("A typical car is 0.6 to 0.8 m² of drag area; 10 to 20 % drivetrain loss.", BoardText.rowSub, color = s.onSurfaceVariant)
+        Field(tr("Drag area CdA (m²)"), f.cdA, KeyboardType.Decimal) { v -> vm.change { it.copy(cdA = v) } }
+        Field(tr("Drivetrain loss (%)"), f.loss, KeyboardType.Number) { v -> vm.change { it.copy(loss = v) } }
+        Txt(tr("A typical car is 0.6 to 0.8 m² of drag area; 10 to 20 % drivetrain loss."), BoardText.rowSub, color = s.onSurfaceVariant)
         f.problem()?.let { Txt(it, BoardText.rowSub, color = s.error) }
     }
-    BigButton("Save", { vm.save() }, icon = BoardIcons.Check, enabled = f.problem() == null)
-    if (f.id != null) BoardRow("Delete this car", groupShape(0, 1), titleStyle = BoardText.rowTitle.copy(color = s.error), onClick = vm::delete)
+    BigButton(tr("Save"), { vm.save() }, icon = BoardIcons.Check, enabled = f.problem() == null)
+    if (f.id != null) BoardRow(tr("Delete this car"), groupShape(0, 1), titleStyle = BoardText.rowTitle.copy(color = s.error), onClick = vm::delete)
 }
 
 @Composable

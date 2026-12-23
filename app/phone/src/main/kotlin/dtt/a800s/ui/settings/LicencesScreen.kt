@@ -53,11 +53,12 @@ fun LicencesScreen(speedcams: NetbusRefresher, onBack: () -> Unit) {
     }
 }
 
-private fun credit(s: SpeedcamSource): String = buildString {
-    append(s.attribution)
-    if (s.licence.isNotBlank()) append(". Licence: ${s.licence}")
-    s.updated?.let { append(". Data of $it") }
-}
+private fun credit(s: SpeedcamSource): String =
+    listOfNotNull(
+        s.attribution,
+        if (s.licence.isNotBlank()) tr("Licence: {0}", s.licence) else null,
+        s.updated?.let { tr("Data of {0}", it) },
+    ).joinToString(". ")
 
 @Composable
 private fun Group(title: String, note: String?, rows: List<Pair<String, String>>) {

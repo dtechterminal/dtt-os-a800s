@@ -106,7 +106,7 @@ fun cameraText(english: String): String =
         "When the camera's speaker is off, speed camera alerts are still spoken, quietly: at the Low speaker level, or the alert volume if that is lower. The speaker setting stays off." -> tr("When the camera's speaker is off, speed camera alerts are still spoken, quietly: at the Low speaker level, or the alert volume if that is lower. The speaker setting stays off.")
         "Cameras to announce" -> tr("Cameras to announce")
         "All cameras" -> tr("All cameras")
-        "Not mobile or other" -> tr("Not mobile or other")
+        "Fixed cameras only" -> tr("Fixed cameras only")
         "Speed cameras only" -> tr("Speed cameras only")
         // recorderd/src/settings.rs.
         "Takes effect from the next clip." -> tr("Takes effect from the next clip.")
