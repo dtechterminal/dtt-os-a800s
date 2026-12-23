@@ -673,6 +673,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dtt-install"
+version = "0.1.0"
+dependencies = [
+ "dtt-fwpack",
+ "tempfile",
+]
+
+[[package]]
 name = "dtt-multicall"
 version = "0.1.0"
 dependencies = [

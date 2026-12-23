@@ -9,6 +9,10 @@ Nothing this tool produces may be committed or distributed: the kernel and the
 vendor image are 70mai/SigmaStar content (D9). Keep the output under
 `~/a800s-dtt-build/` or similar, outside the repo and out of cloud sync.
 
+For a card for your camera, use `dtt-install` ([tools/install](../install/README.md)): it does all
+of this in one step, with the options below that have run on a camera
+(`--boot-env stock --mma-heap 0x10000000`). `pack`'s own default, `ab`, has not.
+
 ## Commands
 
 ```
@@ -16,7 +20,7 @@ dtt-fwpack vendor STOCK_FW_DR2800.bin OUTDIR [--voice en.dttvoice]
 dtt-fwpack misc --stock STOCK_FW_DR2800.bin --file NAME=PATH... -o misc.img
 dtt-fwpack pack --stock STOCK_FW_DR2800.bin --slot slot.img --vendor vendor.sqfs \
                [--misc misc.img] [--packtime YYYYMMDDhhmmss] [--boot-env ab|stock] \
-               -o FW_DR2800.bin
+               [--mma-heap stock|0xSIZE] -o FW_DR2800.bin
 dtt-fwpack check FW_DR2800.bin
 ```
 
@@ -192,7 +196,7 @@ The command line is a thin layer over the library (`fwpack`):
 | `tree` | the in-memory file tree the vendor image is built in |
 | `vendor` | `vendor::build`: the stock customer tree to `vendor.sqfs` (the `vendor` command) |
 | `lfs` | littlefs, `lfs::replace` (the `misc` command) |
-| `sdcard` | `build_install` = `vendor` + `misc` + `pack --misc` in one call; `identify_stock` (a supported, unmodified 70mai image, with a plain reason when not); `check_ours` (an image may go on a card: writes only KERNEL, RECOVERY, rootfs, MISC, customer; never IPL, IPL_CUST, UBOOT, CIS, KEY_CUST) |
+| `sdcard` | `build_install` = `vendor` + `misc` + `pack --misc --boot-env stock --mma-heap 0x10000000` in one call, for `dtt-install` and the site; `check_install` (an image has exactly that boot set-up); `identify_stock` (a supported, unmodified 70mai image, with a plain reason when not); `check_ours` (an image may go on a card: writes only KERNEL, RECOVERY, rootfs, MISC, customer; never IPL, IPL_CUST, UBOOT, CIS, KEY_CUST) |
 | `sdset` | the signed dash-cam SD set the owner site serves (`dtt-sdcard-set-v1`, updater/README.md) |
 | `synth` | a synthetic stock image with no vendor bytes, for tests |
 
@@ -218,7 +222,7 @@ image gives the same bytes on every host, at every optimisation level.
 
 **Equivalence with the earlier mksquashfs build** (`tests/equivalence.rs`, on
 the synthetic image; skipped where squashfs-tools are missing):
-- `dtt-fwpack vendor` + `misc` + `pack --misc` from the command line and
+- `dtt-fwpack vendor` + `misc` + `pack --misc --boot-env stock --mma-heap 0x10000000` from the command line and
   `sdcard::build_install` give the same `FW_DR2800.bin`, byte for byte;
 - `unsquashfs` reads our image as the tree we wrote (contents, types, link
   targets; modes, setuid included, and owners from `unsquashfs -lln`);
@@ -247,7 +251,7 @@ The release key the updater trusts is in `updater/keys/release-pubkeys.txt`:
 --dashcam DIR` takes. The module has a plain C ABI (`web/src/lib.rs`) and does
 no I/O. Its install call checks the set's signature against the pinned keys,
 every set file against the signed manifest, the stock file against the
-supported list and the built image with `check_ours`, so the page cannot skip
+supported list and the built image with `check_install`, so the page cannot skip
 a check. `--fixture` adds `OUT/test/` for the site's page tests: a build with
 the `test-stock` feature (accepts the synthetic image and carries the mark
 `DTT-FWPACK-TEST-BUILD-NOT-FOR-RELEASE`, which build-site.sh refuses), the

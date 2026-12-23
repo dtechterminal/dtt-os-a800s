@@ -15,6 +15,7 @@ members = [
     "tools/firmware",
     "tools/fwpack",
     "tools/fwpack/web",
+    "tools/install",
     "tools/emu",
     "tools/voicegen",
     "updater",

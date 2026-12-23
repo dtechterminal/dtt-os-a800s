@@ -492,11 +492,13 @@ fn sdset_verify(args: &[String]) -> Result<(), String> {
         std::fs::read(set_file(&dir, f)?).map_err(|e| format!("{f}: {e}"))
     })?;
     println!(
-        "ok: {} {} counter {}, key {}, slot {} bytes, MISC {:?}{}",
+        "ok: {} {} counter {}, key {}, boot-env {} mma-heap {}, slot {} bytes, MISC {:?}{}",
         m.set,
         m.version,
         m.counter,
         m.release_key_id,
+        m.install.boot_env,
+        m.install.mma_heap,
         m.slot.size_bytes,
         m.misc.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
         if m.app.is_empty() {

@@ -19,10 +19,16 @@
 //! {"format": "dtt-sdcard-set-v1", "product": "dtt-os-a800s", "hardware": ["A800S-1"],
 //!  "set": "a800s-1.2.0", "version": "1.2.0", "counter": 42,
 //!  "created_at": "2026-12-19T10:00:00Z", "release_key_id": "0123456789abcdef",
+//!  "install": {"boot_env": "stock", "mma_heap": "0x10000000"},
 //!  "slot": {"file": "slot.img", "size_bytes": 7340032, "sha256": "…"},
 //!  "misc": [{"name": "boot0_480x854.jpg", "file": "boot0_480x854.jpg", "size_bytes": 13570, "sha256": "…"}, …],
 //!  "app": [{"label": "DTT A800S", "file": "dtt-a800s-full-1.2.0.apk", "size_bytes": 1, "sha256": "…"}]}
 //! ```
+
+//! `install` names the boot set-up the image must be built with, in the words of
+//! `dtt-fwpack pack`'s options. A packer refuses a set that asks for another one than
+//! it builds ([`InstallOptions::tested`]), and a packer from before this field (which
+//! built the A/B set-up) refuses the set, because it does not know the field.
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -77,6 +83,24 @@ pub struct AppFile {
     pub sha256: String,
 }
 
+/// `dtt-fwpack pack --boot-env … --mma-heap …`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallOptions {
+    pub boot_env: String,
+    pub mma_heap: String,
+}
+
+impl InstallOptions {
+    /// What [`crate::sdcard::build_install`] builds.
+    pub fn tested() -> InstallOptions {
+        InstallOptions {
+            boot_env: crate::sdcard::BOOT_ENV.into(),
+            mma_heap: crate::sdcard::MEDIA_HEAP.into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetManifest {
@@ -88,6 +112,7 @@ pub struct SetManifest {
     pub counter: u64,
     pub created_at: String,
     pub release_key_id: String,
+    pub install: InstallOptions,
     pub slot: SetFile,
     pub misc: Vec<MiscFile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -142,6 +167,15 @@ impl SetManifest {
         }
         if self.release_key_id.len() != 16 {
             return Err("bad release_key_id".into());
+        }
+        if self.install != InstallOptions::tested() {
+            return Err(format!(
+                "this set asks for the boot set-up {} with media heap {}; this packer builds {} with {}",
+                self.install.boot_env,
+                self.install.mma_heap,
+                crate::sdcard::BOOT_ENV,
+                crate::sdcard::MEDIA_HEAP
+            ));
         }
         let mut files: Vec<(&str, &str, u64)> =
             vec![(&self.slot.file, &self.slot.sha256, self.slot.size_bytes)];
@@ -257,6 +291,7 @@ mod tests {
             counter: 1,
             created_at: "2026-12-19T00:00:00Z".into(),
             release_key_id: key_id.into(),
+            install: InstallOptions::tested(),
             slot: f("slot.img"),
             misc: vec![MiscFile {
                 name: LOGO.into(),
@@ -284,6 +319,13 @@ mod tests {
         let mut b = m.clone();
         b.hardware = vec!["M3".into()];
         assert!(b.check().is_err());
+        let mut b = m.clone();
+        b.install.boot_env = "ab".into();
+        assert!(b.check().unwrap_err().contains("boot set-up ab"));
+        let j = serde_json::to_string(&m)
+            .unwrap()
+            .replace("\"install\"", "\"instal\"");
+        assert!(SetManifest::parse(j.as_bytes()).is_err(), "no install");
         let j = serde_json::to_string(&m)
             .unwrap()
             .replace("\"counter\"", "\"extra\":1,\"counter\"");
