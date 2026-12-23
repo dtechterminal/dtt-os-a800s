@@ -164,6 +164,12 @@ pub struct Opts {
     /// An SD card made elsewhere (recorderd's simulation, for one) instead of the mock's
     /// ffmpeg-made one.
     pub sd: Option<PathBuf>,
+    /// The GPS mux the maps ask whether the car moves (`None`: nobody to ask).
+    pub nav_gps: Option<PathBuf>,
+    /// All map packs together at most (`None`: the camera's limit).
+    pub nav_max_bytes: Option<u64>,
+    /// `camweb mapstore`'s socket: the maps are written through it, as on the camera.
+    pub nav_store: Option<PathBuf>,
 }
 
 impl Default for Opts {
@@ -179,6 +185,9 @@ impl Default for Opts {
             updater: None,
             netd: None,
             sd: None,
+            nav_gps: None,
+            nav_max_bytes: None,
+            nav_store: None,
         }
     }
 }
@@ -222,6 +231,14 @@ pub fn test_server_opts(o: Opts) -> TestServer {
     }
     if let Some(l) = o.screen {
         cfg.screen = l;
+    }
+    cfg.nav.gps_socket = o.nav_gps;
+    cfg.nav.max_bytes = o.nav_max_bytes;
+    if let Some(socket) = o.nav_store {
+        cfg.nav.store = camweb::mapstore::Store::Service {
+            socket,
+            supervisor: None,
+        };
     }
     if let Some(u) = o.updater {
         cfg.enable_updater(u);

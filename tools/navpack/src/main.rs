@@ -37,6 +37,9 @@ const USAGE: &str = "dtt-navpack: map packs for DTT Dashcam
       costs exactly what a plain Dijkstra over the whole graph finds.
   search PACK WORDS [--near LAT,LON]
       Finds places, streets and points by name, as the app does.
+  fixture OUT
+      Writes the made-up test town (dtt-nav's fixture, in Iceland's empty middle) as a pack,
+      for tests that need a file.
 
 Map data: (c) OpenStreetMap contributors, ODbL. A pack carries that credit.";
 
@@ -51,6 +54,7 @@ fn main() {
         Some("route") => routecmd::route_cmd(&args[1..]),
         Some("route-check") => routecmd::route_check(&args[1..]),
         Some("search") => routecmd::search_cmd(&args[1..]),
+        Some("fixture") => fixture(&args[1..]),
         _ => {
             eprintln!("{USAGE}");
             std::process::exit(2);
@@ -142,6 +146,10 @@ fn build(args: &[String]) -> Res<()> {
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs();
     let (file, stats) = dtt_nav::build::write(&inp);
+    // A pack the reader would refuse later must not leave the builder.
+    let mut checked = dtt_nav::reader::Pack::open(file, 64)?;
+    checked.walk()?;
+    let file = checked.into_source();
     std::fs::write(output, &file)?;
     let in_len = std::fs::metadata(input)?.len();
     println!(
@@ -203,6 +211,14 @@ fn sec_name(id: u32) -> &'static str {
     }
 }
 
+fn fixture(args: &[String]) -> Res<()> {
+    let [out] = args else {
+        return Err("fixture OUT".into());
+    };
+    std::fs::write(out, dtt_nav::fixture::town_pack())?;
+    Ok(())
+}
+
 fn info(args: &[String]) -> Res<()> {
     let [path] = args else {
         return Err("info PACK".into());
@@ -242,9 +258,14 @@ fn verify(args: &[String]) -> Res<()> {
     };
     let mut p = open(path, 16)?;
     let n = p.verify()?;
+    let most = p.walk()?;
     println!(
         "{path}: ok, {n} bytes in {} sections",
         p.header.sections.len()
+    );
+    println!(
+        "largest: tile {} bytes, {} ways out of a junction, {} points in a line, {} edges in a cell",
+        most[0], most[1], most[2], most[3]
     );
     Ok(())
 }

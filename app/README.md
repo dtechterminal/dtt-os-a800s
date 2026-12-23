@@ -109,9 +109,11 @@ for is therefore covered by `PairingViewModelTest` (logic and states) instead of
 | phone, update/ | 42 | `ReleaseRulesTest`: `release.json` parsing (asset URLs from the GitHub release, unknown fields ignored, unknown `format` ignores the release, a missing asset or malformed field drops only its entry, sizes must match the GitHub asset), version comparison, which APK entry is this app's (flavour, package, version code), the certificate check (history contains the installed cert, current cert equals `cert_sha256`, wrong rotation, several signers, wrong package or version refused), counter/min_counter, upload pauses, data use, check cadence and GitHub's rate-limit headers. `FetchTest`: 404 quietly as "No releases yet", ETag → 304 without refetching `release.json`, rate limit held for Check now, unknown format, resumable downloads (Range + If-Range, a 200 starts over, a changed file is not spliced, wrong hash or size thrown away). `UpdatesFlowTest`: against the simulated camera, download → upload (link notification segment) → "Install now" only on the tap → installing → restarting → done; an upload resumed from the camera's offset after the link dropped; no upload during an event clip or a clip download; rolled back, failed with the code, refused (`rollback`), a camera below `min_counter`, 404, waiting for Wi-Fi and Data Saver; the app: verified and installed when the app is not in use, wrong certificate refused and deleted, "Install unknown apps" first, not while in use, Android's confirmation (still there after the next check, asked again by Install once swiped away), an install cut off by the end of the process, an older APK ignored; the install state machine |
 | phone, live/ Wi-Fi lock | 10 | `LiveWifiLockTest` (fake platform lock): one platform acquire for several holders, release at the last, a hold closes once, `releaseAll` and late closes, a refused lock logged, retried and never released; a stream holds it from its first frame to its end, early stop, failure and cancellation, none without a frame; the Live screen holds it while started and lets go on stop and when cleared; the car feed holds it through a `session_limit` reconnect and lets go when hidden or closed; the log lines |
 | phone, media/ | 13 | Android Auto media app: ids, tabs, voice search, words, events grouped Today/Earlier, status items, artwork cadence and tuning, the picture setting and the three artwork layouts, and that the media code never touches audio focus or audio output |
+| phone, navigation | 9 | `NavTest`: no index is said plainly, an index keeps only what could be taken (https, hex ids, sizes), import takes only a pack and names the file by its id, a download must be the index's file, places in their file; the screen's model on the simulated link: a place by name, the route from the camera's position, start and stop, planned again when the car has moved, no position, no map for the place, the camera without the map, a `geo:` link with words, typed coordinates |
+| camera, navigation | 5 | `NavLogicTest`: `geo:` links (RFC 5870, `?q=` with coordinates, a label, words), what is refused, saved and recent places, their file, the camera's room for a pack |
 | core-bridge | 11 | dtt-core records → app model (live messages, summaries, delete and Not-an-event results, GPS, history, verification, actions, updates), settings JSON, error mapping (4002 → `revoked`, closed objects → `not_connected`), ETag sidecars, IP-literal rule. Never loads the native library |
 | core-bridge, opt-in | 6 | `CoreHostSmokeTest`, group `host`: see below |
-| core-bridge, opt-in | 16 | `CoreCamwebTest`, group `camweb`: against a real camweb, see below |
+| core-bridge, opt-in | 17 | `CoreCamwebTest`, group `camweb`: against a real camweb, see below |
 | core-bridge, opt-in | 5 | `CoreRecorderdTest`, group `camweb` + `-Pdtt.recorderd.bin`: Library, playback, a clip in parts by the camera's index, and Performance on a card recorderd wrote, and its settings on its own socket, see below |
 
 `./gradlew testDebugUnitTest` runs all of them except the opt-in group. Unit tests stay on the
@@ -141,7 +143,9 @@ thumbnails and summary, downloads (full, resume with `If-Range` from the stored 
 file recognised by `HEAD`, restart without a tag, cancel and resume, non-file sink), GPS tracks,
 a verified STORED Incident pack (and nothing written with a wrong device key), moments, Not an
 event, delete, actions, update upload, verify and install (and a refused package), the clients
-list and passphrase rotation, then unpair:
+list and passphrase rotation, a map pack and a route (the test town of `dtt-navpack fixture` in
+`src/test/resources/town.dttmap`: read, searched and routed on by `CoreMapPacks`, sent, the route taken, a
+damaged route and a route without its map refused, removed), then unpair:
 the events stream ends with `revoked` and the old key gets 401.
 
 ```sh
@@ -770,6 +774,46 @@ Home → Airport 38.9 km) fetched once on 18 Dec 2026 from the OSRM demo server
 contributors, available under the Open Database Licence (ODbL) 1.0,
 https://www.openstreetmap.org/copyright. Nothing calls a routing service at run time. Fixes move
 along the polyline with 3–5 m of smooth noise (unit test: every fix within 5 m of the road).
+
+## Navigation
+
+`phone/src/main/kotlin/dtt/a800s/nav/` and `ui/nav/`; the model in `camera/.../nav/NavModel.kt`. Offline:
+the roads, names and routes come from a map pack (`.dttmap`, docs/NAVIGATION.md), never from a service.
+Home shows the *Navigation* tile when the camera has the feature `nav` (API §20).
+
+**Maps** (`MapLibrary`, `MapSender`, `ui/nav/MapPacksScreen.kt`). A pack is needed twice: on the phone,
+which finds places and routes on it, and on the camera, which draws it and follows the route. The phone's
+packs are `files/maps/<id>.dttmap`. They come from *Import a map file* (Android's file picker; the file is
+copied, then kept only if dtt-core reads it as a pack and its id is 32 hex digits) or from the download
+list: `index.json` (`dtt-map-index` v1, docs/CONTRACTS.md "Maps and the route") on the branch `map-data` of
+`BuildConfig.UPDATE_REPO`, read from `raw.githubusercontent.com` like the speed-camera country lists. **The
+project hosts no maps**, so that file does not exist and the page says so, with how to make a pack
+(`dtt-navpack build`). A download must have the index's size and SHA-256 and the pack's id; `https` only;
+the server learns which map was asked for, nothing about where anyone is. *Send* uploads a pack to the
+camera in 4 MiB chunks (`navSendPack`), in the app's scope with the link held (`Want.DOWNLOAD`), so it
+goes on when the screen is left; a stopped upload goes on where it stopped. The camera refuses while the
+car moves, and reads the file back before it keeps it. The page shows the camera's room for maps.
+
+**Where to** (`NavViewModel`, `ui/nav/NavScreen.kt`). A place comes from the names in the phone's packs
+(typed; coordinates typed as `64.15, -21.93` work too), from a long press on the app's map, from the saved
+and recent places, or from another app's `geo:` link (`GeoLink`; the activity's `VIEW` filter for the
+scheme `geo`). The route is worked out on the phone (`MapPacks.plan`, dtt-core `navplan`, the same router
+as the camera's) **from where the camera is**: `GET /api/v1/nav` gives the camera's GPS position, asked
+every 3 s while the screen shows. Without a fix the screen says so and plans when the fix comes. One
+route stays on one pack. *Start* plans again if the car has moved more than 100 m, then sends the route
+(`PUT /api/v1/nav/route`); *Stop navigation* removes it. Progress is the camera's `guidance` in the same
+answer. Distances are metric.
+
+**Not there yet.** The camera stores the route and draws its map, but the part that follows the route and
+speaks (the follower in speedcamd) is not built, so `guidance` is always null and the screen says that this
+camera's software does not guide yet. The simulated camera has no navigation, so the tile does not show in
+the `fake` build. Nothing here has run on a phone: the proof is the unit tests and `CoreCamwebTest`
+against a real camweb.
+
+**Privacy.** Saved and recent places are `noBackupFilesDir/places.json`, on this phone only. The
+destination, the places, the query and the `geo:` link are in no log line, no diagnostics report and no
+request except the map download (which names a map) and the route to the camera (which is a list of road
+segments of the pack, not an address).
 
 ## Speed cameras
 

@@ -31,7 +31,9 @@ enum class Feature(val wire: String) {
     /** Where the fragments of a recording lie (`GET /api/v1/index/{path}`), to play it while it downloads. */
     CLIP_INDEX("clip_index"),
     /** The owner's picture while the camera starts (`/api/v1/start-picture`). */
-    START_PICTURE("start_picture");
+    START_PICTURE("start_picture"),
+    /** API §20: offline maps and a route on the camera's screen (`/api/v1/nav`). */
+    NAV("nav");
 
     companion object {
         fun parse(values: Iterable<String>): Set<Feature> =

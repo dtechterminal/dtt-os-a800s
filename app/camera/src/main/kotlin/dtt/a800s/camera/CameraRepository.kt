@@ -91,6 +91,27 @@ interface CameraRepository {
     /** `DELETE /api/v1/start-picture`: the DTT OS start screen again. */
     suspend fun resetStartPicture(): StartPicture = notSupported("start_picture")
 
+    // ---- Maps and the route (feature `nav`, API §20) ----
+
+    /** `GET /api/v1/nav`: the camera's packs, room, position, route and where the drive stands. */
+    suspend fun navStatus(): dtt.a800s.camera.nav.NavStatus = notSupported("nav")
+
+    /**
+     * Sends a pack file in chunks, going on where an earlier attempt stopped, then waits for the
+     * camera to check it; the last progress is `done`, and [dtt.a800s.camera.nav.NavSent] via [onSent] says how it
+     * ended. Throws `moving` (the car moves), `maps_full`, `no_space`, `sd_missing`.
+     */
+    fun navSendPack(file: java.io.File, onSent: (dtt.a800s.camera.nav.NavSent) -> Unit): Flow<TransferProgress> = notSupported("nav")
+
+    /** `DELETE /api/v1/nav/packs/{id}`. Throws `moving`. */
+    suspend fun navRemovePack(id: String): dtt.a800s.camera.nav.NavStatus = notSupported("nav")
+
+    /** `PUT /api/v1/nav/route`: guidance starts. Throws `bad_route`, `pack_missing`. */
+    suspend fun navSetRoute(route: ByteArray): dtt.a800s.camera.nav.NavStatus = notSupported("nav")
+
+    /** `DELETE /api/v1/nav/route`: guidance ends. */
+    suspend fun navClearRoute(): dtt.a800s.camera.nav.NavStatus = notSupported("nav")
+
     // ---- Speed cameras (feature `speedcams`) ----
 
     /** `GET /api/v1/speedcams`: the list the camera holds, or null when it has none (404). */
@@ -329,6 +350,15 @@ object ErrorCodes {
     const val BUSY = "busy"
     /** The camera cannot install slot packages until its one-time SD-card setup (API §11 `armed`). */
     const val NOT_ARMED = "not_armed"
+    /** Maps are not written to the card while the car moves (API §20.2). */
+    const val MOVING = "moving"
+    /** The camera's maps folder is at its limit. */
+    const val MAPS_FULL = "maps_full"
+    const val NO_SPACE = "no_space"
+    const val SD_MISSING = "sd_missing"
+    /** The route's map is not on the camera. */
+    const val PACK_MISSING = "pack_missing"
+    const val BAD_ROUTE = "bad_route"
     const val NOT_CONNECTED = "not_connected"
     /** The phone's storage is full (from this app, not the camera). */
     const val PHONE_FULL = "phone_full"

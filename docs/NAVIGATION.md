@@ -63,8 +63,9 @@ mapping kills the process with SIGBUS; a failed `pread` is an error the screen c
 cache bounds RAM: in the shell 1 MiB of decoded tiles and 32 pages of 8 KiB.
 
 **Never written while driving.** camweb stores a pack only while the car is stopped (GPS speed
-under 2 m/s, else `409 moving`), streams it to a temporary name, checks the SHA-256 the phone
-signed, then renames it. The reader opens packs read-only. A pack is checked once, whole, at
+under 2 m/s, else `409 moving`; no fix counts as stopped). It arrives in signed chunks of 4 MiB
+under a temporary name, each on the card before the next is asked for, is read back whole, then
+renamed (API.md §20.2). The reader opens packs read-only. A pack is checked once, whole, at
 upload; after that only the header CRC, and each 8 KiB page's CRC the first time it is read
 after the pack is opened (reading 100 MB back from the card at every start would compete with
 the recorder; checking a page on every read made a search ten times slower).
@@ -85,9 +86,9 @@ works on one graph. Routes across two packs are not supported.
 `dtt-navpack build IN.osm.pbf OUT.dttmap [--bbox W,S,E,N] [--detail W,S,E,N]... [--base-class C]`
 runs on macOS, Linux and Windows (pure Rust; the PBF reader is ours, the only dependency is the
 inflate crate already in the workspace). It also has `info`, `verify`, `render` (PNG),
-`route`, `route-check`, `search` and `bench-draw`. Later, packs can be hosted as static files next to a small JSON index
-(`id`, name, box, bytes, SHA-256, data date); the app would fetch the index, download over HTTPS
-and verify the hash. Nothing is published now.
+`route`, `route-check`, `search` and `bench-draw`. Packs can be hosted as static files next to a small JSON index
+(`dtt-map-index`, docs/CONTRACTS.md: id, name, URL, bytes, SHA-256, data date); the app fetches the index,
+downloads over HTTPS and checks size, hash and id. Nothing is published now, and the app says so.
 
 ODbL: the credit line is in the pack and is shown on the camera's map screen (bottom corner),
 on the app's map and in the app's licence list.
@@ -151,12 +152,38 @@ guidance, house numbers in search, routes across two packs.
   talk over each other, and the guidance clips are in speedcamd's driving pack). Still to
   write there: read `/tmp/nav/route.bin`, open the pack with that id, call `Navigator::fix` at
   1–2 Hz from the GPS mux, say `Tick::say`, publish the section.
-- `camweb`: `/api/v1/nav/*` (packs, route, status), signed like other calls. **Not built**, and
-  not yet in docs/API.md. Until then a pack reaches the camera by copying the file to the card's
-  `.dtt-maps` folder on a computer, which is enough for the map and the compass.
+- `camweb`: `/api/v1/nav/*` (packs, route, state), signed like other calls: API.md §20,
+  feature `nav`. **Built**, host-tested (`camweb/tests/nav.rs`). A pack copied to the card's
+  `.dtt-maps` folder with a computer works the same.
+- `camweb mapstore`: the one writer of the folder. On the camera only root may write the card
+  (the recorder mounts it so), and camweb is not root. So camweb checks, and this small mode of
+  the same binary, run by the supervisor as `sdfix` with CAP_DAC_OVERRIDE, on demand, writes
+  the chunks, names the checked file and removes files, in that folder only
+  (`camweb/src/mapstore.rs`, CONTRACTS "Maps and the route"). **Built**, host-tested through its
+  socket; the service entry, the `start:mapstore` rule and camweb's new group `gps` (to ask the
+  mux whether the car moves) are in `services.toml` and `users.table` and pass the supervisor's
+  checks of those files, but **have never run on a camera**.
 - Speed limit for the overspeed warning: `dtt_nav::matcher::road_at(pack, position, course,
   previous edge)` gives the limit (if the map has one), the road's name and class, or nothing
   when no road within 30 m runs the car's way.
+
+## Hostile files
+
+A pack or a route may come from anywhere, so every reader treats the file as an opponent's:
+
+- Checksums only say the file is the one that was built. Behind them every number is checked
+  where it is used: offsets and lengths against their section, node and edge numbers against
+  the counts, and limits on what one read may allocate or loop over: a tile 1 MiB, 64 ways out
+  of a junction, 20,000 points in a line, 20,000 edges in a cell, 200,000 points in a route's
+  line, 50,000 edges in a route. The largest in the four real packs: 100 KB, 6, 205 and 1,086
+  (`dtt-navpack verify` prints them; the builder refuses to write a pack beyond a limit).
+- Costs add up saturating; a search stops at its settle limit whatever the graph says.
+- `nav/tests/hostile.rs` damages the town pack 600 times in random places, puts the checksums
+  right again and drives every reader over it: open, verify, draw, match, route, the line,
+  re-join, the follower, search. It also cuts and grows the file, and feeds made-up routes.
+  The rule tested: an error or a wrong map, never a panic, and no allocation beyond the limits.
+- What this does not cover: a pack that is valid and lies (a road that is not there). The
+  owner chooses where packs come from.
 
 ## Stages
 
@@ -247,19 +274,28 @@ in each pack. A pair "without a way" (1 to 46 per pack) is one the Dijkstra cann
 | 3 Map screen | done | shell tests (`nav_tests.rs`), simulator pictures |
 | 4 Routing, matching, guidance, re-routing | done as a library | `nav/tests/route.rs`, `nav/tests/session.rs`, `dtt-navpack route-check` above |
 | 5 Guidance screen and voice | **half** | the screen: shell test and `shell/sim/guide.script` pictures, fed by a scripted `nav` section. Clip ids: tested against the list in voice/README.md. Nothing on the camera follows a route or speaks yet ("Camera processes") |
-| 6 App | **not done** | only the library side exists: search, routing, the route's bytes. No API, no `core/` binding, no screen |
+| 6 App | done, **never run on a phone** | API.md §20 in camweb with the card writer, and dtt-core's client (`camweb/tests/nav.rs`). The app (app/README.md "Navigation"): maps imported or downloaded, sent and removed; a place by name, long press, saved place or `geo:` link; the route planned on the phone from the camera's position; start and stop. `NavTest`, `NavLogicTest`, and `CoreCamwebTest` through the real bindings against a real camweb. Progress shows nothing until stage 5's follower exists |
 | 7 Speed limit from the map | function only | `matcher::road_at`, tested on the fixture; nobody calls it yet |
 
 Only the camera can prove:
 
 - the real time to draw a frame and to show it, and that recording drops no frame meanwhile;
 - reading a pack from the card while the recorder writes to it (latency, frames);
+- sending a pack at all: the card writer's service entry, its capability and the socket's
+  group, the `start:mapstore` rule, camweb reading the mux as a member of `gps`;
+- what an upload costs the recorder: 4 MiB chunks arrive at up to 9 MB/s and each is synced to
+  the card the recorder is writing to (only while the car stands, but parked recording goes
+  on), then the whole file is read back once (estimated 10 s per 100 MB; not measured);
 - that cardv tolerates packs up to the 192 MiB cap next to its own files (R16 says 500 MB of
   foreign files is the limit; the margin is ours);
 - the map and the heading under cardv, where the `gps` section lags about 4 s: the marker will
   trail the car by that much until the screen reads the GPS mux itself;
 - GPS course quality at walking speeds (the compass holds the last heading under 1.5 m/s);
 - prompt timing by ear, and every clip of a real voice pack.
+
+Only a phone can prove: the app's two screens at all (layout, the keyboard over the sheet, the long
+press on the map, right-to-left), Android's file picker handing over a large pack, a `geo:` link from
+another app, and an upload that goes on after the screen is left.
 
 Known gaps: names are horizontal and in the one font with Latin-1, so a street named only in
 another script shows its Latin name or its number, else nothing; the route's first and last

@@ -119,7 +119,8 @@ private const val AREA = "dtt-area"
  * null for none. Read outside composition: its steps compose nothing and leave the camera alone.
  *
  * [area] is drawn over the content and leaves the camera alone too. [onTap] hears where the map was
- * tapped and how many metres a dp is there, to tell how exact a finger can be.
+ * tapped and how many metres a dp is there, to tell how exact a finger can be. [onLongPress] hears
+ * where a finger was held.
  */
 @Composable
 fun TrackMap(
@@ -132,6 +133,7 @@ fun TrackMap(
     moving: () -> Pair<Double, Double>? = { null },
     area: MapArea? = null,
     onTap: ((lat: Double, lon: Double, metresPerDp: Double) -> Unit)? = null,
+    onLongPress: ((lat: Double, lon: Double) -> Unit)? = null,
 ) {
     val env = LocalMapEnv.current
     val scheme = MaterialTheme.colorScheme
@@ -288,6 +290,17 @@ fun TrackMap(
         }
         m.addOnMapClickListener(click)
         onDispose { m.removeOnMapClickListener(click) }
+    }
+
+    val held by rememberUpdatedState(onLongPress)
+    if (onLongPress != null) DisposableEffect(map) {
+        val m = map ?: return@DisposableEffect onDispose {}
+        val hold = MapLibreMap.OnMapLongClickListener { at ->
+            held?.invoke(at.latitude, at.longitude)
+            true
+        }
+        m.addOnMapLongClickListener(hold)
+        onDispose { m.removeOnMapLongClickListener(hold) }
     }
 
     val uri = LocalUriHandler.current

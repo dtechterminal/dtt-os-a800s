@@ -1,0 +1,680 @@
+# The map, compass and guidance screens' texts (format: see screens.txt).
+
+# A word in the middle of the screen and the line under it.
+place nav_word 832 1 Head84 Key64 Key50
+place nav_line 832 1 Line24
+# The compass: the heading in words, the letters on the tape, the note under the words.
+place nav_heading 832 1 Lead46
+place nav_point 96 1 Lead46 Lead40
+place nav_note 832 1 Caps20
+# Guidance over the map: the distance or the state, the manoeuvre, what is left; the scale.
+place nav_dist 400 1 Lead46
+place nav_state 400 1 Lead46 Lead40
+place nav_turn 400 1 Caps20
+place nav_left 440 1 Caps20
+place nav_scale 200 1 Caps20
+
+# ---- Titles and keys
+
+== MAP
+@ title_right
+hi नक्शा
+es MAPA
+pt MAPA
+ru КАРТА
+tr HARİTA
+pl MAPA
+fa نقشه
+
+== MAP · NORTH UP
+@ title_right
+hi नक्शा · उत्तर ऊपर
+es MAPA · NORTE ARRIBA
+pt MAPA · NORTE EM CIMA
+ru КАРТА · СЕВЕР ВВЕРХУ
+tr HARİTA · KUZEY YUKARI
+pl MAPA · PÓŁNOC U GÓRY
+fa نقشه · شمال بالا
+
+== COMPASS
+@ title_right
+hi कंपास
+es BRÚJULA
+pt BÚSSOLA
+ru КОМПАС
+tr PUSULA
+pl KOMPAS
+fa قطب‌نما
+
+== OUT
+@ key
+hi छोटा
+es LEJOS
+pt LONGE
+ru ДАЛЬШЕ
+tr UZAK
+pl DALEJ
+fa دور
+
+== IN
+@ key
+hi बड़ा
+es CERCA
+pt PERTO
+ru БЛИЖЕ
+tr YAKIN
+pl BLIŻEJ
+fa نزدیک
+
+== compass
+@ sub
+hi कंपास
+es brújula
+pt bússola
+ru компас
+tr pusula
+pl kompas
+fa قطب‌نما
+
+== map
+@ sub
+hi नक्शा
+es mapa
+pt mapa
+ru карта
+tr harita
+pl mapa
+fa نقشه
+
+== live view
+@ sub
+hi लाइव वीडियो
+es imagen
+pt imagem
+ru картинка
+tr canlı görüntü
+pl podgląd
+fa تصویر زنده
+
+== closer
+@ sub
+hi और बड़ा
+es más cerca
+pt mais perto
+ru ещё ближе
+tr daha yakın
+pl jeszcze bliżej
+fa نزدیک‌تر
+
+== hold: auto
+@ sub
+hi दबाए रखें: ऑटो
+es mantener: auto
+pt segure: auto
+ru держать: авто
+tr basılı tut: oto
+pl przytrzymaj: auto
+fa نگه دارید: خودکار
+
+== hold: car up
+@ sub
+hi दबाए रखें: कार ऊपर
+es mantener: rumbo
+pt segure: rumo
+ru держать: по ходу
+tr basılı tut: yön
+pl przytrzymaj: kurs
+fa نگه دارید: مسیر
+
+== hold: north up
+@ sub
+hi दबाए रखें: उत्तर
+es mantener: norte
+pt segure: norte
+ru держать: север
+tr basılı tut: kuzey
+pl przytrzymaj: północ
+fa نگه دارید: شمال
+
+== hold: map
+@ sub
+hi दबाकर: नक्शा
+es mantener: mapa
+pt segure: mapa
+ru держать: карта
+tr basılı tut: harita
+pl przytrzymaj: mapa
+fa نگه دارید: نقشه
+
+# ---- The map without a picture
+
+== NO MAP HERE
+@ nav_word
+hi यहाँ नक्शा नहीं
+es SIN MAPA AQUÍ
+pt SEM MAPA AQUI
+ru ЗДЕСЬ НЕТ КАРТЫ
+tr BURADA HARİTA YOK
+pl TU NIE MA MAPY
+fa اینجا نقشه نیست
+
+== Send a map of this region from the app.
+@ nav_line
+hi ऐप से इस इलाके का नक्शा भेजें।
+es Envíe un mapa de esta zona desde la app.
+pt Envie um mapa desta região pelo app.
+ru Отправьте карту этого региона из приложения.
+tr Uygulamadan bu bölgenin haritasını gönderin.
+pl Wyślij mapę tego regionu z aplikacji.
+fa نقشهٔ این منطقه را از برنامه بفرستید.
+
+== MAP NOT READABLE
+@ nav_word
+hi नक्शा पढ़ा नहीं गया
+es MAPA ILEGIBLE
+pt MAPA ILEGÍVEL
+ru КАРТА НЕ ЧИТАЕТСЯ
+tr HARİTA OKUNAMIYOR
+pl MAPA NIECZYTELNA
+fa نقشه خوانده نشد
+
+== Send the map again from the app.
+@ nav_line
+hi ऐप से नक्शा फिर भेजें।
+es Envíe el mapa otra vez desde la app.
+pt Envie o mapa de novo pelo app.
+ru Отправьте карту из приложения ещё раз.
+tr Haritayı uygulamadan yeniden gönderin.
+pl Wyślij mapę z aplikacji jeszcze raz.
+fa نقشه را دوباره از برنامه بفرستید.
+
+== NO MAP
+@ nav_word
+hi नक्शा नहीं
+es SIN MAPA
+pt SEM MAPA
+ru НЕТ КАРТЫ
+tr HARİTA YOK
+pl BRAK MAPY
+fa بدون نقشه
+
+== Maps are not set up on this camera.
+@ nav_line
+hi इस कैमरे में नक्शे चालू नहीं हैं।
+es Esta cámara no tiene los mapas activados.
+pt Os mapas não estão ativados nesta câmera.
+ru На этой камере карты не настроены.
+tr Bu kamerada haritalar kurulu değil.
+pl Mapy nie są włączone w tej kamerze.
+fa نقشه‌ها در این دوربین راه‌اندازی نشده‌اند.
+
+== NO GPS@map
+@ nav_word
+hi GPS नहीं
+es SIN GPS
+pt SEM GPS
+ru НЕТ GPS
+tr GPS YOK
+pl BRAK GPS
+fa بدون GPS
+
+== Waiting for a GPS fix.
+@ nav_line
+hi GPS सिग्नल का इंतज़ार।
+es Esperando la señal GPS.
+pt Aguardando o sinal de GPS.
+ru Жду сигнал GPS.
+tr GPS konumu bekleniyor.
+pl Czekam na sygnał GPS.
+fa در انتظار سیگنال GPS.
+
+== MAP@loading
+@ nav_word
+hi नक्शा
+es MAPA
+pt MAPA
+ru КАРТА
+tr HARİTA
+pl MAPA
+fa نقشه
+
+== Loading.
+@ nav_line
+hi खुल रहा है।
+es Cargando.
+pt Carregando.
+ru Загружается.
+tr Yükleniyor.
+pl Wczytywanie.
+fa در حال بارگیری.
+
+# ---- The compass
+
+== DRIVE
+@ nav_word
+hi चलाइए
+es CONDUZCA
+pt DIRIJA
+ru ПОЕЗЖАЙТЕ
+tr SÜRÜN
+pl JEDŹ
+fa حرکت کنید
+
+== The heading comes from GPS and shows once the car moves.
+@ nav_line
+hi दिशा GPS से आती है और कार चलने पर दिखती है।
+es El rumbo viene del GPS y aparece cuando el coche se mueve.
+pt O rumo vem do GPS e aparece quando o carro anda.
+ru Курс берётся из GPS и появится, когда машина поедет.
+tr Yön GPS'ten gelir ve araç hareket edince görünür.
+pl Kurs pochodzi z GPS i pojawi się, gdy auto ruszy.
+fa جهت از GPS می‌آید و با حرکت خودرو نشان داده می‌شود.
+
+== LAST HEADING · DRIVE TO UPDATE
+@ nav_note
+hi पिछली दिशा · नई के लिए चलाइए
+es ÚLTIMO RUMBO · CONDUZCA PARA ACTUALIZAR
+pt ÚLTIMO RUMO · DIRIJA PARA ATUALIZAR
+ru ПОСЛЕДНИЙ КУРС · ОБНОВИТСЯ В ДВИЖЕНИИ
+tr SON YÖN · GÜNCELLEMEK İÇİN SÜRÜN
+pl OSTATNI KURS · RUSZ, ABY ODŚWIEŻYĆ
+fa آخرین جهت · برای تازه شدن حرکت کنید
+
+== LAST HEADING · NO GPS
+@ nav_note
+hi पिछली दिशा · GPS नहीं
+es ÚLTIMO RUMBO · SIN GPS
+pt ÚLTIMO RUMO · SEM GPS
+ru ПОСЛЕДНИЙ КУРС · НЕТ GPS
+tr SON YÖN · GPS YOK
+pl OSTATNI KURS · BRAK GPS
+fa آخرین جهت · بدون GPS
+
+== NORTH
+@ nav_heading
+hi उत्तर
+es NORTE
+pt NORTE
+ru СЕВЕР
+tr KUZEY
+pl PÓŁNOC
+fa شمال
+
+== NORTH EAST
+@ nav_heading
+hi उत्तर-पूर्व
+es NORESTE
+pt NORDESTE
+ru СЕВЕРО-ВОСТОК
+tr KUZEYDOĞU
+pl PÓŁNOCNY WSCHÓD
+fa شمال شرقی
+
+== EAST
+@ nav_heading
+hi पूर्व
+es ESTE
+pt LESTE
+ru ВОСТОК
+tr DOĞU
+pl WSCHÓD
+fa شرق
+
+== SOUTH EAST
+@ nav_heading
+hi दक्षिण-पूर्व
+es SURESTE
+pt SUDESTE
+ru ЮГО-ВОСТОК
+tr GÜNEYDOĞU
+pl POŁUDNIOWY WSCHÓD
+fa جنوب شرقی
+
+== SOUTH
+@ nav_heading
+hi दक्षिण
+es SUR
+pt SUL
+ru ЮГ
+tr GÜNEY
+pl POŁUDNIE
+fa جنوب
+
+== SOUTH WEST
+@ nav_heading
+hi दक्षिण-पश्चिम
+es SUROESTE
+pt SUDOESTE
+ru ЮГО-ЗАПАД
+tr GÜNEYBATI
+pl POŁUDNIOWY ZACHÓD
+fa جنوب غربی
+
+== WEST
+@ nav_heading
+hi पश्चिम
+es OESTE
+pt OESTE
+ru ЗАПАД
+tr BATI
+pl ZACHÓD
+fa غرب
+
+== NORTH WEST
+@ nav_heading
+hi उत्तर-पश्चिम
+es NOROESTE
+pt NOROESTE
+ru СЕВЕРО-ЗАПАД
+tr KUZEYBATI
+pl PÓŁNOCNY ZACHÓD
+fa شمال غربی
+
+# The letters on the tape. Hindi and Persian keep the international ones: the word is below.
+== N@compass
+@ nav_point
+hi N
+es N
+pt N
+ru С
+tr K
+pl N
+fa N
+
+== NE@compass
+@ nav_point
+hi NE
+es NE
+pt NE
+ru СВ
+tr KD
+pl NE
+fa NE
+
+== E@compass
+@ nav_point
+hi E
+es E
+pt L
+ru В
+tr D
+pl E
+fa E
+
+== SE@compass
+@ nav_point
+hi SE
+es SE
+pt SE
+ru ЮВ
+tr GD
+pl SE
+fa SE
+
+== S@compass
+@ nav_point
+hi S
+es S
+pt S
+ru Ю
+tr G
+pl S
+fa S
+
+== SW@compass
+@ nav_point
+hi SW
+es SO
+pt SO
+ru ЮЗ
+tr GB
+pl SW
+fa SW
+
+== W@compass
+@ nav_point
+hi W
+es O
+pt O
+ru З
+tr B
+pl W
+fa W
+
+== NW@compass
+@ nav_point
+hi NW
+es NO
+pt NO
+ru СЗ
+tr KB
+pl NW
+fa NW
+
+# ---- Guidance
+
+== {0} M
+@ nav_dist 950
+@ nav_scale 500
+hi {0} M
+es {0} M
+pt {0} M
+ru {0} М
+tr {0} M
+pl {0} M
+fa {0} M
+
+== {0} KM
+@ nav_dist 9.9
+@ nav_dist 9,9
+@ nav_scale 5000
+hi {0} KM
+es {0} KM
+pt {0} KM
+ru {0} КМ
+tr {0} KM
+pl {0} KM
+fa {0} KM
+
+== {0} MI
+@ nav_dist 9.9
+@ nav_dist 9,9
+@ nav_scale 5000
+hi {0} MI
+es {0} MI
+pt {0} MI
+ru {0} МИ
+tr {0} MI
+pl {0} MI
+fa {0} MI
+
+== {0} FT
+@ nav_dist 500
+@ nav_scale 500
+hi {0} FT
+es {0} FT
+pt {0} FT
+ru {0} ФТ
+tr {0} FT
+pl {0} FT
+fa {0} FT
+
+== {0} · {1} MIN
+@ nav_left ~{0} KM | 59
+hi {0} · {1} मिनट
+es {0} · {1} MIN
+pt {0} · {1} MIN
+ru {0} · {1} МИН
+tr {0} · {1} DK
+pl {0} · {1} MIN
+fa {0} · {1} دقیقه
+
+== {0} · {1} H {2} MIN
+@ nav_left ~{0} KM | 23 | 59
+hi {0} · {1} घंटे {2} मिनट
+es {0} · {1} H {2} MIN
+pt {0} · {1} H {2} MIN
+ru {0} · {1} Ч {2} МИН
+tr {0} · {1} SA {2} DK
+pl {0} · {1} H {2} MIN
+fa {0} · {1} ساعت {2} دقیقه
+
+== TURN LEFT
+@ nav_turn
+hi बाएँ मुड़ें
+es GIRE A LA IZQUIERDA
+pt VIRE À ESQUERDA
+ru НАЛЕВО
+tr SOLA DÖNÜN
+pl SKRĘĆ W LEWO
+fa به چپ بپیچید
+
+== TURN RIGHT
+@ nav_turn
+hi दाएँ मुड़ें
+es GIRE A LA DERECHA
+pt VIRE À DIREITA
+ru НАПРАВО
+tr SAĞA DÖNÜN
+pl SKRĘĆ W PRAWO
+fa به راست بپیچید
+
+== BEAR LEFT
+@ nav_turn
+hi हल्का बाएँ
+es LIGERAMENTE A LA IZQUIERDA
+pt LEVEMENTE À ESQUERDA
+ru ПЛАВНО НАЛЕВО
+tr HAFİF SOLA
+pl LEKKO W LEWO
+fa کمی به چپ
+
+== BEAR RIGHT
+@ nav_turn
+hi हल्का दाएँ
+es LIGERAMENTE A LA DERECHA
+pt LEVEMENTE À DIREITA
+ru ПЛАВНО НАПРАВО
+tr HAFİF SAĞA
+pl LEKKO W PRAWO
+fa کمی به راست
+
+== SHARP LEFT
+@ nav_turn
+hi तीखा बाएँ
+es GIRO CERRADO A LA IZQUIERDA
+pt CURVA FECHADA À ESQUERDA
+ru РЕЗКО НАЛЕВО
+tr KESKİN SOLA
+pl OSTRO W LEWO
+fa تند به چپ
+
+== SHARP RIGHT
+@ nav_turn
+hi तीखा दाएँ
+es GIRO CERRADO A LA DERECHA
+pt CURVA FECHADA À DIREITA
+ru РЕЗКО НАПРАВО
+tr KESKİN SAĞA
+pl OSTRO W PRAWO
+fa تند به راست
+
+== KEEP LEFT
+@ nav_turn
+hi बाएँ रहें
+es MANTÉNGASE A LA IZQUIERDA
+pt MANTENHA-SE À ESQUERDA
+ru ДЕРЖИТЕСЬ ЛЕВЕЕ
+tr SOLDAN DEVAM EDİN
+pl TRZYMAJ SIĘ LEWEJ
+fa سمت چپ بمانید
+
+== KEEP RIGHT
+@ nav_turn
+hi दाएँ रहें
+es MANTÉNGASE A LA DERECHA
+pt MANTENHA-SE À DIREITA
+ru ДЕРЖИТЕСЬ ПРАВЕЕ
+tr SAĞDAN DEVAM EDİN
+pl TRZYMAJ SIĘ PRAWEJ
+fa سمت راست بمانید
+
+== TURN ROUND
+@ nav_turn
+hi वापस मुड़ें
+es DÉ LA VUELTA
+pt FAÇA O RETORNO
+ru РАЗВЕРНИТЕСЬ
+tr GERİ DÖNÜN
+pl ZAWRÓĆ
+fa دور بزنید
+
+== ROUNDABOUT · EXIT {0}
+@ nav_turn 8
+hi गोल चक्कर · निकास {0}
+es ROTONDA · SALIDA {0}
+pt ROTATÓRIA · SAÍDA {0}
+ru КРУГ · СЪЕЗД {0}
+tr DÖNEL KAVŞAK · ÇIKIŞ {0}
+pl RONDO · ZJAZD {0}
+fa میدان · خروجی {0}
+
+== ROUNDABOUT
+@ nav_turn
+hi गोल चक्कर
+es ROTONDA
+pt ROTATÓRIA
+ru КРУГОВОЕ ДВИЖЕНИЕ
+tr DÖNEL KAVŞAK
+pl RONDO
+fa میدان
+
+== DESTINATION
+@ nav_turn
+hi मंज़िल
+es DESTINO
+pt DESTINO
+ru ПУНКТ НАЗНАЧЕНИЯ
+tr VARIŞ NOKTASI
+pl CEL
+fa مقصد
+
+== FOLLOW THE ROAD
+@ nav_turn
+hi सड़क पर चलते रहें
+es SIGA LA CARRETERA
+pt SIGA A ESTRADA
+ru ПО ДОРОГЕ
+tr YOLU TAKİP EDİN
+pl JEDŹ DROGĄ
+fa جاده را ادامه دهید
+
+== OFF ROUTE
+@ nav_state
+hi रास्ते से हटे
+es FUERA DE RUTA
+pt FORA DA ROTA
+ru НЕ НА МАРШРУТЕ
+tr ROTA DIŞI
+pl POZA TRASĄ
+fa خارج از مسیر
+
+== LOOKING FOR A WAY BACK
+@ nav_turn
+hi वापसी का रास्ता खोज रहा है
+es BUSCANDO CÓMO VOLVER
+pt BUSCANDO O CAMINHO DE VOLTA
+ru ИЩУ ПУТЬ ОБРАТНО
+tr GERİ DÖNÜŞ YOLU ARANIYOR
+pl SZUKAM DROGI POWROTNEJ
+fa در جستجوی راه برگشت
+
+== ARRIVED
+@ nav_state
+hi पहुँच गए
+es HA LLEGADO
+pt VOCÊ CHEGOU
+ru ВЫ НА МЕСТЕ
+tr VARDINIZ
+pl JESTEŚ NA MIEJSCU
+fa رسیدید

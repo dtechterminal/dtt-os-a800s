@@ -151,19 +151,26 @@ fn io_err(e: std::io::Error) -> Error {
     Error::Io(e.to_string())
 }
 
+/// The header of a pack, checked (its CRC, and the file is as long as it says), without the
+/// rest: enough to list a pack.
+pub fn header_of<S: Source>(src: &mut S) -> Result<Header, Error> {
+    let mut probe = [0u8; format::HEADER_PROBE];
+    src.read_at(0, &mut probe).map_err(|_| Error::Magic)?;
+    let len = Header::probe(&probe)?;
+    let mut hb = vec![0u8; len];
+    src.read_at(0, &mut hb).map_err(io_err)?;
+    let header = Header::decode(&hb)?;
+    if header.file_len != src.len() {
+        return Err(Error::Corrupt("file length"));
+    }
+    Ok(header)
+}
+
 impl<S: Source> Pack<S> {
     /// Opens a pack: reads and checks the header and the page checksums. `cache_pages` pages
     /// of 8 KiB are kept in memory (at least 8).
     pub fn open(mut src: S, cache_pages: usize) -> Result<Pack<S>, Error> {
-        let mut probe = [0u8; format::HEADER_PROBE];
-        src.read_at(0, &mut probe).map_err(|_| Error::Magic)?;
-        let len = Header::probe(&probe)?;
-        let mut hb = vec![0u8; len];
-        src.read_at(0, &mut hb).map_err(io_err)?;
-        let header = Header::decode(&hb)?;
-        if header.file_len != src.len() {
-            return Err(Error::Corrupt("file length"));
-        }
+        let header = header_of(&mut src)?;
         let need = |id| header.section(id).ok_or(Error::Corrupt("section missing"));
         let pc = need(sec::PAGECRC)?;
         if pc.off % PAGE as u64 != 0 || pc.len != pc.off / PAGE as u64 * 4 {
@@ -351,7 +358,7 @@ impl<S: Source> Pack<S> {
         }
         let off = u64::from(self.u32_at(s.off + 8 + lo * 16 + 8)?);
         let len = u64::from(self.u32_at(s.off + 8 + lo * 16 + 12)?);
-        if off.checked_add(len).is_none_or(|e| e > s.len) || len > 16 << 20 {
+        if off.checked_add(len).is_none_or(|e| e > s.len) || len > format::MAX_TILE_BYTES {
             return Err(Error::Corrupt("tile outside its section"));
         }
         let mut b = vec![0u8; len as usize];
@@ -385,7 +392,9 @@ impl<S: Source> Pack<S> {
         self.read(self.s_nodes.off + u64::from(i) * NODE_LEN, &mut b)?;
         let g = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
         let (first, next) = (g(8), g(20));
-        if first > next || next > self.edge_count() {
+        // No junction has more ways out than this; a file that says so would make every
+        // search step as long as the file.
+        if first > next || next > self.edge_count() || next - first > format::MAX_DEGREE {
             return Err(Error::Corrupt("node edges"));
         }
         Ok((
@@ -457,7 +466,7 @@ impl<S: Source> Pack<S> {
                 Ok(v as i64)
             };
             let n = next(self)?;
-            if n > 100_000 {
+            if n > format::MAX_SHAPE_POINTS {
                 return Err(Error::Corrupt("shape length"));
             }
             let (mut x, mut y) = (i64::from(origin.x), i64::from(origin.y));
@@ -561,7 +570,10 @@ impl<S: Source> Pack<S> {
         let a = u64::from(self.u32_at(base + lo * 12 + 8)?);
         let b = u64::from(self.u32_at(base + (lo + 1) * 12 + 8)?);
         let list = base + (self.n_cells + 1) * 12;
-        if a > b || list + b * 4 > self.s_cells.off + self.s_cells.len || b - a > 100_000 {
+        if a > b
+            || list + b * 4 > self.s_cells.off + self.s_cells.len
+            || b - a > format::MAX_CELL_EDGES
+        {
             return Err(Error::Corrupt("cell list"));
         }
         let mut buf = vec![0u8; ((b - a) * 4) as usize];
@@ -575,6 +587,53 @@ impl<S: Source> Pack<S> {
             out.push(e);
         }
         Ok(())
+    }
+
+    /// Reads every tile, junction, edge, line and cell list once, so a pack that passes can
+    /// not fail later on a limit. For the builder and the phone: on a country this reads the
+    /// whole file. Returns the largest of each: (tile bytes, ways out of a junction, points
+    /// of a line, edges of a cell).
+    pub fn walk(&mut self) -> Result<[u64; 4], Error> {
+        let mut most = [0u64; 4];
+        for (s, n) in self.tile_dirs {
+            for i in 0..n {
+                let off = u64::from(self.u32_at(s.off + 8 + i * 16 + 8)?);
+                let len = u64::from(self.u32_at(s.off + 8 + i * 16 + 12)?);
+                if off.checked_add(len).is_none_or(|e| e > s.len) || len > format::MAX_TILE_BYTES {
+                    return Err(Error::Corrupt("tile outside its section"));
+                }
+                let mut b = vec![0u8; len as usize];
+                self.read(s.off + off, &mut b)?;
+                Tile::decode(&b)?;
+                most[0] = most[0].max(len);
+            }
+        }
+        let mut line = Vec::new();
+        for i in 0..self.node_count() {
+            let (_, out) = self.node(i)?;
+            most[1] = most[1].max(u64::from(out.end - out.start));
+            for e in out {
+                let ed = self.edge(e)?;
+                if ed.src != i {
+                    return Err(Error::Corrupt("edge ends"));
+                }
+                line.clear();
+                self.shape(&ed, &mut line)?;
+                most[2] = most[2].max(line.len() as u64);
+                self.name(&ed)?;
+            }
+        }
+        let base = self.s_cells.off + 8;
+        let mut last = u64::from(self.u32_at(base + 8)?);
+        for i in 1..=self.n_cells {
+            let b = u64::from(self.u32_at(base + i * 12 + 8)?);
+            if b < last || b - last > format::MAX_CELL_EDGES {
+                return Err(Error::Corrupt("cell list"));
+            }
+            most[3] = most[3].max(b - last);
+            last = b;
+        }
+        Ok(most)
     }
 
     /// The whole search section (phone only: it can be large).

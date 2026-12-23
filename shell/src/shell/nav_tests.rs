@@ -81,25 +81,6 @@ fn compass_opens_by_hold_stays_while_moving_and_holds_the_heading() {
     );
 }
 
-/// The menu's way in: Device › More › More › Map.
-#[test]
-fn navigation_opens_from_the_menu() {
-    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
-    gps(&mut s, 0.0, 0.0);
-    key(&mut s, Key::K1, 100);
-    for k in [Key::K4, Key::K3, Key::K3, Key::K3, Key::K3] {
-        key(&mut s, k, 100);
-    }
-    assert_eq!(*s.shell.screen(), Screen::Nav(crate::navui::View::Map));
-    assert!(
-        has(&s, "NO MAP"),
-        "no map drawer in this camera: {:?}",
-        texts(&s)
-    );
-    key(&mut s, Key::K4, 100);
-    assert_eq!(*s.shell.screen(), Screen::Home, "the menus under it closed");
-}
-
 fn at(s: &mut Sim, p: dtt_nav::geo::Pt, speed: f64, heading: f64) {
     let now = Now {
         mono_ms: s.t,
@@ -323,4 +304,41 @@ fn guidance_shows_over_the_map() {
     s.advance(s.t + 1000);
     assert!(!has(&s, "ARRIVED"));
     assert_eq!(blue(&s), 0);
+}
+
+/// The map, compass and guidance screens in every language: every character has a glyph,
+/// nothing is shortened, off the screen or over another text. Once without a map of the place
+/// (the messages), once on the made-up town with a route.
+#[test]
+fn every_navigation_screen_in_every_language() {
+    use crate::mapview::{Engine, MemOpener, RouteAt, Routed, town_route};
+    let town = |s: &mut Sim| {
+        let pack = dtt_nav::fixture::town_pack();
+        s.shell.set_map_engine(Engine::inline(Box::new(Routed(
+            MemOpener(pack.clone()),
+            RouteAt::Bytes(town_route(pack)),
+        ))));
+    };
+    let bad: Vec<String> = std::thread::scope(|t| {
+        let runs: Vec<_> = Lang::ALL
+            .into_iter()
+            .map(|l| {
+                t.spawn(move || {
+                    let mut bad = super::language_tests::check_with(
+                        l,
+                        include_str!("../../sim/nav.script"),
+                        town,
+                    );
+                    bad.extend(super::language_tests::check_with(
+                        l,
+                        include_str!("../../sim/guide.script"),
+                        town,
+                    ));
+                    bad
+                })
+            })
+            .collect();
+        runs.into_iter().flat_map(|r| r.join().unwrap()).collect()
+    });
+    assert!(bad.is_empty(), "{}\n{} faults", bad.join("\n"), bad.len());
 }

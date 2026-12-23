@@ -17,6 +17,7 @@
 //!   ([`ApiClient::download_range_to_file`]) also when none come.
 
 mod live;
+mod nav;
 mod net;
 mod types;
 
@@ -41,6 +42,10 @@ use ureq::unversioned::transport::{
 };
 
 pub use live::{LiveReader, LiveStream};
+pub use nav::{
+    NAV_CHUNK_BYTES, NavGuidance, NavPack, NavPosition, NavRoute, NavStatus, NavUpload,
+    NavUploadOutcome, nav_pack_header,
+};
 pub use net::SocketCloser;
 pub use types::{
     ActionResult, CameraAction, ClientInfo, ClipEntry, Confirmation, DeleteResult, DownloadInfo,

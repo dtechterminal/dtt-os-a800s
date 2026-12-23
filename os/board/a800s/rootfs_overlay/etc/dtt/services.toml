@@ -35,8 +35,9 @@ oom_score_adj = -1000
 [supervisor.control]
 # POST /api/v1/actions/reboot; settings whose `apply` is "restart" (API.md §10); the updater
 # and perfd, which run on demand, before camweb talks to their sockets (updater/README.md
-# "On demand", camweb/src/v1/performance.rs).
-camweb = ["reboot", "restart:cardv", "start:updater", "start:perfd"]
+# "On demand", camweb/src/v1/performance.rs); mapstore the same, when a map pack is sent or
+# removed (camweb/src/mapstore.rs).
+camweb = ["reboot", "restart:cardv", "start:updater", "start:perfd", "start:mapstore"]
 # Service-scope updates restart what they replaced; slot updates reboot.
 updater = ["restart:camweb", "restart:netd", "reboot"]
 
@@ -228,7 +229,9 @@ nice = 19
 # recorder mounts the card itself; with vfat defaults files are world-readable
 # but only root can delete (PHASE0: mount options, os/README.md "SD card
 # access"). Group cardv-ctl: the stock control FIFO and nvconf store (Phase 1).
-# Group netd-ctl: netd's socket (/run/netd, rcS).
+# Group netd-ctl: netd's socket (/run/netd, rcS). Group gps: the GPS mux, asked only whether
+# the car moves before a map pack is written to the card (API.md §20; `subscribe`, never
+# `rate` or `mode`).
 # Delayed tier, the same gate as wifi-driver: nobody can reach camweb before the hotspot is up,
 # and the screen's pairing view waits for its control socket. `after` cardv orders the first
 # start only (or ends at the 20 s timeout): camweb runs and restarts with cardv stopped.
@@ -242,7 +245,7 @@ exec = ["/usr/bin/camweb", "-data", "/data/camweb", "-ctl-socket", "/run/dtt/cam
         "-updater-socket", "/run/dtt/updater.sock", "-updater-on-demand",
         "-perfd-socket", "/tmp/perfd.sock", "-perfd-on-demand"]
 user = "camweb"
-supplementary_groups = ["dtt-ctl", "media", "dtt-update", "cardv-ctl", "netd-ctl"]
+supplementary_groups = ["dtt-ctl", "media", "dtt-update", "cardv-ctl", "netd-ctl", "gps"]
 capabilities = ["CAP_SYS_TIME"]
 after = ["cardv"]
 critical = true
@@ -274,6 +277,25 @@ wait_for_file = "/tmp/cardv_rec"
 wait_for_timeout_s = 60
 start_delay_s = 120
 nice = 19
+
+# Map packs (camweb/src/mapstore.rs, docs/NAVIGATION.md): the one writer of /mnt/mmc/.dtt-maps.
+# A mode of the camweb binary with no network: camweb's own user cannot write the card, which
+# the recorder mounts root-only, so camweb checks a pack (it can read the card) and this
+# writes the bytes, names the checked file and removes files, in that folder only.
+# CAP_DAC_OVERRIDE to write there, as rearfix. Group dtt-ctl: its socket in /run/dtt (0660;
+# camweb reaches it, nobody else needs to). On demand: camweb asks `start:mapstore` when a
+# phone sends or removes a map; it exits 0 after 120 s without a request. Not critical.
+[[service]]
+name = "mapstore"
+exec = ["/usr/bin/camweb", "mapstore", "--sd", "/mnt/mmc", "--idle-exit-s", "120"]
+user = "sdfix"
+group = "dtt-ctl"
+supplementary_groups = ["media"]
+capabilities = ["CAP_DAC_OVERRIDE"]
+on_demand = true
+restart = "on-failure"
+max_failures = 3
+oom_score_adj = 500
 
 # speedcamd (speedcam/README.md): spoken speed-camera alerts from the list the phone pushes to
 # /data/speedcams (camweb, API.md §18). Reads GPS from the mux (/tmp/gps.sock) and plays

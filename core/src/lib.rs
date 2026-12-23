@@ -56,8 +56,13 @@ pub mod bundle;
 #[cfg(feature = "client")]
 pub mod client;
 
+#[cfg(feature = "client")]
+pub mod navplan;
+
 #[cfg(feature = "uniffi")]
 pub mod ffi;
+#[cfg(feature = "uniffi")]
+pub mod nav_ffi;
 
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();

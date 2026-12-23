@@ -43,13 +43,20 @@ fn line(w: &crate::widget::Widget) -> Option<(Rect, crate::assets::Font, &str)> 
 }
 
 fn check(lang: Lang, script: &str) -> Vec<String> {
+    check_with(lang, script, |_| {})
+}
+
+/// [`check`] on a simulator that `setup` prepared (the map screens' packs).
+pub(super) fn check_with(lang: Lang, script: &str, setup: impl Fn(&mut Sim)) -> Vec<String> {
     let steps = parse_script(script).unwrap();
     let settings = Settings {
         language: lang,
         ..Settings::default()
     };
     let mut bad = Vec::new();
-    Sim::new(PixelFormat::Argb4444, settings).run(&steps, |s, name| {
+    let mut sim = Sim::new(PixelFormat::Argb4444, settings);
+    setup(&mut sim);
+    sim.run(&steps, |s, name| {
         let mut err =
             |what: &str, s: &str| bad.push(format!("{} {name}: {what}: {s}", lang.code()));
         let widgets = s.shell.build().0;
@@ -82,7 +89,9 @@ fn check(lang: Lang, script: &str) -> Vec<String> {
             }
             for o in &seen {
                 let b = r.intersect(&o.0);
-                if b.w > 3 && b.h > 3 {
+                // The same words a pixel aside are their own halo (names on the map).
+                let halo = o.1 == t && (o.0.x - r.x).abs() <= 2 && (o.0.y - r.y).abs() <= 2;
+                if b.w > 3 && b.h > 3 && !halo {
                     err("over another text", &format!("{t} / {}", o.1));
                 }
             }

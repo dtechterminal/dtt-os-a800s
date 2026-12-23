@@ -334,6 +334,33 @@ class CoreCameraRepository(
 
     override suspend fun resetStartPicture(): StartPicture = call { StartPicture(it.startPictureReset().id) }
 
+    // ---- maps and the route (feature nav, API §20) ----
+
+    override suspend fun navStatus(): dtt.a800s.camera.nav.NavStatus = call { CoreNav.status(it.navStatus()) }
+
+    override fun navSendPack(file: File, onSent: (dtt.a800s.camera.nav.NavSent) -> Unit): Flow<TransferProgress> = channelFlow {
+        val producer = coroutineContext.job
+        val size = file.length()
+        val listener = object : TransferListener {
+            override fun onProgress(progress: CoreProgress): Boolean {
+                trySend(TransferProgress(progress.bytesDone.toLong(), progress.totalBytes?.toLong() ?: size))
+                return producer.isActive
+            }
+        }
+        // The call also waits while the camera reads the pack back (up to three minutes).
+        val out = call { it.navUploadPackFile(file.absolutePath, listener) }
+        ensureActive()
+        if (out.cancelled) throw CameraApiException("cancelled", tr("The upload was stopped"))
+        onSent(dtt.a800s.camera.nav.NavSent(out.id, out.installed, out.error))
+        send(TransferProgress(out.receivedBytes.toLong(), out.sizeBytes.toLong(), done = true))
+    }.buffer(Channel.CONFLATED)
+
+    override suspend fun navRemovePack(id: String): dtt.a800s.camera.nav.NavStatus = call { CoreNav.status(it.navRemovePack(id)) }
+
+    override suspend fun navSetRoute(route: ByteArray): dtt.a800s.camera.nav.NavStatus = call { CoreNav.status(it.navSetRoute(route)) }
+
+    override suspend fun navClearRoute(): dtt.a800s.camera.nav.NavStatus = call { CoreNav.status(it.navClearRoute()) }
+
     // ---- speed cameras (feature speedcams) ----
 
     override suspend fun speedcams(): SpeedcamStatus? = call { c -> c.speedcamsStatus()?.let(CoreMapping::speedcams) }

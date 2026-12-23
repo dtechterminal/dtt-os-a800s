@@ -189,6 +189,19 @@ pub mod eflag {
     pub const HAS_RESTR: u8 = 128;
 }
 
+/// Limits a reader holds every pack to, so a damaged or hostile file costs bounded memory
+/// and time. The builder's packs are far inside them.
+/// A tile's bytes.
+pub const MAX_TILE_BYTES: u64 = 1 << 20;
+/// Edges leaving one junction.
+pub const MAX_DEGREE: u32 = 64;
+/// Points between the two ends of an edge.
+pub const MAX_SHAPE_POINTS: i64 = 20_000;
+/// Edges listed in one cell of the position index.
+pub const MAX_CELL_EDGES: u64 = 20_000;
+/// Points of a route's line (about 6,000 km at a point every 30 m).
+pub const MAX_LINE_POINTS: usize = 200_000;
+
 /// One section of the file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Section {
