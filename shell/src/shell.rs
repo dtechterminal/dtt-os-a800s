@@ -493,6 +493,10 @@ pub struct Shell {
     pub perf: crate::perf::Model,
     /// Navigation screens' data ([`crate::navui`]).
     pub nav: crate::navui::Model,
+    /// The map screen's state.
+    pub map: crate::navui::MapUi,
+    /// The map view held pictures at the last render.
+    map_open: bool,
     /// When the last `hold` went to perfd (monotonic ms) while a Performance screen shows.
     perf_hold_at: Option<u64>,
     /// A `hold` failed (perfd not running): the next try, not before (monotonic ms).
@@ -589,6 +593,8 @@ impl Shell {
             video_changed: false,
             perf: crate::perf::Model::default(),
             nav: crate::navui::Model::default(),
+            map: crate::navui::MapUi::default(),
+            map_open: false,
             perf_hold_at: None,
             perf_hold_retry: None,
             perf_start_at: None,
@@ -1436,6 +1442,8 @@ impl Shell {
             self.rear_note.map(|n| n.1),
             self.perf_note.map(|n| n.1),
             self.start_until,
+            // A map picture is being drawn: look for it soon.
+            self.map.pending().then_some(self.now.mono_ms + 40),
         ]
         .into_iter()
         .flatten()
@@ -1733,7 +1741,30 @@ impl Shell {
     fn open_nav(&mut self) {
         self.stack
             .retain(|s| !matches!(s, Screen::Menu(_) | Screen::Nav(_)));
-        self.push(Screen::Nav(crate::navui::View::Compass));
+        self.push(Screen::Nav(crate::navui::View::Map));
+    }
+
+    /// Gives the map screen its drawer (the camera: a thread reading the card's packs).
+    pub fn set_map_engine(&mut self, e: crate::mapview::Engine) {
+        self.map.set_engine(e);
+    }
+
+    /// Whether the map view is what the panel shows.
+    fn map_shown(&self) -> bool {
+        self.overlay().is_none() && matches!(self.screen(), Screen::Nav(crate::navui::View::Map))
+    }
+
+    /// Keeps the map picture going while it shows; frees it when it does not.
+    fn map_tick(&mut self, panel_on: bool) {
+        if panel_on && self.map_shown() {
+            let night = self.night();
+            self.map
+                .tick(&self.nav, night, self.now.mono_ms, &mut self.comp);
+            self.map_open = true;
+        } else if self.map_open {
+            self.map_open = false;
+            self.map.close(&mut self.comp);
+        }
     }
 
     /// The `gps` section as the navigation screens use it.
@@ -1741,7 +1772,11 @@ impl Shell {
         match &self.status.gps {
             Some(g) => {
                 let fix = (g.fix == "2d" || g.fix == "3d") && g.lat.is_some();
-                self.nav.on_gps(fix, g.speed_mps, g.heading_deg);
+                let pos = g
+                    .lat
+                    .zip(g.lon)
+                    .map(|(lat, lon)| dtt_nav::geo::Pt::from_deg(lat, lon));
+                self.nav.on_gps(fix, pos, g.speed_mps, g.heading_deg);
             }
             None => self.nav.forget(),
         }
@@ -1754,6 +1789,9 @@ impl Shell {
             match e {
                 Effect::Show(v) => self.set_top(Screen::Nav(v)),
                 Effect::Close => self.stack.retain(|s| !matches!(s, Screen::Nav(_))),
+                Effect::Zoom(closer) => self.map.step_zoom(closer),
+                Effect::AutoZoom => self.map.zoom = None,
+                Effect::ToggleNorth => self.map.north_up = !self.map.north_up,
             }
         }
     }
@@ -2468,6 +2506,7 @@ impl Shell {
                 self.note(format!("dim: {e}"));
             }
         }
+        self.map_tick(on);
         if !on {
             return;
         }

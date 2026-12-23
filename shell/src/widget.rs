@@ -118,6 +118,12 @@ pub enum Kind {
         /// Quiet margin inside the square.
         quiet: i32,
     },
+    /// The picture set with [`Compositor::set_picture`] (the map), top-left at the rectangle's.
+    /// `stamp` changes when the picture does, so the compositor redraws it.
+    Picture {
+        /// Which picture.
+        stamp: u64,
+    },
     /// Rounded rectangle drawn by tiny-skia (menu screens only).
     Shape {
         /// Colour.
@@ -156,12 +162,24 @@ pub struct Stats {
     pub full_frames: u64,
 }
 
+/// An opaque RGBA picture a [`Kind::Picture`] widget shows.
+#[derive(Debug, Default)]
+pub struct Picture {
+    /// Width.
+    pub w: i32,
+    /// Height.
+    pub h: i32,
+    /// `w * h * 4` bytes, alpha 255.
+    pub px: Vec<u8>,
+}
+
 /// Damage tracking and drawing.
 #[derive(Default)]
 pub struct Compositor {
     prev: Vec<Widget>,
     prev_bg: Option<Rgba>,
     qr: Option<(String, qrcodegen::QrCode)>,
+    picture: Option<std::rc::Rc<Picture>>,
     /// Counters.
     pub stats: Stats,
 }
@@ -190,6 +208,11 @@ pub(crate) fn merge(mut rects: Vec<Rect>) -> Vec<Rect> {
 }
 
 impl Compositor {
+    /// The picture [`Kind::Picture`] widgets draw (`None` frees it).
+    pub fn set_picture(&mut self, p: Option<std::rc::Rc<Picture>>) {
+        self.picture = p;
+    }
+
     /// Forgets the previous frame, so the next composition redraws everything.
     pub fn invalidate(&mut self) {
         self.prev.clear();
@@ -309,6 +332,11 @@ impl Compositor {
             }
             Kind::Hazard { a, b, stripe } => c.fill_stripes(r, Rect::screen(), *stripe, *a, *b),
             Kind::QrSquare { payload, quiet } => self.draw_qr_square(c, r, payload, *quiet),
+            Kind::Picture { .. } => {
+                if let Some(p) = &self.picture {
+                    c.blit_opaque(r.x, r.y, p.w, p.h, &p.px);
+                }
+            }
             Kind::Shape { color, radius } => {
                 let clip = c.clip();
                 let mut pm = c.pixmap();

@@ -32,6 +32,8 @@ stockbridge = ["dep:stockbridge"]
 powerd = ["dep:powerd"]
 
 [dependencies]
+# The map: packs, drawing (docs/NAVIGATION.md). No dependencies of its own.
+dtt-nav = { path = "../nav" }
 libc = "0.2.191"
 # PNG writer for the simulator only.
 png = { version = "0.18.1", optional = true }

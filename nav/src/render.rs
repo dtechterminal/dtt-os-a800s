@@ -549,15 +549,27 @@ pub fn draw<S: Source>(
         }
     }
     labels.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.name.cmp(&b.name)));
-    let mut rl: Vec<Label> = roads
+    // Roads: main roads first, and of a kind the one nearest the middle first.
+    let mut rl: Vec<(f32, Label)> = roads
         .into_iter()
-        .map(|(name, (_, at, kind))| Label {
-            at,
-            kind,
-            name: name.to_string(),
+        .map(|(name, (d, at, kind))| {
+            (
+                d,
+                Label {
+                    at,
+                    kind,
+                    name: name.to_string(),
+                },
+            )
         })
         .collect();
-    rl.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.name.cmp(&b.name)));
+    rl.sort_by(|a, b| {
+        (a.1.kind, a.0)
+            .partial_cmp(&(b.1.kind, b.0))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.1.name.cmp(&b.1.name))
+    });
+    let rl = rl.into_iter().map(|x| x.1);
     labels.extend(rl);
     Ok((labels, stats))
 }

@@ -55,6 +55,8 @@ fn compass_opens_by_hold_stays_while_moving_and_holds_the_heading() {
     key(&mut s, Key::K1, 100); // the start check
     assert!(has(&s, "hold: map"), "{:?}", texts(&s));
     key(&mut s, Key::K4, 900);
+    assert_eq!(*s.shell.screen(), Screen::Nav(crate::navui::View::Map));
+    key(&mut s, Key::K1, 100);
     assert_eq!(*s.shell.screen(), Screen::Nav(crate::navui::View::Compass));
     assert!(has(&s, "DRIVE"), "no heading at rest: {:?}", texts(&s));
     assert_eq!(s.shell.video(), Some(VideoLayout::Off));
@@ -81,14 +83,161 @@ fn compass_opens_by_hold_stays_while_moving_and_holds_the_heading() {
 
 /// The menu's way in: Device › More › More › Map.
 #[test]
-fn compass_opens_from_the_menu() {
+fn navigation_opens_from_the_menu() {
     let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
     gps(&mut s, 0.0, 0.0);
     key(&mut s, Key::K1, 100);
     for k in [Key::K4, Key::K3, Key::K3, Key::K3, Key::K3] {
         key(&mut s, k, 100);
     }
-    assert_eq!(*s.shell.screen(), Screen::Nav(crate::navui::View::Compass));
+    assert_eq!(*s.shell.screen(), Screen::Nav(crate::navui::View::Map));
+    assert!(
+        has(&s, "NO MAP"),
+        "no map drawer in this camera: {:?}",
+        texts(&s)
+    );
     key(&mut s, Key::K4, 100);
     assert_eq!(*s.shell.screen(), Screen::Home, "the menus under it closed");
+}
+
+fn at(s: &mut Sim, p: dtt_nav::geo::Pt, speed: f64, heading: f64) {
+    let now = Now {
+        mono_ms: s.t,
+        unix_s: crate::sim::T0_UNIX + (s.t / 1000) as i64,
+    };
+    s.shell.on_status(
+        &json!({
+            "recording": {"state": "recording", "mode": "normal", "audio": true, "since": "2026-12-18T08:30:00Z"},
+            "cameras": {"front": {"state": "ok", "resolution": "2160p"}, "rear": {"state": "ok", "resolution": "1080p"}},
+            "sd": {"state": "ok", "total_bytes": 128_000_000_000u64, "free_bytes": 48_640_000_000u64},
+            "gps": {"fix": "3d", "lat": p.lat(), "lon": p.lon(), "speed_mps": speed, "heading_deg": heading},
+        }),
+        now,
+    );
+    s.advance(s.t + 1000);
+}
+
+fn town_sim() -> Sim {
+    use crate::mapview::{Engine, MemOpener};
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    s.shell.set_map_engine(Engine::inline(Box::new(MemOpener(
+        dtt_nav::fixture::town_pack(),
+    ))));
+    s
+}
+
+fn picture(s: &Sim) -> Option<u64> {
+    s.shell.build().0.iter().find_map(|w| match w.kind {
+        Kind::Picture { stamp } => Some(stamp),
+        _ => None,
+    })
+}
+
+/// The map: a picture under the band with the town's names, the scale and the credit; keys
+/// while stopped; the whole panel while driving, redrawn as the car moves, at most once a
+/// second; freed when the screen is left.
+#[test]
+fn the_map_shows_follows_the_car_and_is_freed() {
+    use dtt_nav::fixture::junction;
+    let mut s = town_sim();
+    at(&mut s, junction(2, 2), 0.0, 0.0);
+    key(&mut s, Key::K1, 100);
+    key(&mut s, Key::K4, 900);
+    s.advance(s.t + 100);
+    assert_eq!(*s.shell.screen(), Screen::Nav(crate::navui::View::Map));
+    let first = picture(&s).expect("a map picture");
+    assert!(has(&s, "Testby") && has(&s, "B Street"), "{:?}", texts(&s));
+    assert!(
+        has(&s, "© OpenStreetMap contributors"),
+        "the credit: {:?}",
+        texts(&s)
+    );
+    assert!(
+        has(&s, "100 M"),
+        "the scale at 1.2 m a pixel: {:?}",
+        texts(&s)
+    );
+    assert!(has(&s, "OUT") && has(&s, "VIEW"), "keys while stopped");
+    assert_eq!(s.shell.video(), Some(VideoLayout::Off), "the map is opaque");
+    // The panel really carries the map: road white and park green in the frame buffer.
+    let panel = s.panel.borrow();
+    let px = |x: usize, y: usize| {
+        let i = (y * 896 + x) * 2;
+        u16::from_le_bytes([panel.fb[i], panel.fb[i + 1]])
+    };
+    let colours: std::collections::HashSet<u16> =
+        (0..896 * 440).map(|i| px(i % 896, 72 + i / 896)).collect();
+    assert!(colours.contains(&0xffff), "white roads");
+    assert!(colours.contains(&0xfeed), "the day ground #eeeedd");
+    drop(panel);
+
+    // Standing still: no new picture, however many fixes come.
+    let frames = s.shell.map.frames;
+    for _ in 0..5 {
+        at(&mut s, junction(2, 2), 0.0, 0.0);
+    }
+    assert_eq!(s.shell.map.frames, frames);
+    assert_eq!(picture(&s), Some(first));
+
+    // Driving east along B Street: the screen stays, the keys go, pictures follow.
+    for i in 1..=6 {
+        let p = dtt_nav::fixture::at(400.0 + f64::from(i) * 12.0, 400.0);
+        at(&mut s, p, 12.0, 90.0);
+    }
+    assert_eq!(*s.shell.screen(), Screen::Nav(crate::navui::View::Map));
+    assert!(!has(&s, "OUT"), "no key labels while moving");
+    let n = s.shell.map.frames - frames;
+    assert!((4..=7).contains(&n), "about one picture a second: {n}");
+    assert_ne!(picture(&s), Some(first));
+    assert!(s.shell.map.has_picture());
+
+    // Zoom out twice, north up, auto again.
+    assert_eq!(s.shell.map.mpp(), 2.0, "43 km/h: the town scale");
+    key(&mut s, Key::K2, 100);
+    key(&mut s, Key::K2, 100);
+    assert_eq!(s.shell.map.mpp(), 8.0);
+    key(&mut s, Key::K2, 900);
+    assert!(s.shell.map.north_up && has(&s, "NORTH UP"));
+    key(&mut s, Key::K3, 900);
+    assert_eq!(s.shell.map.zoom, None);
+
+    // The compass and back; then out: the picture and the pack are let go.
+    key(&mut s, Key::K1, 100);
+    assert!(!s.shell.map.has_picture(), "freed under the compass");
+    key(&mut s, Key::K1, 100);
+    s.advance(s.t + 100);
+    assert!(picture(&s).is_some());
+    key(&mut s, Key::K4, 100);
+    assert_eq!(*s.shell.screen(), Screen::Home);
+    assert!(!s.shell.map.has_picture());
+    let cmds = s.fakes.borrow().commands.clone();
+    assert!(
+        !cmds
+            .iter()
+            .any(|c| c.starts_with("mark") || c.starts_with("photo")),
+        "navigation keys never reach the recorder: {cmds:?}"
+    );
+}
+
+/// Outside every pack the screen says so, and finds the map again on the way back.
+#[test]
+fn the_map_says_when_there_is_none_here() {
+    let mut s = town_sim();
+    at(&mut s, dtt_nav::geo::Pt::from_deg(10.0, 10.0), 0.0, 0.0);
+    key(&mut s, Key::K1, 100);
+    key(&mut s, Key::K4, 900);
+    s.advance(s.t + 100);
+    assert!(has(&s, "NO MAP HERE"), "{:?}", texts(&s));
+    assert!(picture(&s).is_none());
+    at(&mut s, dtt_nav::fixture::junction(1, 1), 0.0, 0.0);
+    at(&mut s, dtt_nav::fixture::junction(1, 1), 0.0, 0.0);
+    assert!(picture(&s).is_some(), "{:?}", texts(&s));
+    // No fix: the last picture stays (the car may be in a tunnel).
+    let now = Now {
+        mono_ms: s.t,
+        unix_s: crate::sim::T0_UNIX,
+    };
+    s.shell.on_status(&json!({"gps": {"fix": "none"}}), now);
+    s.advance(s.t + 1000);
+    assert!(picture(&s).is_some());
 }

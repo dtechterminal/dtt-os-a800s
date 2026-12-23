@@ -41,6 +41,15 @@ impl Source for Vec<u8> {
     }
 }
 
+impl Source for Box<dyn Source + Send> {
+    fn len(&self) -> u64 {
+        (**self).len()
+    }
+    fn read_at(&mut self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        (**self).read_at(off, buf)
+    }
+}
+
 /// A file on disk.
 pub struct FileSource {
     f: std::fs::File,

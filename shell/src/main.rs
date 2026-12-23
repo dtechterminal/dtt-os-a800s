@@ -3,7 +3,7 @@
 //! ```text
 //! shell [run] [--fb PATH] [--format argb4444|argb8888|argb1555] [--settings PATH]
 //!       [--display-file PATH] [--camweb-ctl PATH] [--powerd PATH] [--recorderd PATH] [--netd PATH] [--perfd PATH]
-//!       [--supervisor PATH] [--speedcam PATH] [--socket PATH]
+//!       [--supervisor PATH] [--speedcam PATH] [--socket PATH] [--maps DIR]
 //! shell probe-keys [--keys-device NAME]   print evdev key codes (Phase 0)
 //! shell stockbridge [OPTIONS]             Phase 1 feed adapter (feature `stockbridge`)
 //! shell powerd [OPTIONS]                  power and heat service (feature `powerd`, powerd/)
@@ -107,6 +107,7 @@ pub(crate) fn main() -> ExitCode {
                 "perfd" => cfg.perfd = v.into(),
                 "supervisor" => cfg.supervisor = v.into(),
                 "speedcam" => cfg.speedcam = v.into(),
+                "maps" => cfg.maps = v.into(),
                 "socket" => cfg.socket = v.into(),
                 "keys-device" => cfg.keys_device = v.into(),
                 _ => return usage(),

@@ -1712,6 +1712,7 @@ version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "ab_glyph_rasterizer",
+ "dtt-nav",
  "libc",
  "png",
  "powerd",

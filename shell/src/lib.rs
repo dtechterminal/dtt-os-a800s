@@ -14,6 +14,7 @@ pub mod gfx;
 pub mod input;
 #[cfg(feature = "sim")]
 pub mod jpeg;
+pub mod mapview;
 pub mod model;
 pub mod navui;
 pub mod perf;

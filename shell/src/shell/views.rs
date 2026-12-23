@@ -306,7 +306,7 @@ impl Shell {
         })
     }
 
-    fn night(&self) -> bool {
+    pub(super) fn night(&self) -> bool {
         self.clock.is_some() && {
             let h = self.local_s(self.now.unix_s).rem_euclid(86_400) / 3600;
             !(7..19).contains(&h)
@@ -1330,7 +1330,7 @@ impl Shell {
                         &["DTT OS".into(), env!("CARGO_PKG_VERSION").into()],
                         Act::Info(Info::About),
                     ),
-                    col("MAP", &["Compass".into()], Act::Nav),
+                    col("MAP", &["Map".into(), "Compass".into()], Act::Nav),
                     back("BACK", Act::Back),
                 ],
             },
@@ -1746,10 +1746,15 @@ impl Shell {
             Screen::Nav(v) => crate::navui::widgets(
                 *v,
                 &self.nav,
+                &self.map,
                 &crate::navui::Ctx {
                     clock: &self.clock_hm(),
                     cams: self.cams(),
                     speed: self.speed_text(),
+                    night: self.night(),
+                    keys: !self.moving
+                        || self.settings.driving_keys == crate::model::DrivingKeys::Shown,
+                    miles: self.settings.speed_unit == SpeedUnit::Mph,
                 },
             ),
             Screen::Aim { rear } => (self.aim_view(*rear), Rgba::CLEAR),
