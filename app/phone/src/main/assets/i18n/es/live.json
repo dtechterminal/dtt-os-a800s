@@ -1,0 +1,6 @@
+{
+ "Live video stopped: the decoder failed": "El video en vivo se detuvo: falló el decodificador",
+ "The camera sent a live stream this app can't read ({0})": "La cámara envió un video en vivo que esta app no puede leer ({0})",
+ "This device can't play H.265 live video": "Este dispositivo no puede reproducir video en vivo H.265",
+ "This device can't play this live video": "Este dispositivo no puede reproducir este video en vivo"
+}
