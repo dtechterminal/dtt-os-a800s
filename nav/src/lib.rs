@@ -12,10 +12,15 @@
 pub mod build;
 pub mod crc;
 pub mod fixture;
+pub mod follow;
 pub mod format;
 pub mod geo;
+pub mod guide;
+pub mod hash;
+pub mod matcher;
 pub mod raster;
 pub mod reader;
 pub mod render;
+pub mod route;
 pub mod tile;
 pub mod varint;

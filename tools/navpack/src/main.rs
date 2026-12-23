@@ -3,6 +3,7 @@
 
 mod osm;
 mod pbf;
+mod routecmd;
 
 use dtt_nav::format::{self, sec};
 use dtt_nav::geo::Pt;
@@ -29,6 +30,11 @@ const USAGE: &str = "dtt-navpack: map packs for DTT Dashcam
   bench-draw PACK --from LAT,LON --to LAT,LON [--frames N] [--mpp M] [--night] [--north]
       Draws N frames of a drive between two points (heading up, 896x416) and prints the
       time per frame. With --frames 0 only the setup runs (for instruction counts).
+  route PACK LAT,LON LAT,LON [--png OUT.png] [--pages N] [--avoid-tolls] [--quiet]
+      Finds the fastest route and lists what the driver is told.
+  route-check PACK [--starts N] [--goals M] [--seed S] [--pages N] [--no-reference]
+      Routes N x M random pairs and checks each: it adds up, breaks no restriction, and
+      costs exactly what a plain Dijkstra over the whole graph finds.
 
 Map data: (c) OpenStreetMap contributors, ODbL. A pack carries that credit.";
 
@@ -40,6 +46,8 @@ fn main() {
         Some("verify") => verify(&args[1..]),
         Some("render") => render_cmd(&args[1..]),
         Some("bench-draw") => bench_draw(&args[1..]),
+        Some("route") => routecmd::route_cmd(&args[1..]),
+        Some("route-check") => routecmd::route_check(&args[1..]),
         _ => {
             eprintln!("{USAGE}");
             std::process::exit(2);

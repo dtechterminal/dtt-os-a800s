@@ -11,9 +11,9 @@ use crate::format::{
     self, EDGE_LEN, Error, Header, NO_SHAPE, NODE_LEN, PAGE, RESTR_LEN, eflag, sec,
 };
 use crate::geo::Pt;
+use crate::hash::IdMap;
 use crate::tile::{Tile, TileId};
 use crate::varint::Cur;
-use std::collections::HashMap;
 
 /// Where a pack's bytes come from.
 pub trait Source {
@@ -130,7 +130,9 @@ pub struct Pack<S: Source> {
     pub header: Header,
     page_crc: Vec<u8>,
     checked_pages: u64,
-    cache: HashMap<u64, (Box<[u8]>, u64)>,
+    /// One bit per page whose checksum has been found right since the pack was opened.
+    verified: Vec<u64>,
+    cache: IdMap<u64, (Box<[u8]>, u64)>,
     cap: usize,
     clock: u64,
     /// Cache counters.
@@ -185,7 +187,8 @@ impl<S: Source> Pack<S> {
             src,
             page_crc,
             checked_pages: pc.off / PAGE as u64,
-            cache: HashMap::new(),
+            verified: vec![0; (pc.off / PAGE as u64 / 64 + 1) as usize],
+            cache: IdMap::default(),
             cap: cache_pages.max(8),
             clock: 0,
             io: IoStats::default(),
@@ -251,7 +254,11 @@ impl<S: Source> Pack<S> {
             let mut b = vec![0u8; len].into_boxed_slice();
             self.src.read_at(off, &mut b).map_err(io_err)?;
             self.io.page_reads += 1;
-            if n >= 1 && n < self.checked_pages {
+            let seen = self
+                .verified
+                .get((n / 64) as usize)
+                .is_some_and(|w| w >> (n % 64) & 1 == 1);
+            if n >= 1 && n < self.checked_pages && !seen {
                 let want = u32::from_le_bytes(
                     self.page_crc[n as usize * 4..n as usize * 4 + 4]
                         .try_into()
@@ -259,6 +266,9 @@ impl<S: Source> Pack<S> {
                 );
                 if crc32(&b) != want {
                     return Err(Error::Corrupt("page checksum"));
+                }
+                if let Some(w) = self.verified.get_mut((n / 64) as usize) {
+                    *w |= 1 << (n % 64);
                 }
             }
             self.cache.insert(n, (b, clock));
