@@ -32,7 +32,6 @@ import dtt.a800s.ui.common.groupShape
 import dtt.a800s.ui.theme.Dt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.util.Locale
 import kotlin.math.roundToInt
 
 /**

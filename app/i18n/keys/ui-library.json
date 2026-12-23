@@ -22,6 +22,7 @@
  "Done": "LibraryScreen.kt",
  "Download failed ({0})": "LibraryViewModel.kt",
  "Drive": "LibraryScreen.kt",
+ "Events": "LibraryViewModel.kt",
  "Find clips near a place": "LibraryScreen.kt",
  "Front camera video": "ViewerScreen.kt",
  "Front camera video, preview quality": "ViewerScreen.kt",

@@ -1,7 +1,9 @@
 {
+ "Applies at next camera start": "OnTheVideo.kt",
  "DTT OS mark in the corner": "OnTheVideo.kt",
  "Logo": "OnTheVideo.kt",
  "Place": "OnTheVideo.kt",
+ "Speed": "OnTheVideo.kt",
  "The app": "IssueReport.kt",
  "The camera": "IssueReport.kt",
  "This camera has no sound setting": "KnownSettings.kt",

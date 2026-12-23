@@ -2,7 +2,7 @@
 """The app's texts to translate: collects them from the Kotlin code, and checks the translations.
 
   tools/i18n/extract.py                write app/i18n/keys/AREA.json, then check
-  tools/i18n/extract.py --check        write nothing; fail when the key files are out of date
+  tools/i18n/extract.py --check        write nothing (part of `gradlew testDebugUnitTest`)
   tools/i18n/extract.py --missing hi   the texts Hindi lacks, one JSON table per area
   tools/i18n/extract.py --self-test    this script's own tests
 
@@ -13,8 +13,8 @@ key is where it is used, for the translator.
 
 Fails when a key is not a literal, when its {0}, {1} … don't fit the arguments, and when a
 translation (app/phone/src/main/assets/i18n/LANG/*.json) has a key the app doesn't use, other
-placeholders than the English, or the wrong number of plural forms. Missing translations are only
-reported: those texts show in English. Docs: app/README.md "Languages". Python 3, no dependencies.
+placeholders than the English, or the wrong number of plural forms. Missing translations and old
+key files are only reported: those texts show in English, and the key files are for translators. Docs: app/README.md "Languages". Python 3, no dependencies.
 """
 
 import argparse
@@ -311,6 +311,18 @@ def check_translations(all_keys, folder=TRANSLATIONS):
     return done, problems
 
 
+def check_languages():
+    """The places that list the languages say the same."""
+    ours = set(PLURALS) | {"en"}
+    kotlin = (APP / "camera/src/main/kotlin/dtt/a800s/i18n/Tr.kt").read_text("utf-8").split("LANGUAGES")[1].split("/**")[0]
+    android = (APP / "phone/src/main/res/xml/locales_config.xml").read_text("utf-8")
+    listed = {
+        "I18n.LANGUAGES": set(re.findall(r'"([a-z]{2})" to', kotlin)),
+        "locales_config.xml": {t.split("-")[0] for t in re.findall(r'android:name="([^"]+)"', android)},
+    }
+    return [f"{name} has {sorted(langs)}, PLURALS in extract.py {sorted(ours)}" for name, langs in listed.items() if langs != ours]
+
+
 def self_test():
     src = r'''
         // tr("in a comment")
@@ -341,7 +353,7 @@ def self_test():
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--check", action="store_true", help="write nothing; fail when the key files are out of date")
+    p.add_argument("--check", action="store_true", help="write nothing")
     p.add_argument("--missing", metavar="LANG", help="print the texts LANG lacks, by area")
     p.add_argument("--self-test", action="store_true")
     a = p.parse_args()
@@ -356,14 +368,14 @@ def main():
         lacks = {area: {k: w for k, w in t.items() if k not in have} for area, t in areas.items()}
         print(dump({area: t for area, t in lacks.items() if t}), end="")
         return
-    problems += bad
+    problems += bad + check_languages()
 
     files = {f"{area}.json": dump(t) for area, t in areas.items()}
     old = {f.name: f.read_text("utf-8") for f in KEYS.glob("*.json")}
     if a.check:
         stale = sorted(n for n in files.keys() | old.keys() if files.get(n) != old.get(n))
         if stale:
-            problems.append(f"app/i18n/keys is out of date ({', '.join(stale)}): run tools/i18n/extract.py")
+            print(f"app/i18n/keys is out of date ({', '.join(stale)}): run tools/i18n/extract.py")
     else:
         KEYS.mkdir(parents=True, exist_ok=True)
         for n in old.keys() - files.keys():

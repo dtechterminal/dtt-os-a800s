@@ -16,6 +16,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -28,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -112,12 +114,14 @@ private fun EditPart(vm: ReportViewModel, s: ReportViewModel.State) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         ReportKind.entries.forEach { k -> FilterChip(selected = s.kind == k, onClick = { if (s.kind != k) haptics.perform(HapticEvent.Tick); vm.kind(k) }, label = { Text(trOf(k.title)) }) }
     }
-    OutlinedTextField(s.title, vm::title, Modifier.fillMaxWidth(), label = { Text(tr("Short title")) }, singleLine = true)
+    // What is typed runs its own way: English in a right-to-left layout too.
+    val typed = LocalTextStyle.current.copy(textDirection = TextDirection.Content)
+    OutlinedTextField(s.title, vm::title, Modifier.fillMaxWidth(), textStyle = typed, label = { Text(tr("Short title")) }, singleLine = true)
     OutlinedTextField(
-        s.description, vm::description, Modifier.fillMaxWidth(), minLines = 4,
+        s.description, vm::description, Modifier.fillMaxWidth(), textStyle = typed, minLines = 4,
         label = { Text(tr("What happened?")) }, supportingText = { Text(tr("What you did, what you expected, what you saw. When, roughly.")) },
     )
-    OutlinedTextField(s.steps, vm::steps, Modifier.fillMaxWidth(), minLines = 2, label = { Text(tr("Steps to reproduce (optional)")) })
+    OutlinedTextField(s.steps, vm::steps, Modifier.fillMaxWidth(), textStyle = typed, minLines = 2, label = { Text(tr("Steps to reproduce (optional)")) })
     BoardGroup {
         BoardRow(
             tr("Include the camera's logs"), groupShape(0, 1),

@@ -12,7 +12,6 @@
  "Approve · Deny": "PairScreen.kt",
  "At home": "PairScreen.kt",
  "Camera not found": "PairingViewModel.kt",
- "Cancel": "PairScreen.kt",
  "Check code {0}": "PairScreen.kt",
  "Check that the camera shows the same number, then press Approve there.": "PairScreen.kt",
  "Choose it when Android asks. Only cameras named DTT-A800S are shown.": "PairScreen.kt",
