@@ -1804,6 +1804,13 @@ impl Shell {
                 }
                 self.saved_signal(Saved::Mark);
             }
+            // The owner keeps old event clips, and their share of the card is full.
+            Err(e) if e == "event_space_full" => self.message(
+                "NOT SAVED",
+                "No space left for event clips.",
+                &["Recording goes on as before."],
+                Some(RESULT_MS),
+            ),
             Err(_) => self.message(
                 "NOT SAVED",
                 "The recorder did not answer.",

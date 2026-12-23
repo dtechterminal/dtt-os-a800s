@@ -1666,6 +1666,26 @@ tick and takes a difference as a card put in or taken out.
   `reserve_bytes`). The reserve is in `pipeline.loop.reserve_bytes`, with
   `free_bytes`, `deleted_for_reserve` and `reserve_waits`; a pass that deleted for it has
   `for_reserve` in its `delete` activity entry. `status.sd` (API.md) is unchanged.
+- **The owner's shares** (`cardspace.rs`, settings `card_event_*` and `card_parking_*`, API.md
+  §10.1; `tests/card_space.rs`). Off by default, and then none of this runs. With a share for
+  parking clips the loop leaves them to it (`make_room_beside`). A look at the shares
+  (`card shares`, on the card writer) is due when a clip set starts, after a delete and after a
+  settings change: it lists the folders of the kinds that have a share, sizes each closed set
+  once (at most 40 sets a look, one look a tick, so a full card is counted over some seconds),
+  and deletes at most two sets a look of a kind that overwrites, until the next clip set fits.
+  Not deleted: the stock recorder's clips (they don't count either), open sets, the newest six,
+  which the engine has in memory, and a set with a second name after a power cut. An event set
+  goes as with the owner's delete: hashing stopped, manifests removed, an entry in the activity
+  log (`delete`, `card_space: true`).
+  A kind that keeps its clips stops growing when its share is full, or when the card is held
+  short of its reserve (the loop is down to its last ten minutes): then a parked set is a
+  `Normal` one, and an impact or a mark protects nothing and says so. An event under way is
+  still saved whole, so a share can be exceeded by a clip set or two. Recording never stops for
+  a share: at most 80 % are given away, and when a loop pass finds nothing normal to delete, the
+  oldest parking and then event clips of a kind that overwrites go (`cardspace::squeeze`). What
+  can still fill the card is what could before: photos and other files, which nobody deletes.
+  Status: `pipeline.card_space`. Cost: about 100 bytes of memory a set, and a listing of the
+  one or two folders per clip set.
 - **Other files and cardv.** Stock cardv unmounts a card that holds too much it does not own
   (CAMERA-ISSUES S13). recorderd's clips in the card root are in cardv's folders with cardv's
   names; a lab run under `--sd /mnt/mmc/dtt-test/<run>` is not, and the loop never deletes

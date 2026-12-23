@@ -521,6 +521,9 @@ pub enum Event {
     JournalFailed(String),
     /// A loop pass, and the engine's count of card changes when it was queued.
     Room(u32, Result<LoopOutcome, String>),
+    /// A look at the owner's shares of the card: the engine's count of card changes when it was
+    /// queued, and the card's size it was told.
+    Shares(u32, u64, crate::cardspace::Outcome),
     /// Bytes held by protected clips.
     ProtectedBytes(u64),
     /// The card's space, read on the card writer for the engine (`statvfs` waits for the
