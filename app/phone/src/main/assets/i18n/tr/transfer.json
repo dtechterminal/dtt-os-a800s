@@ -1,0 +1,18 @@
+{
+ "Clip downloads": "Klip indirmeleri",
+ "Not saved: the connection to the camera dropped": "Kaydedilmedi: kamerayla bağlantı koptu",
+ "Paused while the camera records": "Kamera kayıt yaparken duraklatıldı",
+ "Progress while clips are saved from the camera, and the result.": "Klipler kameradan kaydedilirken ilerleme ve sonuç.",
+ "Save cancelled": "Kaydetme iptal edildi",
+ "Save failed ({0})": "Kaydedilemedi ({0})",
+ "Saved {0} file to the gallery||Saved {0} files to the gallery": "{0} dosya galeriye kaydedildi||{0} dosya galeriye kaydedildi",
+ "Saved {0} file to the phone||Saved {0} files to the phone": "{0} dosya telefona kaydedildi||{0} dosya telefona kaydedildi",
+ "Saving clips": "Klipler kaydediliyor",
+ "Saving front": "Ön video kaydediliyor",
+ "Saving in the background. You can leave the app: the notification shows the progress.": "Arka planda kaydediliyor. Uygulamadan çıkabilirsiniz: ilerleme bildirimde görünür.",
+ "Saving rear": "Arka video kaydediliyor",
+ "Saving to the gallery": "Galeriye kaydediliyor",
+ "Saving to the phone": "Telefona kaydediliyor",
+ "Starting…": "Başlatılıyor…",
+ "Waiting for the camera to come back": "Kameranın yeniden bağlanması bekleniyor"
+}

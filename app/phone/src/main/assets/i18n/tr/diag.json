@@ -1,0 +1,21 @@
+{
+ "A permission changed": "Bir izin değişti",
+ "A process it needs ended": "Gereken bir işlem sona erdi",
+ "Crashed": "Çöktü",
+ "Crashed (native code)": "Çöktü (yerel kod)",
+ "Ended by the system": "Sistem sonlandırdı",
+ "Ended while frozen": "Dondurulmuşken sona erdi",
+ "Failed to start": "Başlatılamadı",
+ "Not responding (ANR)": "Yanıt vermedi (ANR)",
+ "Over Android's memory limit for the app": "Android'in uygulama için bellek sınırı aşıldı",
+ "Reason {0}": "Neden {0}",
+ "Stopped by a signal": "Bir sinyalle durduruldu",
+ "Stopped by you (Force stop)": "Siz durdurdunuz (Durmaya zorla)",
+ "Stopped by you (task manager)": "Siz durdurdunuz (görev yöneticisi)",
+ "The app closed itself": "Uygulama kendini kapattı",
+ "The app was disabled": "Uygulama devre dışı bırakıldı",
+ "The app was updated": "Uygulama güncellendi",
+ "The phone ran low on memory": "Telefonun belleği azaldı",
+ "The system saw unusual resource use": "Sistem olağandışı kaynak kullanımı saptadı",
+ "Used too much of the phone's resources": "Telefonun kaynaklarını çok fazla kullandı"
+}
