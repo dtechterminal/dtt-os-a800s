@@ -977,7 +977,8 @@ fn a_stopped_part_makes_room_for_the_next() {
     let dest = dir.path().join("slow");
     let info = c
         .download_range_to_file(path, &dest, 0, None, None, &mut |pr| {
-            if last.0 == 0 {
+            // Once some of it is here: the first calls can come before the first byte.
+            if last.0 == 0 && pr.bytes_done > 0 {
                 slow(500);
             }
             if pr.bytes_done != last.0 {
