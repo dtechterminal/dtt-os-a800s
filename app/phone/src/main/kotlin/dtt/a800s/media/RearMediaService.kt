@@ -49,6 +49,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import dtt.a800s.car.LiveBridgeProvider
+import dtt.a800s.i18n.tr
 import dtt.a800s.live.holdingWifiForLive
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.coroutineScope
@@ -295,18 +296,18 @@ class RearMediaService : MediaLibraryService() {
         val id = player.mediaId
         val list = mutableListOf<CommandButton>()
         RearMedia.clipId(id)?.let { clip ->
-            if (events.firstOrNull { it.clipId == clip }?.canNotEvent == true) list += button(NOT_EVENT, "Not an event", R.drawable.ic_not_event)
-            list += button(LOCK_CLIP, "Lock clip", R.drawable.ic_lock)
+            if (events.firstOrNull { it.clipId == clip }?.canNotEvent == true) list += button(NOT_EVENT, tr("Not an event"), R.drawable.ic_not_event)
+            list += button(LOCK_CLIP, tr("Lock clip"), R.drawable.ic_lock)
             return ImmutableList.copyOf(list)
         }
         val mic = container.connection.state.value?.recording?.audio
-        list += button(LOCK_CLIP, "Lock clip", R.drawable.ic_lock)
+        list += button(LOCK_CLIP, tr("Lock clip"), R.drawable.ic_lock)
         if (RearMedia.side(id) != null) {
-            val other = if (RearMedia.side(id) == CameraSide.FRONT) "Rear camera" else "Front camera"
+            val other = if (RearMedia.side(id) == CameraSide.FRONT) tr("Rear camera") else tr("Front camera")
             list += button(SWITCH, other, R.drawable.ic_switch_camera)
         }
-        list += button(PHOTO, "Photo", R.drawable.ic_photo)
-        list += button(MIC, if (mic == false) "Mic on" else "Mute mic", if (mic == false) R.drawable.ic_mic_off else R.drawable.ic_mic)
+        list += button(PHOTO, tr("Photo"), R.drawable.ic_photo)
+        list += button(MIC, if (mic == false) tr("Mic on") else tr("Mute mic"), if (mic == false) R.drawable.ic_mic_off else R.drawable.ic_mic)
         return ImmutableList.copyOf(list)
     }
 

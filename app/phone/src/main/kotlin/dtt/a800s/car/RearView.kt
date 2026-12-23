@@ -10,6 +10,7 @@ import dtt.a800s.camera.StillSize
 import dtt.a800s.camera.logic.PictureRules
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.i18n.tr
 import dtt.a800s.live.LiveFrameSink
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -164,12 +165,12 @@ object RearViewPolicy {
         data class Stop(val note: String) : Next
     }
 
-    const val RECONNECTING = "Reconnecting…"
+    val RECONNECTING: String get() = tr("Reconnecting…")
 
     /** Over a held picture while the stream is quiet ([LiveGap]): the picture is not current. */
-    const val WAITING = "Waiting for the camera…"
-    const val HOT = "Camera is hot · live view returns when it cools"
-    const val PAIR_AGAIN = "Pair again on your phone"
+    val WAITING: String get() = tr("Waiting for the camera…")
+    val HOT: String get() = tr("Camera is hot · live view returns when it cools")
+    val PAIR_AGAIN: String get() = tr("Pair again on your phone")
 
     /** Backoff between tries that never showed a frame: 0.5, 1, 2, 4, then every 8 s. */
     private val BACKOFF_MS = longArrayOf(500, 1_000, 2_000, 4_000, 8_000)
@@ -221,10 +222,10 @@ object RearViewPolicy {
         ErrorCodes.SLOW_CLIENT, ErrorCodes.NOT_CONNECTED, STALLED, UNAVAILABLE, null -> Next.Retry(backoffMs(attempt), RECONNECTING)
         ErrorCodes.HEAT -> Next.WaitForCool(HOT)
         in PAIRING -> Next.Stop(PAIR_AGAIN)
-        ErrorCodes.NOT_SUPPORTED -> Next.Stop("Live view isn't available on this camera yet")
-        ErrorCodes.TOO_MANY_VIEWERS -> Next.Retry(maxOf(REFUSED_RETRY_MS, backoffMs(attempt)), "Two viewers already watching live", stills = true)
-        ErrorCodes.CAMERA_UNAVAILABLE -> Next.Retry(maxOf(REFUSED_RETRY_MS, backoffMs(attempt)), "No signal from this camera")
-        else -> Next.Retry(maxOf(REFUSED_RETRY_MS, backoffMs(attempt)), "Live view stopped ($code) · retrying", stills = true)
+        ErrorCodes.NOT_SUPPORTED -> Next.Stop(tr("Live view isn't available on this camera yet"))
+        ErrorCodes.TOO_MANY_VIEWERS -> Next.Retry(maxOf(REFUSED_RETRY_MS, backoffMs(attempt)), tr("Two viewers already watching live"), stills = true)
+        ErrorCodes.CAMERA_UNAVAILABLE -> Next.Retry(maxOf(REFUSED_RETRY_MS, backoffMs(attempt)), tr("No signal from this camera"))
+        else -> Next.Retry(maxOf(REFUSED_RETRY_MS, backoffMs(attempt)), tr("Live view stopped ({0}) · retrying", code), stills = true)
     }
 }
 
@@ -446,9 +447,9 @@ class RearViewFeed(
 
     private fun linkNote(c: ConnectionState): String? = when (CarModel.linkView(c)) {
         LinkView.CONNECTED -> null
-        LinkView.CONNECTING -> "Connecting to the camera…"
+        LinkView.CONNECTING -> tr("Connecting to the camera…")
         LinkView.NOT_REACHABLE -> CarModel.NOT_CONNECTED
-        LinkView.NOT_PAIRED -> "No camera paired · pair on your phone"
+        LinkView.NOT_PAIRED -> tr("No camera paired · pair on your phone")
         LinkView.PAIR_AGAIN -> RearViewPolicy.PAIR_AGAIN
     }
 
@@ -480,14 +481,19 @@ class RearViewFeed(
     private suspend fun playOnce(s: CameraSide): LiveEnded {
         streamsStarted++
         var played = false
+        var waiting = false
         val end = try {
             repo.live(s).watched(
                 holdMs, stallMs,
                 onHeld = { held ->
                     if (held) {
-                        if (played) _status.update { it.copy(note = RearViewPolicy.WAITING) }
-                    } else {
-                        _status.update { if (it.note == RearViewPolicy.WAITING) it.copy(note = null) else it }
+                        if (played) {
+                            waiting = true
+                            _status.update { it.copy(note = RearViewPolicy.WAITING) }
+                        }
+                    } else if (waiting) {
+                        waiting = false
+                        _status.update { it.copy(note = null) }
                     }
                 },
             ) { f ->
@@ -542,14 +548,15 @@ class RearViewFeed(
     companion object {
         /** "Rear · live" and the like, for the pane row. */
         fun describe(s: RearViewStatus): String {
-            val where = if (s.side == CameraSide.FRONT) "Front" else "Rear"
+            val front = s.side == CameraSide.FRONT
+            val where = if (front) tr("Front") else tr("Rear")
             return when {
                 // A held picture during a short gap keeps the card's words: the label is on the
                 // video, and a template refresh per gap would run into the host's refresh limit.
-                s.live -> "$where camera · live"
-                s.note != null && s.still != null -> "$where · ${s.note} · still pictures"
+                s.live -> if (front) tr("Front camera · live") else tr("Rear camera · live")
+                s.note != null && s.still != null -> tr("{0} · {1} · still pictures", where, s.note)
                 s.note != null -> "$where · ${s.note}"
-                else -> "$where camera" // starting: the card lags the video by up to a refresh, so no "starting…"
+                else -> if (front) tr("Front camera") else tr("Rear camera") // starting: the card lags the video by up to a refresh, so no "starting…"
             }
         }
     }

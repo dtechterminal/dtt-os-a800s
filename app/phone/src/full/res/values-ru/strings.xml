@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="media_app_name">A800S сзади</string>
+    <string name="widget_description">Состояние камеры и кнопка подключения</string>
+    <string name="widget_preview_storage">Память</string>
+    <string name="widget_preview_heat">Нагрев 52°</string>
+</resources>

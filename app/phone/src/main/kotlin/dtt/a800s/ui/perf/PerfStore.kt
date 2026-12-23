@@ -6,6 +6,7 @@ import dtt.a800s.camera.perf.LapLine
 import dtt.a800s.camera.perf.PerfMath
 import dtt.a800s.camera.perf.PowerUnit
 import dtt.a800s.camera.perf.SpeedUnit
+import dtt.a800s.i18n.tr
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,10 +42,11 @@ data class Vehicle(
 
     companion object {
         val DRIVETRAINS = linkedMapOf("fwd" to "FWD", "rwd" to "RWD", "awd" to "AWD")
-        val INTAKES = linkedMapOf(
-            "na" to "Natural", "turbo" to "Turbo", "twin_turbo" to "Twin turbo", "supercharged" to "Supercharged",
-            "hybrid" to "Hybrid", "electric" to "Electric",
-        )
+        val INTAKES: Map<String, String>
+            get() = linkedMapOf(
+                "na" to tr("Natural"), "turbo" to tr("Turbo"), "twin_turbo" to tr("Twin turbo"), "supercharged" to tr("Supercharged"),
+                "hybrid" to tr("Hybrid"), "electric" to tr("Electric"),
+            )
     }
 }
 

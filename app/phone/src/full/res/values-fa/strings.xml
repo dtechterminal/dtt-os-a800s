@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="media_app_name">A800S عقب</string>
+    <string name="widget_description">وضعیت دوربین و دکمهٔ اتصال</string>
+    <string name="widget_preview_storage">حافظه</string>
+    <string name="widget_preview_heat">دما 52°</string>
+</resources>

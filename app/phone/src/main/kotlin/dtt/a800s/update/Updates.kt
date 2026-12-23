@@ -12,6 +12,7 @@ import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.LinkProgress
 import dtt.a800s.connection.LinkTone
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.tr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -97,6 +98,8 @@ data class UpdateProgress(
     val cameraStatus: UpdateStatus? = null,
     /** The last thing that went wrong, in words. */
     val message: String? = null,
+    /** [message] is [Updates.SETUP_WORDS]: it goes once the camera takes the package. */
+    val needsSetup: Boolean = false,
     /** Release entries that were dropped, or why a check did not run. */
     val note: String? = null,
 )
@@ -163,13 +166,13 @@ class Updates(
 
     /** A check (unless [CheckPolicy] says not now), then the downloads, then the app install when nobody is using the app. */
     suspend fun run(trigger: CheckPolicy.Trigger, userInitiated: Boolean = false): RunResult = runLock.withLock {
-        _progress.update { it.copy(checking = true, message = null) }
+        _progress.update { it.copy(checking = true, message = null, needsSetup = false) }
         val before = _record.value
         val (after, note) = try { checker.check(before, trigger) } finally { _progress.update { it.copy(checking = false) } }
         val skipped = after === before && note != null
         edit { cur -> cur.copy(etag = after.etag, lastCheckMs = after.lastCheckMs, lastOutcome = after.lastOutcome, notBeforeMs = after.notBeforeMs,
             failures = after.failures, index = after.index, ignoredReason = after.ignoredReason) }
-        _progress.update { it.copy(note = note?.let { n -> if (skipped) "Not checked: $n" else "Left out of the release: $n" }) }
+        _progress.update { it.copy(note = note?.let { n -> if (skipped) tr("Not checked: {0}", n) else tr("Left out of the release: {0}", n) }) }
         if (!skipped) {
             if (after.lastOutcome == UpdateRecord.Outcome.FAILED) AppLog.i(TAG, "check failed: ${checker.lastFailure}")
             reconcile()
@@ -262,7 +265,7 @@ class Updates(
             _progress.update { it.copy(appDownload = it.appDownload - a.packageName) }
             when (out) {
                 is PackageFetcher.Outcome.Done -> verifyApp(a, out.file)
-                is PackageFetcher.Outcome.Failed -> { retry = retry || out.retry; _progress.update { it.copy(message = "App download stopped (${out.code})") } }
+                is PackageFetcher.Outcome.Failed -> { retry = retry || out.retry; say(tr("App download stopped ({0})", out.code)) }
             }
         }
         if (needsCamera != null) {
@@ -274,7 +277,7 @@ class Updates(
                     editCamera { j -> if (j.release.sha256 == c.sha256 && j.stage == CameraJob.Stage.DOWNLOADING) j.copy(stage = CameraJob.Stage.DOWNLOADED) else j }
                     scope.launch { maybeUpload() }
                 }
-                is PackageFetcher.Outcome.Failed -> { retry = retry || out.retry; _progress.update { it.copy(message = "Camera update download stopped (${out.code})") } }
+                is PackageFetcher.Outcome.Failed -> { retry = retry || out.retry; say(tr("Camera update download stopped ({0})", out.code)) }
             }
         }
         maybeInstallApps(userInitiated)
@@ -332,7 +335,7 @@ class Updates(
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 AppLog.w(TAG, "install session failed", e)
-                editApp(j.release.packageName) { it.copy(stage = AppJob.Stage.READY, detail = "Couldn't start the install (${e.javaClass.simpleName})") }
+                editApp(j.release.packageName) { it.copy(stage = AppJob.Stage.READY, detail = tr("Couldn't start the install ({0})", e.javaClass.simpleName)) }
             }
         }
     }
@@ -358,7 +361,7 @@ class Updates(
                 val detail = result.message?.takeIf { it.isNotBlank() } ?: "status ${result.status}"
                 // Aborted by the user: ready again, installed on the next tap or quiet moment.
                 val stage = if (result.status == STATUS_ABORTED) AppJob.Stage.READY else AppJob.Stage.FAILED
-                editApp(packageName) { it.copy(stage = stage, detail = if (stage == AppJob.Stage.READY) "Cancelled" else detail) }
+                editApp(packageName) { it.copy(stage = stage, detail = if (stage == AppJob.Stage.READY) AppJob.CANCELLED else detail) }
                 if (stage == AppJob.Stage.FAILED) notifier.appFailed(label(job.release), detail)
             }
         }
@@ -485,12 +488,12 @@ class Updates(
             bytes = { file.inputStream() }, minCounter = c.minCounter, file = file)
         uploadJob = scope.launch {
             editCamera { it.copy(stage = CameraJob.Stage.UPLOADING, code = null) }
-            _progress.update { if (it.message == SETUP_WORDS) it.copy(message = null) else it }
+            _progress.update { if (it.needsSetup) it.copy(message = null, needsSetup = false) else it }
             try {
                 repo.uploadUpdate(pkg).collect { p ->
                     val f = p.bytes.toFloat() / (p.totalBytes ?: c.size).coerceAtLeast(1)
                     _progress.update { it.copy(cameraUpload = f) }
-                    linkProgress.put(LinkProgress.Segment(SEGMENT, "Camera update", (f * 100).toInt(), LinkTone.INFO))
+                    linkProgress.put(LinkProgress.Segment(SEGMENT, tr("Camera update"), (f * 100).toInt(), LinkTone.INFO))
                 }
                 readStatus()
                 ready()
@@ -512,10 +515,12 @@ class Updates(
         if (!before.notified || before.stage != CameraJob.Stage.READY) notifier.cameraReady(before.release.version, before.release.scope)
     }
 
+    private fun say(message: String) = _progress.update { it.copy(message = message, needsSetup = false) }
+
     /** The camera answered `not_armed`: say what to do, keep the package for after the card setup. */
     private fun needsSetup() {
         editCamera { if (it.stage == CameraJob.Stage.READY || it.stage == CameraJob.Stage.UPLOADING) it.copy(stage = CameraJob.Stage.DOWNLOADED, code = ErrorCodes.NOT_ARMED) else it.copy(code = ErrorCodes.NOT_ARMED) }
-        _progress.update { it.copy(message = uploadWords(ErrorCodes.NOT_ARMED)) }
+        _progress.update { it.copy(message = uploadWords(ErrorCodes.NOT_ARMED), needsSetup = true) }
     }
 
     private fun uploadFailed(e: CameraApiException) {
@@ -530,7 +535,7 @@ class Updates(
             else -> {
                 // Link lost, heat, no SD card, no space, busy: try again on the next connection.
                 editCamera { it.copy(stage = CameraJob.Stage.DOWNLOADED, code = e.code) }
-                _progress.update { it.copy(message = uploadWords(e.code)) }
+                say(uploadWords(e.code))
             }
         }
     }
@@ -547,7 +552,7 @@ class Updates(
             if (session.connection.value !is ConnectionState.Connected) {
                 connect()
                 val ok = withTimeoutOrNull(waitMs) { session.connection.first { it is ConnectionState.Connected } } != null
-                if (!ok) { _progress.update { it.copy(message = "The camera isn't in range: install it when connected") }; return@launch }
+                if (!ok) { say(tr("The camera isn't in range: install it when connected")); return@launch }
                 readStatus()
             }
             installCameraNow()
@@ -564,7 +569,7 @@ class Updates(
             readStatus()
         } catch (e: CameraApiException) {
             when (e.code) {
-                ErrorCodes.BUSY -> _progress.update { it.copy(message = "The camera is saving an event clip. Try again in a minute.") }
+                ErrorCodes.BUSY -> say(tr("The camera is saving an event clip. Try again in a minute."))
                 ErrorCodes.NOT_ARMED -> needsSetup()
                 ErrorCodes.INVALID_VALUE, ErrorCodes.NOT_FOUND -> {
                     // Nothing verified on the camera any more: send it again.
@@ -572,7 +577,7 @@ class Updates(
                     readStatus()
                     maybeUpload(fresh = true)
                 }
-                else -> _progress.update { it.copy(message = "Install failed (${e.code})") }
+                else -> say(tr("Install failed ({0})", e.code))
             }
         }
     }
@@ -589,18 +594,17 @@ class Updates(
         /** PackageInstaller.STATUS_FAILURE_ABORTED. */
         const val STATUS_ABORTED = 3
         val RESULT_STAGES = setOf(CameraJob.Stage.DONE, CameraJob.Stage.ROLLED_BACK, CameraJob.Stage.FAILED)
-        const val SETUP_TITLE = "Update this camera from the SD card"
-        const val SETUP_WORDS = "This camera can't take updates over Wi-Fi yet. Get the new version from the project's " +
-            "GitHub page and install it from the SD card, the same way as the first time."
+        val SETUP_TITLE: String get() = tr("Update this camera from the SD card")
+        val SETUP_WORDS: String get() = tr("This camera can't take updates over Wi-Fi yet. Get the new version from the project's GitHub page and install it from the SD card, the same way as the first time.")
 
         fun uploadWords(code: String): String = when (code) {
-            ErrorCodes.HEAT -> "The camera is too hot to take the update. It goes when it has cooled."
-            "sd_missing" -> "The camera has no SD card to stage the update on."
-            "no_space" -> "The camera has no room for the update, on its card or inside."
-            "updater_unavailable" -> "The camera's updater isn't answering. The update goes later."
-            ErrorCodes.BUSY -> "The camera is busy. The update goes later."
+            ErrorCodes.HEAT -> tr("The camera is too hot to take the update. It goes when it has cooled.")
+            "sd_missing" -> tr("The camera has no SD card to stage the update on.")
+            "no_space" -> tr("The camera has no room for the update, on its card or inside.")
+            "updater_unavailable" -> tr("The camera's updater isn't answering. The update goes later.")
+            ErrorCodes.BUSY -> tr("The camera is busy. The update goes later.")
             ErrorCodes.NOT_ARMED -> SETUP_WORDS
-            else -> "Sending to the camera stopped ($code). It carries on when connected."
+            else -> tr("Sending to the camera stopped ({0}). It carries on when connected.", code)
         }
     }
 }

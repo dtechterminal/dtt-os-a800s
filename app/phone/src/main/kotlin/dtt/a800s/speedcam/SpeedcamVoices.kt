@@ -1,6 +1,7 @@
 package dtt.a800s.speedcam
 
 import dtt.a800s.camera.logic.VoicePackRef
+import dtt.a800s.i18n.tr
 
 /**
  * The speed-camera alert voices the app carries (`assets/speedcam/speedcam-<lang>.dttvoice`,
@@ -19,8 +20,8 @@ object SpeedcamVoices {
 
     /** The language in English words: "Hindi" for `hi`. */
     fun languageName(code: String): String = when (code) {
-        "en" -> "English"
-        "hi" -> "Hindi"
+        "en" -> tr("English")
+        "hi" -> tr("Hindi")
         else -> code
     }
 

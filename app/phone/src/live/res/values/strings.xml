@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The live package's names (app_name overrides src/main's): phone app list and Android Auto launcher. -->
 <resources>
-    <string name="app_name">A800S live</string>
+    <string name="app_name" translatable="false">@string/car_app_name</string>
     <string name="car_app_name">A800S live</string>
 </resources>

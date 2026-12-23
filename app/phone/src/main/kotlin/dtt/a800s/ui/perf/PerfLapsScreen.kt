@@ -34,6 +34,7 @@ import dtt.a800s.camera.perf.PerfLapState
 import dtt.a800s.camera.perf.PerfMath
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.common.BlobIcon
 import dtt.a800s.ui.common.BlobShapes
 import dtt.a800s.ui.common.BlobTone
@@ -108,7 +109,7 @@ class PerfLapsViewModel(
     fun stop() = act {
         val id = repo.lapStop()
         if (id != null) {
-            _messages.tryEmit("Session saved to history")
+            _messages.tryEmit(tr("Session saved to history"))
             _outcomes.tryEmit(HapticEvent.Success)
         }
     }
@@ -119,7 +120,7 @@ class PerfLapsViewModel(
     fun saveLine(name: String) {
         val l = ui.value.lap.line ?: return
         store.update { s -> s.copy(lines = s.lines.filterNot { it.name == name } + SavedLine.of(name, l)) }
-        _messages.tryEmit("Line saved as $name")
+        _messages.tryEmit(tr("Line saved as {0}", name))
     }
 
     fun useLine(l: SavedLine) = act { repo.lapLineSet(l.line(), l.widthM); _outcomes.tryEmit(HapticEvent.Success) }
@@ -150,45 +151,45 @@ fun PerfLapsScreen(vm: PerfLapsViewModel, onBack: () -> Unit) {
     val s = MaterialTheme.colorScheme
     val can = ui.connected && !ui.busy
     Box(Modifier.fillMaxSize()) {
-        SubScreen("Laps", onBack) {
+        SubScreen(tr("Laps"), onBack) {
             Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 LapClock(ui)
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     if (ui.session) {
-                        GroupButton("Stop", BoardIcons.Stop, vm::stop, 0, 2, weight = 1.4f, primary = true, enabled = can)
+                        GroupButton(tr("Stop"), BoardIcons.Stop, vm::stop, 0, 2, weight = 1.4f, primary = true, enabled = can)
                     } else {
-                        GroupButton("Start", BoardIcons.Timer, vm::start, 0, 2, weight = 1.4f, primary = true, enabled = can && ui.hasLine)
+                        GroupButton(tr("Start"), BoardIcons.Timer, vm::start, 0, 2, weight = 1.4f, primary = true, enabled = can && ui.hasLine)
                     }
-                    GroupButton("Set line here", BoardIcons.Target, vm::setLineHere, 1, 2, enabled = can && !ui.session)
+                    GroupButton(tr("Set line here"), BoardIcons.Target, vm::setLineHere, 1, 2, enabled = can && !ui.session)
                 }
-                if (!ui.hasLine) Txt("Drive to the start/finish line, then Set line here. The camera needs to be moving to know which way the line faces.", BoardText.rowSub, color = s.onSurfaceVariant)
-                BoardSection("Line")
+                if (!ui.hasLine) Txt(tr("Drive to the start/finish line, then Set line here. The camera needs to be moving to know which way the line faces."), BoardText.rowSub, color = s.onSurfaceVariant)
+                BoardSection(tr("Line"))
                 BoardGroup {
                     val l = ui.lap.line
                     BoardRow(
-                        if (l != null) "Line set" else "No line", groupShape(0, if (l != null) 3 else 1),
-                        subtitle = l?.let { String.format(java.util.Locale.ROOT, "%.5f, %.5f · facing %.0f° · %.0f m wide", it.lat, it.lon, it.headingDeg, it.widthM) },
+                        if (l != null) tr("Line set") else tr("No line"), groupShape(0, if (l != null) 3 else 1),
+                        subtitle = l?.let { tr("{0} · facing {1}° · {2} m wide", String.format(java.util.Locale.ROOT, "%.5f, %.5f", it.lat, it.lon), String.format(java.util.Locale.ROOT, "%.0f", it.headingDeg), String.format(java.util.Locale.ROOT, "%.0f", it.widthM)) },
                         leading = { BlobIcon(BoardIcons.Route, BlobShapes.Clover, BlobTone.Tertiary) },
                     )
                     if (l != null) {
-                        BoardRow("Save this line", groupShape(1, 3), subtitle = "Keep it on the phone for this track", onClick = { vm.saveLine("Track ${ui.saved.size + 1}") }, enabled = !ui.busy)
-                        BoardRow("Clear the line", groupShape(2, 3), onClick = vm::clearLine, enabled = can && !ui.session)
+                        BoardRow(tr("Save this line"), groupShape(1, 3), subtitle = tr("Keep it on the phone for this track"), onClick = { vm.saveLine(tr("Track {0}", ui.saved.size + 1)) }, enabled = !ui.busy)
+                        BoardRow(tr("Clear the line"), groupShape(2, 3), onClick = vm::clearLine, enabled = can && !ui.session)
                     }
                 }
                 if (ui.saved.isNotEmpty()) {
-                    BoardSection("Saved lines")
+                    BoardSection(tr("Saved lines"))
                     BoardGroup {
                         ui.saved.forEachIndexed { i, l ->
                             BoardRow(
                                 l.name, groupShape(i, ui.saved.size), subtitle = String.format(java.util.Locale.ROOT, "%.5f, %.5f", l.lat, l.lon),
-                                onClick = { vm.useLine(l) }, onClickLabel = "Use this line", enabled = can && !ui.session,
-                                trailing = { GroupButton("Forget", null, { vm.forgetLine(l) }, 0, 1, height = 36.dp, weight = 0.01f, style = Dt.style(12.5f, 600)) },
+                                onClick = { vm.useLine(l) }, onClickLabel = tr("Use this line"), enabled = can && !ui.session,
+                                trailing = { GroupButton(tr("Forget"), null, { vm.forgetLine(l) }, 0, 1, height = 36.dp, weight = 0.01f, style = Dt.style(12.5f, 600)) },
                             )
                         }
                     }
                 }
                 if (ui.lap.reference == "result") {
-                    BoardRow("Racing a saved lap", groupShape(0, 1), subtitle = "Reference ${PerfFormat.lap(ui.lap.referenceLapS)} · tap to go back to this session's best", onClick = vm::clearReference, enabled = can)
+                    BoardRow(tr("Racing a saved lap"), groupShape(0, 1), subtitle = tr("Reference {0} · tap to go back to this session's best", PerfFormat.lap(ui.lap.referenceLapS)), onClick = vm::clearReference, enabled = can)
                 }
             }
         }
@@ -210,17 +211,17 @@ private fun LapClock(ui: LapsUi) {
         Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(s.surfaceContainerHigh).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        val word = when (ui.lap.state) { "waiting" -> "Cross the line to start"; "timing" -> "Lap ${live?.lap ?: ui.lap.laps + 1}"; else -> "Not timing" }
+        val word = when (ui.lap.state) { "waiting" -> tr("Cross the line to start"); "timing" -> tr("Lap {0}", live?.lap ?: ui.lap.laps + 1); else -> tr("Not timing") }
         Txt(word, BoardText.rowTitle, color = s.onSurfaceVariant, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         Txt(
             if (ui.lap.state == "timing") PerfFormat.lap(live?.elapsedS) else "–",
             Dt.style(72f, 700, width = 118, lineHeight = 1f, tabular = true), color = s.onSurface,
         )
-        Txt(if (delta != null) "${PerfFormat.delta(delta)} s" else "No reference yet", Dt.style(22f, 650, tabular = true), color = deltaColor)
+        Txt(if (delta != null) "${PerfFormat.delta(delta)} s" else tr("No reference yet"), Dt.style(22f, 650, tabular = true), color = deltaColor)
         Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            Figure(PerfFormat.lap(ui.lap.lastLapS), "Last")
-            Figure(PerfFormat.lap(ui.lap.bestLapS), "Best")
-            Figure("${ui.lap.laps}", "Laps")
+            Figure(PerfFormat.lap(ui.lap.lastLapS), tr("Last"))
+            Figure(PerfFormat.lap(ui.lap.bestLapS), tr("Best"))
+            Figure("${ui.lap.laps}", tr("Laps"))
         }
     }
 }

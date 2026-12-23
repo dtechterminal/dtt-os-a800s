@@ -18,6 +18,7 @@ import androidx.core.content.IntentCompat
 import dtt.a800s.BuildConfig
 import dtt.a800s.DttApp
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.tr
 import java.io.File
 import java.security.MessageDigest
 
@@ -29,10 +30,10 @@ class AndroidAppSide(private val context: Context) : AppSide {
     private val pm = context.packageManager
 
     override fun targets(): List<AppTarget> = buildList {
-        add(AppTarget(BuildConfig.FLAVOR, context.packageName, BuildConfig.VERSION_CODE.toLong(), BuildConfig.VERSION_NAME, "DTT app"))
+        add(AppTarget(BuildConfig.FLAVOR, context.packageName, BuildConfig.VERSION_CODE.toLong(), BuildConfig.VERSION_NAME, tr("DTT app")))
         if (BuildConfig.FLAVOR == "full") {
             val live = context.packageName + ".live"
-            installed(live)?.let { add(AppTarget("live", live, it.longVersionCode, it.versionName.orEmpty(), "A800S live")) }
+            installed(live)?.let { add(AppTarget("live", live, it.longVersionCode, it.versionName.orEmpty(), tr("A800S live"))) }
         }
     }
 

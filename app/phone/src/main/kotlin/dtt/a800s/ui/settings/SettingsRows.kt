@@ -29,6 +29,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dtt.a800s.camera.SettingSpec
 import dtt.a800s.camera.SettingType
+import dtt.a800s.camera.logic.OnTheVideo
+import dtt.a800s.i18n.cameraText
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.common.Badge
 import dtt.a800s.ui.common.BlobIcon
 import dtt.a800s.ui.common.BlobShapes
@@ -71,10 +74,12 @@ internal fun toneFor(group: String): BlobTone = group.lowercase().let { g ->
     }
 }
 
-/** A decorative icon for a camera setting, from words in its label (ids are opaque, API §10.1). */
+/** A decorative icon for a camera setting, from words in its English label (ids are opaque, API §10.1). */
 private fun iconFor(spec: SettingSpec): ImageVector {
     val l = spec.label.lowercase()
     return when {
+        spec.id == OnTheVideo.SPEED -> BoardIcons.Gauge
+        spec.id == OnTheVideo.PLACE -> BoardIcons.Navigate
         "front" in l -> BoardIcons.Videocam
         "rear" in l -> BoardIcons.Photo
         "clip" in l || "loop" in l || "length" in l -> BoardIcons.Timer
@@ -139,23 +144,25 @@ internal fun SettingRow(
 ) {
     val haptics = rememberHaptics()
     val icon: @Composable () -> Unit = { BlobIcon(iconFor(spec), blob, tone) }
+    val label = cameraText(spec.label)
+    val help = spec.help?.let(::cameraText)
     when (spec.type) {
         SettingType.BOOL -> {
             val on = value == "true"
             BoardRow(
-                spec.label, shape, subtitle = spec.help, leading = icon, toggled = on, enabled = !pending,
+                label, shape, subtitle = help, leading = icon, toggled = on, enabled = !pending,
                 onToggle = { onSet(it.toString()) },
                 trailing = { BoardSwitch(on, null, enabled = !pending) },
             )
         }
         SettingType.ENUM -> {
             val chosen = spec.options.firstOrNull { it.value == value }
-            if (spec.options.size in 2..3 && spec.options.all { it.label.length <= 8 }) {
-                BoardRow(spec.label, shape, subtitle = spec.help, leading = icon, below = {
-                    Segmented(spec.options, chosen, { it.label }, { o -> onSet(o.value) }, enabled = !pending)
+            if (spec.options.size in 2..3 && spec.options.all { cameraText(it.label).length <= 8 }) {
+                BoardRow(label, shape, subtitle = help, leading = icon, below = {
+                    Segmented(spec.options, chosen, { cameraText(it.label) }, { o -> onSet(o.value) }, enabled = !pending)
                 })
             } else {
-                BoardRow(spec.label, shape, subtitle = chosen?.label ?: value, leading = icon, onClick = onChoose, trailing = { Chevron() })
+                BoardRow(label, shape, subtitle = chosen?.let { cameraText(it.label) } ?: value, leading = icon, onClick = onChoose, trailing = { Chevron() })
             }
         }
         SettingType.INT -> {
@@ -166,7 +173,7 @@ internal fun SettingRow(
                 var drag by remember(v) { mutableFloatStateOf(v.toFloat()) }
                 val shown = drag.roundToInt()
                 BoardRow(
-                    spec.label, shape, subtitle = listOfNotNull("$shown of $max", spec.help).joinToString(" · "), leading = icon,
+                    label, shape, subtitle = listOfNotNull(tr("{0} of {1}", shown, max), help).joinToString(" · "), leading = icon,
                     below = {
                         Slider(
                             value = drag,
@@ -179,18 +186,18 @@ internal fun SettingRow(
                             valueRange = min.toFloat()..max.toFloat(),
                             steps = max - min - 1,
                             enabled = !pending,
-                            modifier = Modifier.fillMaxWidth().semantics { contentDescription = spec.label },
+                            modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
                         )
                     },
                 )
             } else {
-                BoardRow(spec.label, shape, subtitle = spec.help, leading = icon, trailing = {
-                    Stepper(spec.label, v, min, max, enabled = !pending, onSet = { onSet(it.toString()) })
+                BoardRow(label, shape, subtitle = help, leading = icon, trailing = {
+                    Stepper(label, v, min, max, enabled = !pending, onSet = { onSet(it.toString()) })
                 })
             }
         }
         // Strings (names, Wi-Fi credentials) and unknown types are shown, not edited.
-        SettingType.STRING, SettingType.UNKNOWN -> BoardRow(spec.label, shape, subtitle = value, leading = icon)
+        SettingType.STRING, SettingType.UNKNOWN -> BoardRow(label, shape, subtitle = value, leading = icon)
     }
 }
 
@@ -203,18 +210,18 @@ internal fun Stepper(label: String, value: Int?, min: Int?, max: Int?, enabled: 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.semantics(mergeDescendants = false) {
-            stateDescription = value?.let { v -> if (min != null && max != null) "$v of $min to $max" else "$v" } ?: "Unknown"
+            stateDescription = value?.let { v -> if (min != null && max != null) tr("{0} of {1} to {2}", v, min, max) else "$v" } ?: tr("Unknown")
         },
     ) {
         FilledTonalIconButton(onClick = haptics.onClick(HapticEvent.Tick) { value?.let { onSet((it - 1).coerceIn(lo, hi)) } }, enabled = enabled && value != null && value > lo) {
-            Icon(DttIcons.Minus, contentDescription = "Lower $label")
+            Icon(DttIcons.Minus, contentDescription = tr("Lower {0}", label))
         }
         Txt(
             value?.toString() ?: "–", style = Dt.style(20f, 600), textAlign = TextAlign.Center,
             modifier = Modifier.widthIn(min = 40.dp).padding(horizontal = 4.dp),
         )
         FilledTonalIconButton(onClick = haptics.onClick(HapticEvent.Tick) { value?.let { onSet((it + 1).coerceIn(lo, hi)) } }, enabled = enabled && value != null && value < hi) {
-            Icon(DttIcons.Plus, contentDescription = "Raise $label")
+            Icon(DttIcons.Plus, contentDescription = tr("Raise {0}", label))
         }
     }
 }
@@ -258,9 +265,10 @@ internal fun LevelRow(spec: SettingSpec, value: String?, pending: Boolean, shape
     val haptics = rememberHaptics()
     val at = spec.options.indexOfFirst { it.value == value }.coerceAtLeast(0)
     var drag by remember(at) { mutableFloatStateOf(at.toFloat()) }
-    val shown = spec.options[drag.roundToInt().coerceIn(0, spec.options.lastIndex)]
+    val label = cameraText(spec.label)
+    val shown = cameraText(spec.options[drag.roundToInt().coerceIn(0, spec.options.lastIndex)].label)
     BoardRow(
-        spec.label, shape, subtitle = listOfNotNull(shown.label, spec.help).joinToString(" · "), leading = { BlobIcon(iconFor(spec), blob, BlobTone.Primary) },
+        label, shape, subtitle = listOfNotNull(shown, spec.help?.let(::cameraText)).joinToString(" · "), leading = { BlobIcon(iconFor(spec), blob, BlobTone.Primary) },
         below = {
             Slider(
                 value = drag,
@@ -273,7 +281,7 @@ internal fun LevelRow(spec: SettingSpec, value: String?, pending: Boolean, shape
                 valueRange = 0f..spec.options.lastIndex.toFloat(),
                 steps = (spec.options.size - 2).coerceAtLeast(0),
                 enabled = !pending,
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = spec.label; stateDescription = shown.label },
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = label; stateDescription = shown },
             )
         },
     )

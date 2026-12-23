@@ -17,6 +17,7 @@ import dtt.a800s.DttApp
 import dtt.a800s.data.CarDevice
 import dtt.a800s.data.Prefs
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.tr
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -46,17 +47,17 @@ class AndroidCarPresence(private val context: Context, private val prefs: Prefs)
     override suspend fun choose(ui: AssociationUi): CarDevice {
         val c = cdm
         if (!supported || c == null || Build.VERSION.SDK_INT < 33) {
-            throw LinkException(LinkException.Reason.NOT_SUPPORTED, "Choosing the car needs Android 13 or newer.")
+            throw LinkException(LinkException.Reason.NOT_SUPPORTED, tr("Choosing the car needs Android 13 or newer."))
         }
         val request = AssociationRequest.Builder()
             .addDeviceFilter(BluetoothDeviceFilter.Builder().build())
             .setSingleDevice(false)
             .build()
-        val info = c.associateWithChooser(context, request, ui, "No car chosen.")
+        val info = c.associateWithChooser(context, request, ui, tr("No car chosen."))
         val mac = info.deviceMacAddress?.toString()
         if (mac == null) {
             runCatching { c.disassociate(info.id) }
-            throw LinkException(LinkException.Reason.BAD_DEVICE, "Android returned no Bluetooth address.")
+            throw LinkException(LinkException.Reason.BAD_DEVICE, tr("Android returned no Bluetooth address."))
         }
         val chosen = CarDevice(info.id, mac, info.displayName?.toString()?.takeIf { it.isNotBlank() } ?: mac)
         // One car at a time: a car chosen before gives way (its association only).

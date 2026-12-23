@@ -18,6 +18,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.IconCompat
 import dtt.a800s.R
+import dtt.a800s.i18n.tr
 
 // The pieces that talk to the car host or the platform: alerts and icons.
 
@@ -26,10 +27,15 @@ class CarAlertPoster(private val context: Context) {
     private val manager = CarNotificationManager.from(context)
 
     init {
+        createChannel()
+    }
+
+    /** Again after a change of language: Android takes over the new name and description. */
+    fun createChannel() {
         manager.createNotificationChannel(
             NotificationChannelCompat.Builder(CHANNEL, NotificationManagerCompat.IMPORTANCE_HIGH)
-                .setName("Car screen alerts")
-                .setDescription("Impacts, heat, storage and connection alerts on the Android Auto screen")
+                .setName(tr("Car screen alerts"))
+                .setDescription(tr("Impacts, heat, storage and connection alerts on the Android Auto screen"))
                 .build(),
         )
     }
@@ -51,7 +57,7 @@ class CarAlertPoster(private val context: Context) {
             .setContentText(a.text)
             .setSmallIcon(R.drawable.ic_stat_camera)
             .setContentIntent(open)
-            .addAction(R.drawable.ic_close, "OK", ok)
+            .addAction(R.drawable.ic_close, tr("OK"), ok)
             .setImportance(NotificationManagerCompat.IMPORTANCE_HIGH)
             .build()
         val n = NotificationCompat.Builder(context, CHANNEL)

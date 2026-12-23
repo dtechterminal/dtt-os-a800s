@@ -10,6 +10,7 @@ import androidx.core.graphics.createBitmap
 import dtt.a800s.camera.perf.Perf
 import dtt.a800s.camera.perf.PerfResultDetail
 import dtt.a800s.camera.perf.SpeedUnit
+import dtt.a800s.i18n.tr
 import java.io.File
 import kotlin.math.max
 
@@ -41,18 +42,18 @@ object ShareCard {
         }
         val white = 0xFFFFFFFF.toInt()
         val soft = 0xFFC7CCF2.toInt()
-        text("PERFORMANCE", 120f, 170f, 40f, soft, bold = true)
+        text(tr("PERFORMANCE"), 120f, 170f, 40f, soft, bold = true)
         text(PerfFormat.title(r), 120f, 260f, 72f, white, bold = true)
         text(PerfFormat.headline(r), 120f, 500f, 220f, white, bold = true)
         text(PerfFormat.whenStarted(r), 120f, 600f, 40f, soft)
         text(PerfFormat.quality(r.quality), W - 120f, 600f, 40f, soft, align = Paint.Align.RIGHT)
 
         val figures = buildList {
-            r.trapSpeedMps?.let { add("Trap" to PerfFormat.speed(it, unit)) }
-            r.distanceM?.let { add((if (r.kind == Perf.DECEL) "Stopping" else "Distance") to PerfFormat.distance(it, unit)) }
-            r.peakG?.let { add("Peak" to PerfFormat.g(it)) }
-            slopeWords(r.slopePct)?.let { add("Road" to it) }
-            r.laps?.let { add("Laps" to "$it") }
+            r.trapSpeedMps?.let { add(tr("Trap") to PerfFormat.speed(it, unit)) }
+            r.distanceM?.let { add((if (r.kind == Perf.DECEL) tr("Stopping") else tr("Distance")) to PerfFormat.distance(it, unit)) }
+            r.peakG?.let { add(tr("Peak") to PerfFormat.g(it)) }
+            slopeWords(r.slopePct)?.let { add(tr("Road") to it) }
+            r.laps?.let { add(tr("Laps") to "$it") }
         }.take(3)
         figures.forEachIndexed { i, (label, value) ->
             val x = 120f + i * 300f

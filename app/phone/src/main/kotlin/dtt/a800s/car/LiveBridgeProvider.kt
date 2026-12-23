@@ -14,6 +14,8 @@ import dtt.a800s.camera.LiveFrame
 import dtt.a800s.connection.CameraConnectionService
 import dtt.a800s.connection.Want
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.I18n
+import dtt.a800s.i18n.tr
 import dtt.a800s.live.LiveFrameSink
 import dtt.a800s.live.holdingWifiForLive
 import kotlinx.coroutines.CoroutineScope
@@ -71,9 +73,10 @@ class LiveBridgeProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         guard()
+        if (method == LiveWire.LANGUAGE) return Bundle().apply { putString(LiveWire.TEXT, I18n.lang) }
         if (method != LiveWire.MARK) return null
         val text = runBlocking { withTimeoutOrNull(MARK_TIMEOUT_MS) { CarActions(container.repository, container.connection).run(CarCommand.MARK) } }
-        return Bundle().apply { putString(LiveWire.TEXT, text ?: "The camera didn't answer") }
+        return Bundle().apply { putString(LiveWire.TEXT, text ?: tr("The camera didn't answer")) }
     }
 
     /**

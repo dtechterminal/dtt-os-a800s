@@ -34,6 +34,8 @@ import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Offline
 import dtt.a800s.connection.OfflineNote
+import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trn
 import dtt.a800s.ui.common.Badge
 import dtt.a800s.ui.common.BigButton
 import dtt.a800s.ui.common.BoardGroup
@@ -58,7 +60,18 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class HistoryFilter(val label: String) { ALL("All"), SPEED("Speed"), DISTANCE("Distance"), BRAKING("Braking"), LAPS("Laps") }
+enum class HistoryFilter {
+    ALL, SPEED, DISTANCE, BRAKING, LAPS;
+
+    val label: String
+        get() = when (this) {
+            ALL -> tr("All")
+            SPEED -> tr("Speed")
+            DISTANCE -> tr("Distance")
+            BRAKING -> tr("Braking")
+            LAPS -> tr("Laps")
+        }
+}
 
 /** One test label's runs, oldest first, for the trend chart and the bests. */
 data class Trend(val label: String, val runs: List<PerfResult>) {
@@ -160,7 +173,7 @@ class PerfHistoryViewModel(
 fun PerfHistoryScreen(vm: PerfHistoryViewModel, onBack: () -> Unit, onResult: (String) -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val s = MaterialTheme.colorScheme
-    LazySubScreen("History", onBack) {
+    LazySubScreen(tr("History"), onBack) {
         item(key = "filter") {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Segmented(HistoryFilter.entries, ui.filter, { it.label }, vm::setFilter, style = Dt.style(12.5f, 600))
@@ -171,7 +184,7 @@ fun PerfHistoryScreen(vm: PerfHistoryViewModel, onBack: () -> Unit, onResult: (S
             item(key = "offline") {
                 OfflineCard(
                     note, Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    extra = if (ui.items.isNotEmpty()) "Below are the results as last read from the camera." else "Results are kept on the camera; they show once it is connected.",
+                    extra = if (ui.items.isNotEmpty()) tr("Below are the results as last read from the camera.") else tr("Results are kept on the camera; they show once it is connected."),
                 )
             }
         }
@@ -180,7 +193,7 @@ fun PerfHistoryScreen(vm: PerfHistoryViewModel, onBack: () -> Unit, onResult: (S
         }
         ui.error?.let { e -> item(key = "error") { Txt(e, BoardText.rowSub, Modifier.padding(16.dp), color = s.error) } }
         if (!ui.loading && ui.error == null && ui.offline == null && ui.shown.isEmpty()) {
-            item(key = "empty") { Txt("No results yet. Arm a test on the dashboard and drive.", BoardText.body, Modifier.padding(16.dp), color = s.onSurfaceVariant) }
+            item(key = "empty") { Txt(tr("No results yet. Arm a test on the dashboard and drive."), BoardText.body, Modifier.padding(16.dp), color = s.onSurfaceVariant) }
         }
         item(key = "rows") {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -191,7 +204,7 @@ fun PerfHistoryScreen(vm: PerfHistoryViewModel, onBack: () -> Unit, onResult: (S
             }
         }
         if (ui.more) {
-            item(key = "more") { BigButton("Load more", vm::loadMore, Modifier.padding(16.dp), tonal = true, enabled = !ui.loading) }
+            item(key = "more") { BigButton(tr("Load more"), vm::loadMore, Modifier.padding(16.dp), tonal = true, enabled = !ui.loading) }
         }
     }
 }
@@ -206,12 +219,12 @@ private fun TrendCard(ui: HistoryUi, t: Trend, vm: PerfHistoryViewModel) {
         if (ui.trends.size > 1) {
             val haptics = rememberHaptics()
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                ui.trends.forEach { tr ->
-                    val on = tr.label == t.label
+                ui.trends.forEach { trend ->
+                    val on = trend.label == t.label
                     Txt(
-                        "${tr.label} · ${tr.runs.size}", Dt.style(12.5f, 600), color = if (on) s.onPrimary else s.onSecondaryContainer, maxLines = 1,
+                        "${trend.label} · ${trend.runs.size}", Dt.style(12.5f, 600), color = if (on) s.onPrimary else s.onSecondaryContainer, maxLines = 1,
                         modifier = Modifier.clip(RoundedCornerShape(18.dp)).background(if (on) s.primary else s.secondaryContainer)
-                            .selectable(on, role = Role.RadioButton) { if (!on) haptics.perform(HapticEvent.Tick); vm.setTrend(tr.label) }.padding(horizontal = 14.dp, vertical = 8.dp),
+                            .selectable(on, role = Role.RadioButton) { if (!on) haptics.perform(HapticEvent.Tick); vm.setTrend(trend.label) }.padding(horizontal = 14.dp, vertical = 8.dp),
                     )
                 }
             }
@@ -219,15 +232,18 @@ private fun TrendCard(ui: HistoryUi, t: Trend, vm: PerfHistoryViewModel) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Txt(t.label, BoardText.rowTitle, color = s.onSurface)
-                Txt("${t.runs.size} ${if (t.runs.size == 1) "run" else "runs"} · best ${t.best?.let(PerfFormat::headline) ?: "–"}", BoardText.rowSub, color = s.onSurfaceVariant)
+                Txt(trn(t.runs.size, "{0} run · best {1}", "{0} runs · best {1}", t.best?.let(PerfFormat::headline) ?: "–"), BoardText.rowSub, color = s.onSurfaceVariant)
             }
         }
         val pts = t.runs.mapIndexedNotNull { i, r -> r.timeS?.let { (i + 1).toDouble() to it } }
         if (pts.size > 1) LineChart(
             listOf(Series(pts, s.primary)),
-            xLabel = { "run ${it.toInt()}" }, yLabel = { PerfFormat.seconds(it) },
+            xLabel = { tr("run {0}", it.toInt()) }, yLabel = { PerfFormat.seconds(it) },
             fromZero = false,
-            description = "${t.label}: ${pts.size} runs, from ${PerfFormat.seconds(pts.firstOrNull()?.second)} to ${PerfFormat.seconds(pts.lastOrNull()?.second)}",
+            description = trn(
+                pts.size, "{1}: {0} run, from {2} to {3}", "{1}: {0} runs, from {2} to {3}",
+                t.label, PerfFormat.seconds(pts.firstOrNull()?.second), PerfFormat.seconds(pts.lastOrNull()?.second),
+            ),
             height = 120.dp,
         )
     }
@@ -239,11 +255,11 @@ private fun ResultRow(r: PerfResult, ui: HistoryUi, shape: androidx.compose.ui.g
     val (qb, qf) = qualityColors(r.quality)
     val flags = listOfNotNull(
         PerfFormat.whenStarted(r),
-        r.laps?.let { "$it laps" },
-        "Downhill".takeIf { PerfMath.downhillAssisted(r, ui.slopeLimitPct) },
+        r.laps?.let { trn(it, "{0} lap", "{0} laps") },
+        tr("Downhill").takeIf { PerfMath.downhillAssisted(r, ui.slopeLimitPct) },
     ).joinToString(" · ")
     BoardRow(
-        PerfFormat.title(r), shape, subtitle = flags, onClick = onClick, onClickLabel = "Open the result",
+        PerfFormat.title(r), shape, subtitle = flags, onClick = onClick, onClickLabel = tr("Open the result"),
         trailing = {
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Txt(PerfFormat.headline(r), Dt.style(18f, 700, tabular = true), color = s.onSurface)
