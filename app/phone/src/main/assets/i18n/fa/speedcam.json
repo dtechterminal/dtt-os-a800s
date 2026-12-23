@@ -1,0 +1,18 @@
+{
+ "Couldn't reach netbus.in ({0})": "دسترسی به netbus.in ممکن نشد ({0})",
+ "Couldn't send to the camera ({0})": "ارسال به دوربین انجام نشد ({0})",
+ "English": "انگلیسی",
+ "Hindi": "هندی",
+ "Lost the camera while sending": "هنگام ارسال، اتصال دوربین قطع شد",
+ "The camera is busy; trying again shortly": "دوربین مشغول است؛ کمی بعد دوباره تلاش می‌شود",
+ "The camera refused the alert voice ({0})": "دوربین گویندهٔ هشدار را نپذیرفت ({0})",
+ "The camera refused the list ({0})": "دوربین فهرست را نپذیرفت ({0})",
+ "The camera's software is too old for this alert voice; update the camera": "نرم‌افزار دوربین برای این گویندهٔ هشدار قدیمی است؛ دوربین را به‌روزرسانی کنید",
+ "The list is too large for the camera": "فهرست برای دوربین بیش از حد بزرگ است",
+ "attribution.json names no known layer": "در attribution.json لایهٔ شناخته‌شده‌ای نیست",
+ "netbus.in answered {0}": "پاسخ netbus.in: {0}",
+ "netbus.in answered {0} for {1}": "پاسخ netbus.in برای {1}: {0}",
+ "netbus.in sent a file this app can't read": "این برنامه نمی‌تواند فایل دریافتی از netbus.in را بخواند",
+ "netbus.in's files have no usable cameras": "در فایل‌های netbus.in دوربین قابل استفاده‌ای نیست",
+ "netbus.in's {0} is over {1} MB": "حجم {0} از netbus.in بیشتر از {1} MB است"
+}
