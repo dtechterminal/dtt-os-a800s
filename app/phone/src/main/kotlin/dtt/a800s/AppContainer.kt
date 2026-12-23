@@ -128,6 +128,22 @@ class AppContainer(context: Context) {
     )
     val speedcamPush = SpeedcamPush(repository, connection, speedcams, CarriedVoices(app.assets, CarriedVoices.SPEEDCAM), speedcamStore, scope)
 
+    /**
+     * Navigation: the map packs on this phone (searched and routed on by dtt-core), the one being
+     * sent to the camera, and the owner's places, which stay in this phone's files that are never backed up.
+     */
+    val mapPacks: dtt.a800s.camera.nav.MapPacks = dtt.a800s.core.CoreMapPacks()
+    val maps = dtt.a800s.nav.MapLibrary(
+        java.io.File(app.filesDir, "maps"), mapPacks,
+        // A map is a large file: an hour, where the lists have three minutes.
+        OkHttpNetbus("DTT-A800S-app/${BuildConfig.VERSION_NAME}", callTimeoutMin = 60), dtt.a800s.nav.MapLibrary.base(BuildConfig.UPDATE_REPO),
+    )
+    val mapSender = dtt.a800s.nav.MapSender(repository, connection, scope)
+    val places = dtt.a800s.nav.PlacesStore(java.io.File(app.noBackupFilesDir, "places.json"))
+
+    /** A place another app handed over as a `geo:` link, until Navigation took it; in memory only. */
+    val navAsked = MutableStateFlow<dtt.a800s.camera.logic.GeoLink?>(null)
+
     val trips = TripsRepository(repository, connection, scope, fakeCamera?.data?.places ?: emptyList())
 
     /** The place Library shows clips near to; in memory only, never kept. */

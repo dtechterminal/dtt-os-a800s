@@ -13,11 +13,11 @@ import java.util.concurrent.TimeUnit
  * the camera link. A generic User-Agent with the app version only; no cookies, no cache (the
  * phone keeps its own copies and validators). OkHttp asks for gzip and unzips transparently.
  */
-class OkHttpNetbus(userAgent: String) : NetbusHttp {
+class OkHttpNetbus(userAgent: String, callTimeoutMin: Long = 3) : NetbusHttp {
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
-        .callTimeout(3, TimeUnit.MINUTES)
+        .callTimeout(callTimeoutMin, TimeUnit.MINUTES)
         .followRedirects(true)
         .addNetworkInterceptor { chain -> chain.proceed(chain.request().newBuilder().header("User-Agent", userAgent).build()) }
         .build()

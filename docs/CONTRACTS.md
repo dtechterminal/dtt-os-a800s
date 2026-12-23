@@ -178,7 +178,7 @@ Spoken speed-camera alerts (speedcam/README.md, API.md §18). The phone fetches 
 
 ## Maps and the route
 
-Offline maps, guidance and the compass (docs/NAVIGATION.md, API.md §20). The phone builds nothing: it holds pack files, searches, routes and sends; camweb checks and stores; the shell draws; the follower (not built yet) follows and speaks.
+Offline maps, guidance and the compass (docs/NAVIGATION.md, API.md §20). The phone builds nothing: it holds pack files (imported, or downloaded from an index), searches, routes and sends; camweb checks and stores; the shell draws; the follower (not built yet) follows and speaks.
 
 | Identifier | Value | Used by |
 |---|---|---|
@@ -190,6 +190,8 @@ Offline maps, guidance and the compass (docs/NAVIGATION.md, API.md §20). The ph
 | Endpoints | `GET /api/v1/nav`; `PUT /api/v1/nav/packs/{id}?offset&size` (4 MiB chunks), `DELETE /api/v1/nav/packs/{id}`; `PUT`/`DELETE /api/v1/nav/route`; feature `nav`; 409 `moving`, 413 `maps_full`, 507 `no_space`, 400 `bad_route`, 409 `pack_missing` | app, camweb |
 | Moving | camweb asks the GPS mux (`/tmp/gps.sock`, `subscribe` only, group `gps`; one short connection, the answer kept 2 s and refreshed on the side for 10 s): a valid fix at 2 m/s or more refuses pack uploads and removals. No mux or no fix: allowed | camweb |
 | `nav` section | `{"state":"on"\|"off"\|"arrived","route":N,"turn","exit","dist_m","road","left_m","left_s"}` in the screen feed (`dtt_nav::session::section_json`); the shell draws guidance from it and reads the route file again when `route` changes | follower, shell |
+| Map index | `index.json` on the branch `map-data` of the app's update repository, read from `raw.githubusercontent.com` (nothing is published: a 404 is the normal answer): `{"format":"dtt-map-index","v":1,"maps":[{"id":"<32 hex, the pack's id>","name","url":"https://…","bytes","sha256":"<64 hex>","data":<seconds since 1970, optional>}]}`. The app drops an entry that is not https, not hex, larger than 2 GiB or a repeat, and keeps a download only with that size, hash and pack id. Phone packs: `files/maps/<id>.dttmap` | app |
+| Places on the phone | `noBackupFilesDir/places.json`: `{"v":1,"places":[{"name","lat","lon","saved","usedS"}]}`, at most 50 saved and 10 recent. Never sent, never logged | app |
 | Privacy | Positions, destinations, routes and road names of the drive: never in a log, the activity log, the diagnostics bundle or any request the camera or the app makes to anyone but each other. Saved and recent places stay on the phone | all |
 
 ## Recovery and Phase 1 only

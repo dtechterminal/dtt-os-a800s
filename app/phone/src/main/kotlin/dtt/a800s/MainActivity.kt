@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             handedOff.value = Handoff.parse(intent)
             openUpdate.value = intent?.getStringExtra(EXTRA_OPEN) == OPEN_UPDATE
+            geoLink(intent)
         }
         setContent {
             val darkPref by container.prefs.darkTheme.collectAsStateWithLifecycle()
@@ -101,6 +102,13 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         Handoff.parse(intent)?.let { handedOff.value = it }
         if (intent.getStringExtra(EXTRA_OPEN) == OPEN_UPDATE) openUpdate.value = true
+        geoLink(intent)
+    }
+
+    /** Another app's "navigate to" (`geo:`): [AppNav] opens Navigation with the place. It is not logged. */
+    private fun geoLink(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        dtt.a800s.camera.logic.GeoLink.parse(intent.dataString.orEmpty())?.let { container.navAsked.value = it }
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {

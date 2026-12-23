@@ -86,9 +86,9 @@ works on one graph. Routes across two packs are not supported.
 `dtt-navpack build IN.osm.pbf OUT.dttmap [--bbox W,S,E,N] [--detail W,S,E,N]... [--base-class C]`
 runs on macOS, Linux and Windows (pure Rust; the PBF reader is ours, the only dependency is the
 inflate crate already in the workspace). It also has `info`, `verify`, `render` (PNG),
-`route`, `route-check`, `search` and `bench-draw`. Later, packs can be hosted as static files next to a small JSON index
-(`id`, name, box, bytes, SHA-256, data date); the app would fetch the index, download over HTTPS
-and verify the hash. Nothing is published now.
+`route`, `route-check`, `search` and `bench-draw`. Packs can be hosted as static files next to a small JSON index
+(`dtt-map-index`, docs/CONTRACTS.md: id, name, URL, bytes, SHA-256, data date); the app fetches the index,
+downloads over HTTPS and checks size, hash and id. Nothing is published now, and the app says so.
 
 ODbL: the credit line is in the pack and is shown on the camera's map screen (bottom corner),
 on the app's map and in the app's licence list.
@@ -274,7 +274,7 @@ in each pack. A pair "without a way" (1 to 46 per pack) is one the Dijkstra cann
 | 3 Map screen | done | shell tests (`nav_tests.rs`), simulator pictures |
 | 4 Routing, matching, guidance, re-routing | done as a library | `nav/tests/route.rs`, `nav/tests/session.rs`, `dtt-navpack route-check` above |
 | 5 Guidance screen and voice | **half** | the screen: shell test and `shell/sim/guide.script` pictures, fed by a scripted `nav` section. Clip ids: tested against the list in voice/README.md. Nothing on the camera follows a route or speaks yet ("Camera processes") |
-| 6 App | **camera side done** | API.md §20 in camweb with the card writer, and dtt-core's client (`camweb/tests/nav.rs`). The app's screens: see below |
+| 6 App | done, **never run on a phone** | API.md §20 in camweb with the card writer, and dtt-core's client (`camweb/tests/nav.rs`). The app (app/README.md "Navigation"): maps imported or downloaded, sent and removed; a place by name, long press, saved place or `geo:` link; the route planned on the phone from the camera's position; start and stop. `NavTest`, `NavLogicTest`, and `CoreCamwebTest` through the real bindings against a real camweb. Progress shows nothing until stage 5's follower exists |
 | 7 Speed limit from the map | function only | `matcher::road_at`, tested on the fixture; nobody calls it yet |
 
 Only the camera can prove:
@@ -292,6 +292,10 @@ Only the camera can prove:
   trail the car by that much until the screen reads the GPS mux itself;
 - GPS course quality at walking speeds (the compass holds the last heading under 1.5 m/s);
 - prompt timing by ear, and every clip of a real voice pack.
+
+Only a phone can prove: the app's two screens at all (layout, the keyboard over the sheet, the long
+press on the map, right-to-left), Android's file picker handing over a large pack, a `geo:` link from
+another app, and an upload that goes on after the screen is left.
 
 Known gaps: names are horizontal and in the one font with Latin-1, so a street named only in
 another script shows its Latin name or its number, else nothing; the route's first and last

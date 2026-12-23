@@ -39,6 +39,7 @@
  "Recent events": "HomeScreen.kt",
  "Recording · connected": "HomeScreen.kt",
  "Removed from the camera": "HomeScreen.kt",
+ "Routes on offline maps": "HomeScreen.kt",
  "Still · {0} s · tap for live": "HomeScreen.kt",
  "Tap for live view": "PictureController.kt",
  "The camera is too hot for pictures": "PictureController.kt",

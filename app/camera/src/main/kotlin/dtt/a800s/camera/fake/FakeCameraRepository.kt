@@ -359,7 +359,8 @@ class FakeCameraRepository(
     fun setRearCamera(state: FeedState) = setSection { it.copy(cameras = it.cameras + (CameraSide.REAR to it.cameras.getValue(CameraSide.REAR).copy(state = state))) }
 
     /** Phase 1 cameras (stock `cardv`) have no stills, marks or hashing (API §1, feature flags). */
-    var features: Set<Feature> = Feature.entries.toSet()
+    // Navigation is not simulated: the app shows no tile for it here.
+    var features: Set<Feature> = Feature.entries.toSet() - Feature.NAV
 
     // ================= CameraRepository =================
 

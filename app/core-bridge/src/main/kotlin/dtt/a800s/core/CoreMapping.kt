@@ -125,7 +125,7 @@ object CoreMapping {
         Feature.EVENTS, Feature.STILL, Feature.LIVE, Feature.FILES, Feature.GPS, Feature.THUMBS, Feature.MOMENTS,
         Feature.NOT_EVENT, Feature.INCIDENT, Feature.SETTINGS, Feature.ACTIONS, Feature.TIME, Feature.UPDATE,
         Feature.CLIENTS, Feature.NETWORK, Feature.PERFORMANCE, Feature.SPEEDCAMS, Feature.DIAGNOSTICS,
-        Feature.CLIP_INDEX,
+        Feature.CLIP_INDEX, Feature.NAV,
     )
 
     /** Events-socket close codes (API §5.1). */

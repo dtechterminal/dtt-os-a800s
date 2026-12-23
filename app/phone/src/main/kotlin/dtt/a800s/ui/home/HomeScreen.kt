@@ -142,6 +142,8 @@ class HomeNav(
     val trips: () -> Unit,
     /** Performance (shown when the camera says it has it). */
     val performance: () -> Unit,
+    /** Navigation (shown when the camera says it has it). */
+    val navigate: () -> Unit,
     val health: () -> Unit,
     val settings: () -> Unit,
     val update: () -> Unit,
@@ -706,20 +708,31 @@ private fun UpdateCard(title: String, detail: String, onClick: () -> Unit, insta
 @Composable
 private fun Sections(ui: HomeUi, nav: HomeNav) {
     val perf = Feature.PERFORMANCE in ui.features
+    val guides = Feature.NAV in ui.features
+    // The second row: Performance, Navigation, both or neither.
+    val more = perf || guides
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            SectionTile(tr("Library"), tr("Clips by trip"), BoardIcons.Clips, BlobShapes.Cookie, RoundedCornerShape(topStart = 28.dp, bottomStart = if (perf) 8.dp else 28.dp, topEnd = 8.dp, bottomEnd = 8.dp), { nav.library(null) })
+            SectionTile(tr("Library"), tr("Clips by trip"), BoardIcons.Clips, BlobShapes.Cookie, RoundedCornerShape(topStart = 28.dp, bottomStart = if (more) 8.dp else 28.dp, topEnd = 8.dp, bottomEnd = 8.dp), { nav.library(null) })
             SectionTile(
                 tr("Trips"), ui.weekDistanceM?.let { tr("{0} this week", Format.kmWhole(it)) } ?: tr("From the GPS logs"), BoardIcons.Route, BlobShapes.Clover,
-                RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = if (perf) 8.dp else 28.dp, bottomEnd = if (perf) 8.dp else 28.dp), nav.trips,
+                RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = if (more) 8.dp else 28.dp, bottomEnd = if (more) 8.dp else 28.dp), nav.trips,
             )
         }
-        if (perf) {
-            Row(Modifier.fillMaxWidth()) {
-                SectionTile(
-                    tr("Performance"), tr("Acceleration, braking, laps"), BoardIcons.Gauge, BlobShapes.Burst,
-                    RoundedCornerShape(topStart = 8.dp, bottomStart = 28.dp, topEnd = 8.dp, bottomEnd = 28.dp), nav.performance,
-                )
+        if (more) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (perf) {
+                    SectionTile(
+                        tr("Performance"), tr("Acceleration, braking, laps"), BoardIcons.Gauge, BlobShapes.Burst,
+                        RoundedCornerShape(topStart = 8.dp, bottomStart = 28.dp, topEnd = 8.dp, bottomEnd = if (guides) 8.dp else 28.dp), nav.performance,
+                    )
+                }
+                if (guides) {
+                    SectionTile(
+                        tr("Navigation"), tr("Routes on offline maps"), BoardIcons.Navigate, BlobShapes.Sunny,
+                        RoundedCornerShape(topStart = 8.dp, bottomStart = if (perf) 8.dp else 28.dp, topEnd = 8.dp, bottomEnd = 28.dp), nav.navigate,
+                    )
+                }
             }
         }
     }

@@ -76,6 +76,10 @@ import dtt.a800s.ui.settings.StartPictureViewModel
 import dtt.a800s.ui.settings.SpeedcamsViewModel
 import dtt.a800s.ui.settings.PairedPhonesScreen
 import dtt.a800s.ui.settings.PairedPhonesViewModel
+import dtt.a800s.ui.nav.MapPacksScreen
+import dtt.a800s.ui.nav.MapPacksViewModel
+import dtt.a800s.ui.nav.NavScreen
+import dtt.a800s.ui.nav.NavViewModel
 import dtt.a800s.ui.settings.SettingsNav
 import dtt.a800s.ui.settings.SettingsPage
 import dtt.a800s.ui.settings.SettingsPageScreen
@@ -121,6 +125,8 @@ object Routes {
     @Serializable data object SpeedcamCountries : NavKey
     @Serializable data object CardSpace : NavKey
     @Serializable data object StartPicture : NavKey
+    @Serializable data object Navigate : NavKey
+    @Serializable data object MapPacks : NavKey
     @Serializable data object Performance : NavKey
     @Serializable data object PerfTests : NavKey
     @Serializable data object PerfLaps : NavKey
@@ -166,6 +172,17 @@ fun AppNav(
         if (!updateAsked) return@LaunchedEffect
         openUpdate.value = false
         if (backStack.lastOrNull() != Routes.Update) backStack.add(Routes.Update)
+    }
+
+    // A place from another app: Navigation on top; the screen takes the place itself.
+    val navAsked by c.navAsked.collectAsStateWithLifecycle()
+    LaunchedEffect(navAsked, connection is ConnectionState.NotPaired) {
+        if (navAsked == null) return@LaunchedEffect
+        if (connection is ConnectionState.NotPaired) c.navAsked.value = null
+        else if (backStack.lastOrNull() != Routes.Navigate) {
+            backStack.removeAll { it == Routes.Navigate }
+            backStack.add(Routes.Navigate)
+        }
     }
 
     // Forgetting the camera returns to pairing from anywhere.
@@ -226,6 +243,7 @@ fun AppNav(
                     viewer = { go(Routes.Viewer(it)) },
                     trips = { go(Routes.Trips) },
                     performance = { go(Routes.Performance) },
+                    navigate = { go(Routes.Navigate) },
                     health = { go(Routes.Health) },
                     settings = { go(Routes.Settings) },
                     update = { go(Routes.Update) },
@@ -256,6 +274,10 @@ fun AppNav(
             TripScreen(viewModel { TripViewModel(k.startS, c.trips, session) }, ::back)
         }
         entry<Routes.Health> { HealthScreen(session, ::back) }
+        entry<Routes.Navigate> {
+            NavScreen(viewModel { NavViewModel(c.repository, session, c.maps, c.mapPacks, c.places) }, c.navAsked, ::back) { go(Routes.MapPacks) }
+        }
+        entry<Routes.MapPacks> { MapPacksScreen(viewModel { MapPacksViewModel(c.repository, session, c.maps, c.mapSender) }, ::back) }
         entry<Routes.Performance> {
             PerformanceScreen(
                 viewModel { PerformanceViewModel(session, c.repository, c.perf) },
