@@ -57,7 +57,7 @@ import java.time.ZoneId
 enum class LibraryFilter(private val key: String, val categories: Set<ClipCategory>?) {
     ALL(trKey("All"), null),
     EVENTS(trKey("Events"), setOf(ClipCategory.EVENT, ClipCategory.PARKING)),
-    NORMAL(trKey("Normal"), setOf(ClipCategory.NORMAL)),
+    NORMAL(trKey("Normal##clips"), setOf(ClipCategory.NORMAL)),
     PARKING(trKey("Parking"), setOf(ClipCategory.PARKING)),
     PHOTOS(trKey("Photos"), setOf(ClipCategory.PHOTO)),
     ;

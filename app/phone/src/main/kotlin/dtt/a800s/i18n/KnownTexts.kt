@@ -8,7 +8,7 @@ package dtt.a800s.i18n
 fun cameraText(english: String): String =
     when (english) {
         // The groups, and the app's own headings for them.
-        "Recording" -> tr("Recording")
+        "Recording" -> tr("Recording##settings")
         "Parking" -> tr("Parking")
         "Safety" -> tr("Safety")
         "Watermark" -> tr("Watermark")

@@ -118,5 +118,10 @@
  "loop recording": "लूप रिकॉर्डिंग",
  "{0} of {1}": "{1} में से {0}",
  "{0} satellites||{0} satellites": "{0} सैटेलाइट||{0} सैटेलाइट",
- "{0} · not connected": "{0} · कनेक्ट नहीं है"
+ "{0} · not connected": "{0} · कनेक्ट नहीं है",
+ "Recording##settings": "रिकॉर्डिंग",
+ "Connecting##settings": "कनेक्शन",
+ "Drive##drivetrain": "ड्राइव टाइप",
+ "Normal##clips": "सामान्य",
+ "Always on##tile": "हमेशा उपलब्ध"
 }

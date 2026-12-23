@@ -26,6 +26,7 @@
  "Drag area CdA (m²)": "GarageScreen.kt",
  "Drag area: 0.1 to 3.0 m²": "GarageScreen.kt",
  "Drive to the start/finish line, then Set line here. The camera needs to be moving to know which way the line faces.": "PerfLapsScreen.kt",
+ "Drive##drivetrain": "GarageScreen.kt",
  "Drivetrain loss (%)": "GarageScreen.kt",
  "Drivetrain loss: 0 to 40 %": "GarageScreen.kt",
  "Edit": "GarageScreen.kt",

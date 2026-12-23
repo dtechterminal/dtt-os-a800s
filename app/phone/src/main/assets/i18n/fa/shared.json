@@ -118,5 +118,10 @@
  "loop recording": "ضبط چرخشی",
  "{0} of {1}": "{0} از {1}",
  "{0} satellites||{0} satellites": "{0} ماهواره||{0} ماهواره",
- "{0} · not connected": "{0} · متصل نیست"
+ "{0} · not connected": "{0} · متصل نیست",
+ "Recording##settings": "ضبط",
+ "Connecting##settings": "اتصال",
+ "Drive##drivetrain": "محور محرک",
+ "Normal##clips": "عادی",
+ "Always on##tile": "همیشه در دسترس"
 }

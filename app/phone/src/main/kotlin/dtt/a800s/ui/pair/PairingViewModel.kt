@@ -294,7 +294,7 @@ class PairingViewModel(
             return null
         }
         if (hello.pairing.state != PairingWindowState.OPEN) {
-            fail(tr("Pairing is closed"), tr("Press Pair phone on the camera (or hold its Wi-Fi button for 3 seconds) until it shows a code, then try again."))
+            fail(tr("Pairing is closed"), tr("Press Pair a phone on the camera (or hold its Wi-Fi button for 3 seconds) until it shows a code, then try again."))
             return null
         }
         return hello
@@ -366,11 +366,11 @@ class PairingViewModel(
     }
 
     private fun failFor(e: CameraApiException) = when (e.code) {
-        ErrorCodes.TOO_MANY_ATTEMPTS -> fail(tr("Too many wrong codes"), tr("The camera closed pairing. Press Pair phone on the camera to start again."))
-        ErrorCodes.PAIRING_CLOSED -> fail(tr("Pairing is closed"), tr("The code expired or the camera left pairing. Press Pair phone on the camera to start again."))
-        ErrorCodes.APPROVAL_PENDING -> fail(tr("The camera is busy"), tr("Another phone is waiting for the camera's Approve button. Try again in a minute."))
+        ErrorCodes.TOO_MANY_ATTEMPTS -> fail(tr("Too many wrong codes"), tr("The camera closed pairing. Press Pair a phone on the camera to start again."))
+        ErrorCodes.PAIRING_CLOSED -> fail(tr("Pairing is closed"), tr("The code expired or the camera left pairing. Press Pair a phone on the camera to start again."))
+        ErrorCodes.APPROVAL_PENDING -> fail(tr("The camera is busy"), tr("Another phone is waiting for the camera's Allow button. Try again in a minute."))
         ErrorCodes.PAIRING_DENIED -> fail(tr("Not allowed"), tr("Someone pressed Deny on the camera. Nothing was saved."))
-        ErrorCodes.APPROVAL_TIMEOUT -> fail(tr("Nobody approved"), tr("Press Approve on the camera within a minute. Start pairing again on the camera."))
+        ErrorCodes.APPROVAL_TIMEOUT -> fail(tr("Nobody approved"), tr("Press Allow on the camera within a minute. Start pairing again on the camera."))
         ErrorCodes.RATE_LIMITED -> fail(tr("Too many tries"), tr("Wait a minute, then try again."))
         else -> fail(tr("Pairing failed"), e.message?.let(::trError) ?: e.code)
     }

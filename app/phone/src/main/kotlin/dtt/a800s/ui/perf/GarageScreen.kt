@@ -171,7 +171,7 @@ private fun Editor(f: VehicleForm, vm: GarageViewModel) {
         Field(tr("Name"), f.name) { v -> vm.change { it.copy(name = v) } }
         Field(tr("Weight with driver (kg)"), f.mass, KeyboardType.Number) { v -> vm.change { it.copy(mass = v) } }
         Field(tr("Year"), f.year, KeyboardType.Number) { v -> vm.change { it.copy(year = v) } }
-        Txt(tr("Drive"), BoardText.rowSub, color = s.onSurfaceVariant)
+        Txt(tr("Drive##drivetrain"), BoardText.rowSub, color = s.onSurfaceVariant)
         Segmented(Vehicle.DRIVETRAINS.keys.toList(), f.drivetrain, { Vehicle.DRIVETRAINS.getValue(it) }, { v -> vm.change { it.copy(drivetrain = v) } })
         Txt(tr("Engine"), BoardText.rowSub, color = s.onSurfaceVariant)
         val intakes = Vehicle.INTAKES.keys.toList()

@@ -338,7 +338,7 @@ class LiveViewModel(
     private fun noteFor(code: String?, carsNote: String) = when (code) {
         ErrorCodes.TOO_MANY_VIEWERS -> tr("Two viewers are already watching live (Android Auto counts)")
         ErrorCodes.CAMERA_UNAVAILABLE -> tr("That camera isn't connected")
-        ErrorCodes.REVOKED, ErrorCodes.UNKNOWN_KEY, ErrorCodes.AUTH_REQUIRED, tr("session_expired") -> tr("This phone was unpaired from the camera")
+        ErrorCodes.REVOKED, ErrorCodes.UNKNOWN_KEY, ErrorCodes.AUTH_REQUIRED, "session_expired" -> tr("This phone was unpaired from the camera")
         ErrorCodes.NOT_CONNECTED -> tr("Lost the connection to the camera · reconnecting")
         else -> carsNote
     }

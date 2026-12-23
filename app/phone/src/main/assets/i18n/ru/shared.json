@@ -61,7 +61,7 @@
  "No car chosen.": "Машина не выбрана.",
  "No card": "Нет карты",
  "No fix": "Нет сигнала GPS",
- "Normal": "Обычный",
+ "Normal": "Нормальный",
  "Not connected": "Не подключён",
  "Not connected to the camera": "Нет связи с регистратором",
  "Not recording": "Запись не идёт",
@@ -118,5 +118,10 @@
  "loop recording": "циклическая запись",
  "{0} of {1}": "{0} из {1}",
  "{0} satellites||{0} satellites": "{0} спутник||{0} спутника||{0} спутников",
- "{0} · not connected": "{0} · не подключён"
+ "{0} · not connected": "{0} · не подключён",
+ "Recording##settings": "Запись",
+ "Connecting##settings": "Подключение",
+ "Drive##drivetrain": "Привод",
+ "Normal##clips": "Обычные",
+ "Always on##tile": "Всегда доступно"
 }

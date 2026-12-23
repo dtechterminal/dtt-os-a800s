@@ -107,7 +107,7 @@ fun PairedPhonesScreen(vm: PairedPhonesViewModel, back: () -> Unit) {
         AlertDialog(
             onDismissRequest = { confirmRemove = null },
             title = { Text(tr("Remove {0}?", c.name)) },
-            text = { Text(tr("The camera stops accepting it at once. It needs the camera's QR code and Approve button to pair again.")) },
+            text = { Text(tr("The camera stops accepting it at once. It needs the camera's QR code and Allow button to pair again.")) },
             confirmButton = {
                 PressTextButton(onClick = { confirmRemove = null; gate.check(tr("Remove {0} from the camera", c.name)) { vm.revoke(c) } }) { Text(tr("Remove")) }
             },

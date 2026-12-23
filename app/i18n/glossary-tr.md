@@ -14,6 +14,6 @@
 - GPS fix: konum · GPS log: GPS kaydı · recording: kayıt; REC stays
 - Quick Settings tile: Hızlı Ayarlar kutusu · Nearby devices: Yakındaki cihazlar
 - GitHub issue: sorun kaydı · logs: günlükler · release: sürüm
-- Buttons on the camera's screen stay English with the meaning: Approve (Onayla)
+- The camera's buttons are named as the camera shows them in this language: shell/i18n/screens.txt
 - No suffix on {0}: "{0} kaldırıldı", "{0} ile bağlantı", "güncelleme: {0}"; percent first: %{0}
 - Wi-Fi takes no suffix: "Wi-Fi ağına" · numbers typed into fields use a point (0.1), as the app reads them

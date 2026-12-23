@@ -14,6 +14,7 @@
  "Choosing the car needs Android 13 or newer.": "AndroidCarPresence.kt",
  "Connected over the app-only link. Phone internet unchanged.": "Notifications.kt",
  "Connected over the app-only link. The phone's other Wi-Fi is off meanwhile.": "Notifications.kt",
+ "Connecting": "LinkStatus.kt",
  "Connection cancelled": "JoinFailure.kt",
  "Couldn't join the camera's Wi-Fi": "JoinFailure.kt",
  "Critical heat": "LinkStatus.kt",

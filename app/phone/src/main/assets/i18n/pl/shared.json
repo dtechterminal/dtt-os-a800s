@@ -61,7 +61,7 @@
  "No car chosen.": "Nie wybrano auta.",
  "No card": "Brak karty",
  "No fix": "Brak pozycji",
- "Normal": "Normalne",
+ "Normal": "Normalna",
  "Not connected": "Nie połączono",
  "Not connected to the camera": "Brak połączenia z kamerą",
  "Not recording": "Nie nagrywa",
@@ -118,5 +118,10 @@
  "loop recording": "nagrywanie w pętli",
  "{0} of {1}": "{0} z {1}",
  "{0} satellites||{0} satellites": "{0} satelita||{0} satelity||{0} satelitów",
- "{0} · not connected": "{0} · nie połączono"
+ "{0} · not connected": "{0} · nie połączono",
+ "Recording##settings": "Nagrywanie",
+ "Connecting##settings": "Łączenie",
+ "Drive##drivetrain": "Napęd",
+ "Normal##clips": "Zwykłe",
+ "Always on##tile": "Zawsze dostępne"
 }

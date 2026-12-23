@@ -16,5 +16,5 @@
 - fix (GPS): pozycja · satellites: satelity (sat.)
 - Android: Urządzenia w pobliżu, Szybkie ustawienia, kafelek, Oszczędzanie danych, mobilna transmisja danych
 - tap: kliknij
-- The camera's display is English: its buttons stay („Approve”, „Deny”, „Pair phone”, „Forget all”)
+- The camera's buttons are named as the camera shows them in this language: shell/i18n/screens.txt
 - Inserted names go after a colon or a noun that takes the case: „Usunięto: {0}”, „z kamerą {0}”

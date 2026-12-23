@@ -55,7 +55,10 @@ object I18n {
     /** The supported language for a BCP 47 tag such as `pt-PT` or `ru`; English when there is none. */
     fun match(tag: String): String = firstOf(listOf(tag))
 
-    internal fun text(key: String): String = table.texts[key] ?: key
+    /** What separates an English text from a note that tells it from the same words elsewhere: `Drive##drivetrain`. */
+    const val NOTE = "##"
+
+    internal fun text(key: String): String = table.texts[key] ?: key.substringBefore(NOTE)
 
     internal fun plural(n: Long, one: String, other: String): String {
         val t = table

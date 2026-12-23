@@ -198,9 +198,9 @@ private fun SimulatedControls(fake: FakeCameraRepository, link: SimulatedCameraL
             },
         )
         FlowRow(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(onClick = fake::openPairingWindow) { Text("Pair phone") }
+            FilledTonalButton(onClick = fake::openPairingWindow) { Text("Pair a phone") }
             if (display.approval?.state == "pending") {
-                FilledTonalButton(onClick = { fake.pressApprove() }) { Text("Approve") }
+                FilledTonalButton(onClick = { fake.pressApprove() }) { Text("Allow") }
                 OutlinedButton(onClick = { fake.pressDeny() }) { Text("Deny") }
             }
             FilledTonalButton(onClick = { fake.simulateImpact() }) { Text("Impact") }

@@ -25,6 +25,5 @@
  "Switch camera": "Pip.kt",
  "Take photo": "LiveScreen.kt",
  "Tap to resume": "LiveScreen.kt",
- "That camera isn't connected": "LiveViewModel.kt",
- "session_expired": "LiveViewModel.kt"
+ "That camera isn't connected": "LiveViewModel.kt"
 }

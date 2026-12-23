@@ -14,5 +14,5 @@
 - front / rear: फ़्रंट / रियर · front camera: फ़्रंट कैमरा · rear camera: रियर कैमरा
 - heat: गर्मी · warm, hot, critical: हल्का गर्म, गर्म, बेहद गर्म · chip (sensor): चिप
 - Android's own: आस-पास मौजूद डिवाइस, सूचनाएं, फटाफट सेटिंग, टाइल, विजेट, मोबाइल डेटा
-- Words on the camera's own English screen stay as shown there: Approve, Deny, Menu, Pair phone, Phone, More, All
+- The camera's buttons are named as the camera shows them in this language: shell/i18n/screens.txt
 - Polite आप form, digits 0-9, units and product names in Latin letters

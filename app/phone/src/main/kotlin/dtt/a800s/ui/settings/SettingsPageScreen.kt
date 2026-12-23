@@ -252,7 +252,7 @@ private fun connectingRows(vm: SettingsViewModel, ui: SettingsUi, nav: SettingsN
                 ) { vm.allowCarStart() },
             )
         }
-        add(Item.Badge(BoardIcons.Tiles, tr("Quick Settings tile and widget"), tr("Connect by hand at any time"), tr("Always on"), nav.system))
+        add(Item.Badge(BoardIcons.Tiles, tr("Quick Settings tile and widget"), tr("Connect by hand at any time"), tr("Always on##tile"), nav.system))
     }
 }
 
@@ -334,7 +334,7 @@ private fun eraseRows(vm: SettingsViewModel, ui: SettingsUi, gate: UserGate): Li
         AlertDialog(
             onDismissRequest = { unpair = false },
             title = { Text(tr("Unpair this camera?")) },
-            text = { Text(tr("The camera stops accepting this phone, and this phone forgets the camera. You'll need the camera's QR code and Approve button to pair again.")) },
+            text = { Text(tr("The camera stops accepting this phone, and this phone forgets the camera. You'll need the camera's QR code and Allow button to pair again.")) },
             confirmButton = { PressTextButton(onClick = { unpair = false; gate.check(tr("Unpair the camera")) { vm.unpair() } }) { Text(tr("Unpair")) } },
             dismissButton = { PressTextButton(onClick = { unpair = false }) { Text(tr("Cancel")) } },
         )

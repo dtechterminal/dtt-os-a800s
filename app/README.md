@@ -185,6 +185,7 @@ language from the full app when its car session starts.
 |---|---|
 | `tr("Format card")`, `tr("{0} of {1} clips", a, b)` | a text, with what goes in it |
 | `trn(n, "{0} clip", "{0} clips")` | a text that counts; `{0}` is the number, `{1}` … the rest |
+| `tr("Drive##drivetrain")` | words with two meanings: the note after `##` is for the translator and never shown |
 | `trKey("Events")` and later `trOf(key)` | a literal in a place that is made before the language is set: an enum's constructor |
 | `trOf(text)`, `trError(message)` | the camera's own English (errors, heat steps), listed in `i18n/camera.txt` |
 | `cameraText(text)` | the names, options and help of the camera's settings |

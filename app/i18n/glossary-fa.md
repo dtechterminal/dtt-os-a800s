@@ -14,5 +14,5 @@
 - heat: دما · warm, hot, critical: گرم، داغ، بحرانی · chip (sensor): تراشه
 - GPS fix: موقعیت · logs, GPS logs: سوابق، سوابق GPS · update: به‌روزرسانی · version, release: نسخه
 - Android's own: دستگاه‌های اطراف، اعلان‌ها، تنظیمات سریع، کاشی، ابزارک، صرفه‌جویی داده
-- Words on the camera's own English screen stay as shown there: Approve, Deny, Menu, Pair phone, Phone, More, All
+- The camera's buttons are named as the camera shows them in this language: shell/i18n/screens.txt
 - Polite شما form, digits 0-9, ezafe after ه as هٔ, half-space in می‌شود and ‌ها, no Latin word first in a sentence

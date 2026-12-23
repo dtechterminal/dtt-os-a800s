@@ -7,9 +7,10 @@
   tools/i18n/extract.py --self-test    this script's own tests
 
 A key is the English literal in tr("…"), trn(n, "one", "other") (kept as "one||other") or
-trKey("…"); a line of app/i18n/camera.txt is one too (the camera's own English). Areas are source
-folders; a text used in two areas is in shared.json, so it is translated once. The value beside a
-key is where it is used, for the translator.
+trKey("…"); a line of app/i18n/camera.txt is one too (the camera's own English). What follows "##"
+is a note, never shown: "Drive##drivetrain" is another key than "Drive". Areas are source folders; a
+text used in two areas is in shared.json, so it is translated once. The value beside a key is where
+it is used, for the translator.
 
 Fails when a key is not a literal, when its {0}, {1} … don't fit the arguments, and when a
 translation (app/phone/src/main/assets/i18n/LANG/*.json) has a key the app doesn't use, other
@@ -29,6 +30,7 @@ KEYS = APP / "i18n" / "keys"
 CAMERA = APP / "i18n" / "camera.txt"
 TRANSLATIONS = APP / "phone" / "src" / "main" / "assets" / "i18n"
 FORMS = "||"
+NOTE = "##"
 # Plural forms per language, as I18n.pluralForm picks them.
 PLURALS = {"hi": 2, "es": 2, "pt": 2, "ru": 3, "tr": 2, "pl": 3, "fa": 2}
 SHARED = "shared"
@@ -178,6 +180,8 @@ def keys_of(s):
                     raise BadKey("trn needs the number and two texts")
                 one, other = literal(s, args[1]), literal(s, args[2])
                 key, given = one + FORMS + other, len(args) - 2
+                if NOTE in one + other:
+                    raise BadKey(f'"{NOTE}" does not work in trn: {one + other}')
                 if FORMS in one + other:
                     raise BadKey(f'"{FORMS}" separates plural forms: {key}')
                 used = holes(other) | {"0"}  # a form may leave the number out
@@ -193,7 +197,7 @@ def keys_of(s):
             spread = any(s[a:b].lstrip().startswith("*") for a, b in args[1:])
             if name != "trKey" and not spread and used != {str(n) for n in range(given)}:
                 raise BadKey(f"placeholders don't fit the {given} arguments: {key}")
-            if not key.strip():
+            if not key.split(NOTE)[0].strip():
                 raise BadKey("empty text")
             keys.append((at, key))
         except BadKey as e:
@@ -255,6 +259,8 @@ def check_text(lang, key, text):
     """What is wrong with a translation, or None."""
     if not isinstance(text, str) or not text.strip():
         return "empty"
+    if NOTE in text:
+        return f'has "{NOTE}", which is only for the English'
     if FORMS not in key:
         if FORMS in text:
             return "has plural forms, the English has none"
@@ -333,20 +339,21 @@ def self_test():
         val e = tr("Long " +
             "text")
         enum class E(val k: String) { A(trKey("Marked")) }
+        val n = tr("Drive##drivetrain")
         fun tr(text: String) = text
         val f = str("other"); val g = '"'
     '''
     keys, bad = keys_of(src)
     assert not bad, bad
     assert [k for _, k in keys] == [
-        "Plain", '{0} of {1}\n"x" ·', "Nested", "{0} clip||{0} clips", "Long text", "Marked",
+        "Plain", '{0} of {1}\n"x" ·', "Nested", "{0} clip||{0} clips", "Long text", "Marked", "Drive##drivetrain",
     ], keys
-    for wrong in ("tr(x)", 'tr("a $x")', 'tr("a ${x}")', 'tr("{0}")', 'tr("a", x)', 'tr("{1}", x)', 'trn(n, "a")', 'trn(n, "{1}", "{0}", x)', 'tr(if (a) "b" else "c")', 'tr("a||b")'):
+    for wrong in ("tr(x)", 'tr("a $x")', 'tr("a ${x}")', 'tr("{0}")', 'tr("a", x)', 'tr("{1}", x)', 'trn(n, "a")', 'trn(n, "{1}", "{0}", x)', 'tr(if (a) "b" else "c")', 'tr("a||b")', 'tr("##note")', 'trn(n, "a##b", "{0} c")'):
         assert keys_of(wrong)[1], wrong
     plural = "{0} clip on {1}||{0} clips on {1}"
     assert check_text("ru", plural, "{0} a {1}||{0} b {1}||{0} c {1}") is None
     assert check_text("es", plural, "un a {1}||{0} b {1}") is None
-    for lang, key, text in (("ru", plural, "{0} a {1}||{0} b {1}"), ("es", plural, "{0} a||{0} b {1}"), ("es", plural, "{0} {1}||b {1}"), ("es", "a {0}", "b"), ("es", "a", "")):
+    for lang, key, text in (("ru", plural, "{0} a {1}||{0} b {1}"), ("es", plural, "{0} a||{0} b {1}"), ("es", plural, "{0} {1}||b {1}"), ("es", "a {0}", "b"), ("es", "a", ""), ("es", "a##b", "c##b")):
         assert check_text(lang, key, text), (lang, key, text)
     print("self-test ok")
 

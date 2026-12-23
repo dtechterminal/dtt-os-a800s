@@ -15,4 +15,4 @@
 - GPS fix: sinal (sinal 2D, sinal 3D, sem sinal)
 - phone: celular · release: versão · settings: configurações · factory reset, reset: redefinir
 - Android's own: dispositivos por perto, segundo plano, Configurações rápidas, bloco, Economia de dados, Forçar parada
-- Words on the camera's own English screen stay: Approve, Deny, Menu, Pair phone, Phone, More, Phones, All, Pair
+- The camera's buttons are named as the camera shows them in this language: shell/i18n/screens.txt

@@ -118,5 +118,10 @@
  "loop recording": "grabación en bucle",
  "{0} of {1}": "{0} de {1}",
  "{0} satellites||{0} satellites": "{0} satélite||{0} satélites",
- "{0} · not connected": "{0} · sin conexión"
+ "{0} · not connected": "{0} · sin conexión",
+ "Recording##settings": "Grabación",
+ "Connecting##settings": "Conexión",
+ "Drive##drivetrain": "Tracción",
+ "Normal##clips": "Normales",
+ "Always on##tile": "Siempre disponible"
 }

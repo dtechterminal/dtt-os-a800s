@@ -31,6 +31,14 @@ class TrTest {
     }
 
     @Test
+    fun aNoteTellsSameWordsApartAndIsNeverShown() {
+        assertEquals("Drive", tr("Drive##drivetrain"))
+        assertEquals("Normal", trOf(trKey("Normal##clips")))
+        I18n.set("ru", mapOf("Drive" to "Поездка", "Drive##drivetrain" to "Привод"))
+        assertEquals(listOf("Поездка", "Привод", "Normal"), listOf(tr("Drive"), tr("Drive##drivetrain"), tr("Normal##clips")))
+    }
+
+    @Test
     fun aTagFindsItsLanguage() {
         assertEquals(listOf("pt", "ru", "en", "fa"), listOf("pt-PT", "ru", "de-DE", "fa_IR").map(I18n::match))
     }

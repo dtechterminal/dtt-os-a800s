@@ -249,7 +249,7 @@ private fun Intro(s: PairStep.Intro, fake: FakeCameraRepository?, lanDenied: Boo
         CenterText(s.reset ?: tr("Turn the camera on. Pairing happens once, over the camera's own Wi-Fi. No account, and nothing leaves the car."), Modifier.padding(bottom = 6.dp))
         BoardGroup {
             BoardRow(
-                tr("Scan the code on the camera"), groupShape(0, 3), subtitle = tr("Press Pair phone on it to show the code"),
+                tr("Scan the code on the camera"), groupShape(0, 3), subtitle = tr("Press Pair a phone on it to show the code"),
                 leading = { BlobIcon(BoardIcons.Monitor, BlobShapes.Cookie, BlobTone.Primary) },
             )
             BoardRow(
@@ -268,7 +268,7 @@ private fun Intro(s: PairStep.Intro, fake: FakeCameraRepository?, lanDenied: Boo
         if (fake != null) {
             val d by fake.display.collectAsStateWithLifecycle()
             SimulatedHint(if (d.pairingOpen) "The simulated camera is in pairing mode." else "The simulated camera isn't in pairing mode.")
-            if (!d.pairingOpen) TextLink("Press its Pair phone button", fake::openPairingWindow)
+            if (!d.pairingOpen) TextLink("Press its Pair a phone button", fake::openPairingWindow)
         }
     }
 }
@@ -295,7 +295,7 @@ private fun Scan(s: PairStep.Scan, fake: FakeCameraRepository?, onText: (String)
                 TextLink("Use the simulated camera's code") { onText(qr) }
             } else {
                 SimulatedHint("The simulated camera isn't in pairing mode.")
-                TextLink("Press its Pair phone button", fake::openPairingWindow)
+                TextLink("Press its Pair a phone button", fake::openPairingWindow)
             }
         }
     }
@@ -431,7 +431,7 @@ private fun EnterCode(s: PairStep.EnterCode, fake: FakeCameraRepository?, onSubm
             )
         }
         Note(
-            s.error ?: s.progress ?: trn(s.attemptsLeft, "{0} try left. No code on the display? Press Menu on the camera, then Pair phone.", "{0} tries left. No code on the display? Press Menu on the camera, then Pair phone."),
+            s.error ?: s.progress ?: trn(s.attemptsLeft, "{0} try left. No code on the display? Press Menu on the camera, then Pair a phone.", "{0} tries left. No code on the display? Press Menu on the camera, then Pair a phone."),
             error = s.error != null,
         )
         if (s.busy) CircularWavyProgressIndicator(Modifier.size(32.dp).align(Alignment.CenterHorizontally))
@@ -446,11 +446,11 @@ private fun EnterCode(s: PairStep.EnterCode, fake: FakeCameraRepository?, onSubm
 @Composable
 private fun Approval(s: PairStep.Approval, fake: FakeCameraRepository?, onCancel: () -> Unit) {
     Page(top = 4.dp, onBack = onCancel, bottom = { TextLink(tr("Cancel"), onCancel) }) {
-        PageTitle(tr("Press Approve on the camera"))
-        Para(tr("Check that the camera shows the same number, then press Approve there."))
+        PageTitle(tr("Press Allow on the camera"))
+        Para(tr("Check that the camera shows the same number, then press Allow there."))
         Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
             CameraDisplay(
-                tr("Pair this phone?"), s.checkCode.ifEmpty { "––––" }.toList().joinToString(" "), tr("Approve · Deny"),
+                tr("Pair this phone?"), s.checkCode.ifEmpty { "––––" }.toList().joinToString(" "), tr("Allow · Deny"),
                 bigDescription = tr("Check code {0}", s.checkCode.toList().joinToString(" ")),
             )
         }
@@ -467,7 +467,7 @@ private fun Approval(s: PairStep.Approval, fake: FakeCameraRepository?, onCancel
             d.approval?.let { a ->
                 SimulatedHint("The simulated camera asks: pair ${a.clientName}? It shows ${a.checkCode}.")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.weight(1f)) { TextLink("Press Approve") { fake.pressApprove() } }
+                    Box(Modifier.weight(1f)) { TextLink("Press Allow") { fake.pressApprove() } }
                     Box(Modifier.weight(1f)) { TextLink("Press Deny") { fake.pressDeny() } }
                 }
             }

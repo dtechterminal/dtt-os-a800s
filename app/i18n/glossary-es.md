@@ -15,5 +15,5 @@
 - save: guardar · delete: eliminar · erase: borrar · reset: restablecer · restart: reiniciar
 - Android's own: Ajustes, Dispositivos cercanos, notificaciones, Ajustes rápidos, recuadro (tile), widget
 - tap (screen): tocar · press (a button on the camera): pulsar · tú form, "video" without accent
-- Words on the camera's own English screen stay: Approve, Deny, Menu, Pair phone, Phone, More, Phones, All, Pair
+- The camera's buttons are named as the camera shows them in this language: shell/i18n/screens.txt
 - "session_expired" is an error code the app compares, not a text: it stays as it is

@@ -118,5 +118,10 @@
  "loop recording": "döngüsel kayıt",
  "{0} of {1}": "{0} / {1}",
  "{0} satellites||{0} satellites": "{0} uydu||{0} uydu",
- "{0} · not connected": "{0} · bağlı değil"
+ "{0} · not connected": "{0} · bağlı değil",
+ "Recording##settings": "Kayıt",
+ "Connecting##settings": "Bağlantı",
+ "Drive##drivetrain": "Çekiş",
+ "Normal##clips": "Normal",
+ "Always on##tile": "Her zaman hazır"
 }

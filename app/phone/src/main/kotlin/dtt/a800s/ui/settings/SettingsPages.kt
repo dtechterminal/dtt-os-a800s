@@ -12,14 +12,14 @@ enum class SettingsPage {
 
     val title: String
         get() = when (this) {
-            RECORDING -> tr("Recording")
+            RECORDING -> tr("Recording##settings")
             VIDEO -> tr("Video and picture")
             VIDEO_ADVANCED -> tr("Advanced video")
             SOUND -> tr("Sound")
             SCREEN -> tr("Camera screen")
             SPEEDCAMS -> tr("Speed cameras")
             MORE -> tr("More camera settings")
-            CONNECTING -> tr("Connecting")
+            CONNECTING -> tr("Connecting##settings")
             PRIVACY -> tr("Privacy and access")
             APP -> tr("This app")
             ERASE -> tr("Restart, erase or unpair")
