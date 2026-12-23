@@ -26,7 +26,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -58,6 +57,7 @@ class LiveCarSession : Session() {
         fun toast(text: String) {
             if (text.isNotEmpty()) CarToast.makeText(carContext, text, CarToast.LENGTH_LONG).show()
         }
+        lifecycleScope.launch { remote.language.collect { poster.createChannel() } }
         // The session pipe holds the camera link in the full app while this session lives (as
         // the in-process car app did) and brings its alerts.
         lifecycleScope.launch {
@@ -150,7 +150,7 @@ class CarRearViewScreen(
         lifecycleScope.launch {
             // The host delays templates that refresh "too often" (seen in the DHU while driving), so
             // the card changes only with its words and at most every few seconds.
-            combine(remote.status.map(RearViewFeed::describe), remote.side, remote.line) { a, b, c -> listOf(a, b, c) }
+            combine(remote.status, remote.side, remote.line, remote.language) { a, b, c, d -> listOf(RearViewFeed.describe(a), b, c, d) }
                 .distinctUntilChanged()
                 .conflate()
                 .collect {

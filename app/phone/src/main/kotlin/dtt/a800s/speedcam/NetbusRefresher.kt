@@ -2,6 +2,7 @@ package dtt.a800s.speedcam
 
 import dtt.a800s.camera.SpeedcamSource
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.tr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -177,7 +178,7 @@ class NetbusRefresher(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            fail(now, describe(e), null)
+            fail(now, describe(e), null, e.toString())
         } finally {
             _checking.value = false
         }
@@ -189,12 +190,12 @@ class NetbusRefresher(
         val attrHeaders = Conditional.headers(st.attribution, haveList)
         val attr = when (val a = http.get(Netbus.BASE + Netbus.ATTRIBUTION, attrHeaders) { input -> ByteArrayOutputStream().also { copyLimited(input, it, MAX_ATTRIBUTION_BYTES, Netbus.ATTRIBUTION) }.toByteArray() }) {
             HttpAnswer.NotModified -> return succeeded(st.copy(lastCheckMs = now), now, RefreshOutcome.Unchanged)
-            is HttpAnswer.Failed -> return fail(now, "netbus.in answered ${a.status}", a.retryAfterS)
+            is HttpAnswer.Failed -> return fail(now, tr("netbus.in answered {0}", a.status), a.retryAfterS, "HTTP ${a.status}")
             is HttpAnswer.Ok -> a
         }
         val attribution = Netbus.readAttribution(attr.value.inputStream())
         val layers = attribution.layers.filter { it.layer in Netbus.KNOWN_LAYERS }
-        check(layers.isNotEmpty()) { "attribution.json names no known layer" }
+        check(layers.isNotEmpty()) { tr("attribution.json names no known layer") }
 
         // Each layer conditionally: a 304 reuses the phone's copy. New copies go to .part files and
         // replace the old ones only when the whole list was built.
@@ -208,7 +209,7 @@ class NetbusRefresher(
                 val headers = Conditional.headers(st.layers[l.layer], copy.exists())
                 when (val a = http.get(Netbus.BASE + file, headers) { input -> GZIPOutputStream(part.outputStream()).use { copyLimited(input, it, MAX_LAYER_BYTES, file) } }) {
                     HttpAnswer.NotModified -> validators[l.layer] = st.layers[l.layer] ?: Validators()
-                    is HttpAnswer.Failed -> return fail(now, "netbus.in answered ${a.status} for $file", a.retryAfterS)
+                    is HttpAnswer.Failed -> return fail(now, tr("netbus.in answered {0} for {1}", a.status, file), a.retryAfterS, "HTTP ${a.status} for $file")
                     is HttpAnswer.Ok -> {
                         validators[l.layer] = a.validators
                         parts[l.layer] = part
@@ -287,7 +288,7 @@ class NetbusRefresher(
         // After merging, so a government camera still absorbs its OSM twin of any type.
         val others = merged.cameras.count { it.type == "other" }
         val cameras = if (includeOther) merged.cameras else merged.cameras.filter { it.type != "other" }
-        check(cameras.isNotEmpty()) { "netbus.in's files have no usable cameras" }
+        check(cameras.isNotEmpty()) { tr("netbus.in's files have no usable cameras") }
         return Built(cameras, sourcesOf(attribution, layers), merged.suppressed, merged.duplicates, skipped, others)
     }
 
@@ -296,11 +297,12 @@ class NetbusRefresher(
         return outcome
     }
 
-    private fun fail(now: Long, message: String, retryAfterS: Long?): RefreshOutcome.Failed {
+    /** [message] is for the user; [log] is the same in English. */
+    private fun fail(now: Long, message: String, retryAfterS: Long?, log: String): RefreshOutcome.Failed {
         val st = _state.value
         val failures = st.failures + 1
         val retryAt = now + NetbusPolicy.backoffMs(failures, retryAfterS)
-        AppLog.w(TAG, "netbus check failed ($failures in a row): $message")
+        AppLog.w(TAG, "netbus check failed ($failures in a row): $log")
         save(st.copy(lastCheckMs = now, failures = failures, nextAttemptMs = retryAt, lastError = message))
         return RefreshOutcome.Failed(message, retryAt)
     }
@@ -312,8 +314,8 @@ class NetbusRefresher(
     }
 
     private fun describe(e: Exception): String = when (e) {
-        is SerializationException -> "netbus.in sent a file this app can't read"
-        is IOException -> "Couldn't reach netbus.in (${e.message ?: e.javaClass.simpleName})"
+        is SerializationException -> tr("netbus.in sent a file this app can't read")
+        is IOException -> tr("Couldn't reach netbus.in ({0})", e.message ?: e.javaClass.simpleName)
         else -> e.message ?: e.javaClass.simpleName
     }
 
@@ -331,7 +333,7 @@ class NetbusRefresher(
                 val n = input.read(buf)
                 if (n < 0) return
                 total += n
-                check(total <= max) { "netbus.in's $name is over ${max shr 20} MB" }
+                check(total <= max) { tr("netbus.in's {0} is over {1} MB", name, max shr 20) }
                 out.write(buf, 0, n)
             }
         }
