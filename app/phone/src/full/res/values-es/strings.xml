@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="media_app_name">A800S trasera</string>
+    <string name="widget_description">Estado de la cámara y botón Conectar</string>
+    <string name="widget_preview_storage">Almacenamiento</string>
+    <string name="widget_preview_heat">Calor 52°</string>
+</resources>
