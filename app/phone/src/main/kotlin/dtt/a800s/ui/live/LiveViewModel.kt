@@ -17,6 +17,7 @@ import dtt.a800s.car.RearViewPolicy
 import dtt.a800s.car.watched
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.tr
 import dtt.a800s.live.LiveFrameSink
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Offline
@@ -367,6 +368,11 @@ class LiveViewModel(
                 block()
                 done?.let(_outcomes::tryEmit)
             } catch (e: CameraApiException) {
+                if (e.code == ErrorCodes.EVENT_SPACE_FULL) {
+                    _messages.tryEmit(tr("Not kept: no space left for event clips"))
+                    _outcomes.tryEmit(HapticEvent.Error)
+                    return@launch
+                }
                 _outcomes.tryEmit(HapticEvent.Error)
                 _messages.tryEmit("$what failed: ${e.code}")
             }

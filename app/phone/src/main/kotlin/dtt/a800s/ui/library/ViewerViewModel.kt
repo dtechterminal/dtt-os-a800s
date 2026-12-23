@@ -18,6 +18,7 @@ import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Offline
 import dtt.a800s.connection.OfflineNote
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.tr
 import dtt.a800s.transfer.ClipTransfers
 import dtt.a800s.transfer.Destination
 import dtt.a800s.transfer.TransferItem
@@ -508,6 +509,11 @@ class ViewerViewModel(
                 _ui.update { it.copy(message = "Locking this clip, front and rear") }
                 _outcomes.tryEmit(HapticEvent.Success)
             } catch (e: CameraApiException) {
+                if (e.code == ErrorCodes.EVENT_SPACE_FULL) {
+                    _ui.update { it.copy(message = tr("Not kept: no space left for event clips")) }
+                    _outcomes.tryEmit(HapticEvent.Error)
+                    return@launch
+                }
                 AppLog.w("DttLibrary", "lock: ${e.message}")
                 _ui.update { it.copy(message = "Couldn't lock (${e.code})") }
                 _outcomes.tryEmit(HapticEvent.Error)

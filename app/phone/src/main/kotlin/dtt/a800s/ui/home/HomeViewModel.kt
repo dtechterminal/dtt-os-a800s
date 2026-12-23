@@ -9,11 +9,13 @@ import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.CameraState
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
+import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.FileQuery
 import dtt.a800s.camera.logic.KnownSettings
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.library.ThumbnailCache
 import dtt.a800s.ui.trips.TripsRepository
@@ -88,7 +90,7 @@ class HomeViewModel(
             session.events.collect { e ->
                 when (e) {
                     is CameraEvent.MomentMarked -> { _messages.tryEmit("Clip locked, front and rear"); refreshEvents() }
-                    is CameraEvent.GSensor -> { _messages.tryEmit("Impact saved"); refreshEvents() }
+                    is CameraEvent.GSensor -> { _messages.tryEmit(if (e.clipIds.isEmpty()) tr("Impact not saved: no space left for event clips") else "Impact saved"); refreshEvents() }
                     is CameraEvent.NotEvent -> refreshEvents()
                     else -> Unit
                 }
@@ -142,6 +144,11 @@ class HomeViewModel(
                 block()
                 done?.let(_outcomes::tryEmit)
             } catch (e: CameraApiException) {
+                if (e.code == ErrorCodes.EVENT_SPACE_FULL) {
+                    _messages.tryEmit(tr("Not kept: no space left for event clips"))
+                    _outcomes.tryEmit(HapticEvent.Error)
+                    return@launch
+                }
                 _outcomes.tryEmit(HapticEvent.Error)
                 _messages.tryEmit("$what failed: ${e.code}")
             }

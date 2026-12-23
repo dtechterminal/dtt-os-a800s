@@ -7,6 +7,7 @@ import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.camera.logic.KnownSettings
+import dtt.a800s.i18n.tr
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -70,6 +71,7 @@ class CarActions(private val repo: CameraRepository, private val session: Camera
             when (e.code) {
                 ErrorCodes.NOT_SUPPORTED -> CarModel.NOT_AVAILABLE
                 ErrorCodes.NOT_CONNECTED -> CarModel.NOT_CONNECTED
+                ErrorCodes.EVENT_SPACE_FULL -> tr("Not kept: no space left for event clips")
                 ErrorCodes.BUSY, ErrorCodes.RATE_LIMITED -> "Camera busy, try again"
                 else -> "Didn't work: ${e.code}"
             }

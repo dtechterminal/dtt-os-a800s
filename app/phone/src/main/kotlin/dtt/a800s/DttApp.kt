@@ -32,6 +32,7 @@ class DttApp : Application() {
         container.voice.start()
         container.speedcamPush.start()
         container.library.start()
+        container.settingsKeeper.start()
         NetbusWorker.schedule(this)
         // Updates (README "Updates"): the daily check, one after start when 6 h have passed, and
         // the camera package going to the camera whenever it is connected.

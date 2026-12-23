@@ -4,6 +4,7 @@ import dtt.a800s.camera.CameraEvent
 import dtt.a800s.camera.SdCard
 import dtt.a800s.camera.SdState
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.i18n.tr
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -29,7 +30,7 @@ data class CarAlert(
  */
 object CarAlertPolicy {
     fun forEvent(e: CameraEvent, zone: ZoneId = ZoneId.systemDefault()): CarAlert? = when (e) {
-        is CameraEvent.GSensor -> CarAlert(
+        is CameraEvent.GSensor -> if (e.clipIds.isEmpty()) notSaved(e, zone) else CarAlert(
             CarAlert.Kind.IMPACT,
             "Impact saved · ${CarModel.g(e.gPeak)}",
             "The ${CarModel.time(e.time, zone)} clip is locked, front and rear. Review it on your phone once parked.",
@@ -46,6 +47,13 @@ object CarAlertPolicy {
         is CameraEvent.NotEvent -> "Clip unlocked: back in the loop"
         else -> null
     }
+
+    /** The owner keeps old event clips and their space on the card is full (API §10.1 "Card space"). */
+    private fun notSaved(e: CameraEvent.GSensor, zone: ZoneId) = CarAlert(
+        CarAlert.Kind.IMPACT,
+        tr("Impact not saved · {0}", CarModel.g(e.gPeak)),
+        tr("No space left for event clips. The {0} clip is a normal one and will be overwritten: save it on your phone once parked.", CarModel.time(e.time, zone)),
+    )
 
     fun heat(step: Int, actions: Set<String>): CarAlert {
         val name = when (step) {
