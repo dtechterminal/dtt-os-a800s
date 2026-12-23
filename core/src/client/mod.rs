@@ -43,8 +43,8 @@ use ureq::unversioned::transport::{
 
 pub use live::{LiveReader, LiveStream};
 pub use nav::{
-    NAV_CHUNK_BYTES, NavGuidance, NavPack, NavRoute, NavStatus, NavUpload, NavUploadOutcome,
-    nav_pack_header,
+    NAV_CHUNK_BYTES, NavGuidance, NavPack, NavPosition, NavRoute, NavStatus, NavUpload,
+    NavUploadOutcome, nav_pack_header,
 };
 pub use net::SocketCloser;
 pub use types::{

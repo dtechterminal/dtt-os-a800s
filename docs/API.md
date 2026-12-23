@@ -1263,13 +1263,14 @@ The camera never sends a position, a destination or a route to anyone, never log
             "bytes": 21364560, "built": 1798070400, "data": 1797984000, "bbox": [5.73, 49.44, 6.53, 50.18]}],
  "max_bytes": 201326592, "used_bytes": 21364560, "other_bytes": 0, "free_bytes": 5368709120, "card": true,
  "chunk_bytes": 4194304, "route_edges": 50000, "moving": false,
+ "position": {"lat": 49.6117, "lon": 6.1300, "speed_mps": 0.0, "course_deg": null},
  "upload": {"id": "…", "size": 5551045, "received_bytes": 4194304, "state": "receiving", "error": null},
  "route": {"pack": "5f0c…", "edges": 412, "ms": 1260000}, "guidance": null}
 ```
 
 - `packs`: the readable packs in the card's `.dtt-maps` folder (at most 64 files are looked at), from each file's checked header. `id` names this build of the pack; `bbox` is west, south, east, north; `data` the date of the map data or `null`. A pack copied to the card with a computer is listed like one that was sent.
 - `max_bytes`: all files in the folder together, 192 MiB while the stock recorder records (it tolerates 500 MB of files that are not its own) and 2 GiB with recorderd. `used_bytes` counts every file there; `other_bytes` those that are not readable packs (an unfinished upload, a damaged file). `free_bytes` is the card's; `null` and `card: false` without a card.
-- `moving`: `true` at 2 m/s and more (the GPS mux), `false` below, `null` without a fix or a mux. Only `true` refuses card writes.
+- `moving`: `true` at 2 m/s and more (the GPS mux), `false` below, `null` without a fix or a mux. Only `true` refuses card writes. `position`: the same fix (at most 10 s old), for the phone to start a route from, `null` without one; the camera hands it to the paired phone only, as the status document's `gps` section does with recorderd.
 - `upload`: the pack being sent or checked, else `null`. `state` `receiving`, `verifying` (the camera is reading it back) or `failed` with `error` `bad_pack` (not a pack, a wrong checksum), `wrong_id` (the file's id is not the one in the path) or `unreadable`. A failed upload is removed and stays listed until the next one starts.
 - `route`: the route the camera holds (its pack, number of edges, driving time), else `null`.
 - `guidance`: where the drive stands (docs/NAVIGATION.md "The `nav` section": `state`, `turn`, `exit`, `dist_m`, `road`, `left_m`, `left_s`), `null` while nothing follows the route.

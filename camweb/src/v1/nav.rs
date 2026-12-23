@@ -121,10 +121,19 @@ struct State {
     seen: HashMap<PathBuf, (u64, u64, Option<PackInfo>)>,
 }
 
-/// The last answer of the GPS: when, and whether the car moved.
+/// A fix of the GPS, as far as this module needs it.
+#[derive(Clone, Copy)]
+struct Fix {
+    lat: f64,
+    lon: f64,
+    speed_mps: f64,
+    course: Option<f64>,
+}
+
+/// The last answer of the GPS: when, and the fix if there was one.
 #[derive(Default)]
 struct Speed {
-    last: Option<(Instant, Option<bool>)>,
+    last: Option<(Instant, Option<Fix>)>,
     asking: bool,
 }
 
@@ -268,6 +277,7 @@ fn document(v1: &V1) -> Value {
         .map(|e| e.bytes)
         .sum();
     let card = v1.dev.sd_mounted();
+    let at = fix(v1);
     let upload = v1.nav.lock().upload.clone().map(|u| {
         json!({
             "id": u.id, "size": u.size, "received_bytes": u.received,
@@ -285,7 +295,13 @@ fn document(v1: &V1) -> Value {
         "card": card,
         "chunk_bytes": MAX_CHUNK,
         "route_edges": dtt_nav::session::MAX_EDGES,
-        "moving": moving(v1),
+        "moving": at.map(|f| f.speed_mps >= MOVING_MPS),
+        // For the phone to start a route from. To the paired phone only, like the status's
+        // own `gps` section; never logged.
+        "position": at.map(|f| json!({
+            "lat": f.lat, "lon": f.lon, "speed_mps": (f.speed_mps * 10.0).round() / 10.0,
+            "course_deg": f.course,
+        })),
         "upload": upload,
         "route": route_summary(v1),
         // The follower's `nav` section once it runs (docs/NAVIGATION.md "Camera processes").
@@ -295,8 +311,8 @@ fn document(v1: &V1) -> Value {
 
 // ------------------------------------------------------------------ moving
 
-/// One answer from the GPS mux: `Some(moving)` with a fix, `None` without one or without a mux.
-fn ask_gps(sock: &Path) -> Option<bool> {
+/// One answer from the GPS mux: the fix, `None` without one or without a mux.
+fn ask_gps(sock: &Path) -> Option<Fix> {
     let mut s = UnixStream::connect(sock).ok()?;
     s.write_all(b"subscribe\n").ok()?;
     s.set_read_timeout(Some(Duration::from_millis(500))).ok()?;
@@ -311,7 +327,15 @@ fn ask_gps(sock: &Path) -> Option<bool> {
             Ok(0) => return None,
             Ok(_) => {
                 if let Some(fix) = asm.push(&line) {
-                    return fix.valid.then_some(fix.speed_mps >= MOVING_MPS);
+                    return match (fix.valid, fix.lat, fix.lon) {
+                        (true, Some(lat), Some(lon)) => Some(Fix {
+                            lat,
+                            lon,
+                            speed_mps: fix.speed_mps,
+                            course: fix.heading_deg,
+                        }),
+                        _ => None,
+                    };
                 }
             }
             Err(e)
@@ -328,6 +352,11 @@ fn ask_gps(sock: &Path) -> Option<bool> {
 /// Whether the car moves. An answer is used for 2 s; up to 10 s old it is still used while a
 /// new one is fetched on the side, so an upload does not wait for the GPS at every chunk.
 fn moving(v1: &V1) -> Option<bool> {
+    fix(v1).map(|f| f.speed_mps >= MOVING_MPS)
+}
+
+/// Where the car is, as [`moving`] knows it.
+fn fix(v1: &V1) -> Option<Fix> {
     let sock = v1.cfg.nav.gps_socket.as_ref()?;
     let speed = &v1.nav.speed;
     let lock = || speed.lock().unwrap_or_else(|e| e.into_inner());

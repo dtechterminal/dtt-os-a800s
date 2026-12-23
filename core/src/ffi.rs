@@ -270,6 +270,13 @@ pub struct DttClient {
     pending: Mutex<Option<PairingResult>>,
 }
 
+impl DttClient {
+    /// The client behind the bindings (for the bindings in other files).
+    pub(crate) fn api(&self) -> &ApiClient {
+        &self.inner
+    }
+}
+
 #[uniffi::export]
 impl DttClient {
     /// A client for one camera.
@@ -901,7 +908,7 @@ pub trait TransferListener: Send + Sync {
 
 /// Adapts a listener to the client's progress callback; a listener error stops the transfer
 /// and is kept in `failure`.
-fn listener_fn<'a>(
+pub(crate) fn listener_fn<'a>(
     l: &'a dyn TransferListener,
     failure: &'a mut Option<DttError>,
 ) -> impl FnMut(&client::TransferProgress) -> bool + 'a {

@@ -101,6 +101,22 @@ pub struct NavGuidance {
     pub left_s: f64,
 }
 
+/// Where the camera is (its GPS), for a route to start from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct NavPosition {
+    /// Degrees.
+    pub lat: f64,
+    /// Degrees.
+    pub lon: f64,
+    /// Ground speed.
+    #[serde(default)]
+    pub speed_mps: f64,
+    /// Course over ground, when the receiver gives one.
+    #[serde(default)]
+    pub course_deg: Option<f64>,
+}
+
 /// `GET /api/v1/nav`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -125,6 +141,9 @@ pub struct NavStatus {
     /// The car moves (maps are not written then); `None`: the camera has no GPS fix.
     #[serde(default)]
     pub moving: Option<bool>,
+    /// Where the camera is; `None` without a fix.
+    #[serde(default)]
+    pub position: Option<NavPosition>,
     /// A map being sent or checked.
     #[serde(default)]
     pub upload: Option<NavUpload>,

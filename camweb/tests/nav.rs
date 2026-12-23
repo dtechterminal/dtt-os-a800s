@@ -355,7 +355,17 @@ fn the_card_is_not_written_while_the_car_moves() {
     std::fs::create_dir_all(maps(&ts)).unwrap();
     std::fs::write(maps(&ts).join("town.dttmap"), &pack).unwrap();
 
-    assert_eq!(c.nav_status().expect("status").moving, Some(true));
+    let st = c.nav_status().expect("status");
+    assert_eq!(st.moving, Some(true));
+    let at = st.position.expect("a position");
+    assert!(
+        (at.lat - 64.8).abs() < 1e-6 && (at.lon - -18.5).abs() < 1e-6,
+        "{at:?}"
+    );
+    assert!(
+        (at.speed_mps - 10.3).abs() < 0.01 && at.course_deg == Some(90.0),
+        "{at:?}"
+    );
     let f = ts.dir.path().join("other.dttmap");
     std::fs::write(&f, other_pack()).unwrap();
     let e = c
