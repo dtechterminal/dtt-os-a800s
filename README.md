@@ -160,7 +160,7 @@ If you depend on one of these today, stay on stock for now.
 
 ### 🔄 Updates from GitHub Releases
 - The app checks this repository's [Releases](https://github.com/dtechterminal/dtt-os-a800s/releases)
-  once a day, updates itself, and installs camera updates over Wi-Fi.
+  once a day and updates itself. Camera updates over Wi-Fi are built, and not yet proven on a camera.
 - Camera packages are Ed25519-signed with an anti-rollback counter; APKs are checked against their
   SHA-256 and signing certificate before they are offered ([RELEASING.md](RELEASING.md)).
 
@@ -246,8 +246,8 @@ says how they are made.
 > **Version 1.0.0 is the first public release.** Read [Status](#status) before you install it: some
 > parts have run only on our own camera, and some only in simulation.
 
-Two parts: DTT OS goes onto the camera **once by SD card**; after that the app keeps both itself and
-the camera up to date from this repository's [GitHub Releases](https://github.com/dtechterminal/dtt-os-a800s/releases).
+Two parts: DTT OS goes onto the camera **by SD card**, and the app onto your phone. The app then keeps
+itself up to date from this repository's [GitHub Releases](https://github.com/dtechterminal/dtt-os-a800s/releases).
 
 > [!IMPORTANT]
 > Read [Going back to stock](#going-back-to-stock) first, and keep the official firmware file. The
@@ -265,9 +265,15 @@ our recorder still needs, and tells you whether your file is the supported stock
 # The slot image is a release asset: dtt-os-X.Y.Z-slot.img (see RELEASING.md for every asset).
 cargo run --release -p dtt-fwpack -- vendor FW_DR2800.stock.bin out/
 cargo run --release -p dtt-fwpack -- pack --stock FW_DR2800.stock.bin \
-    --slot dtt-os-X.Y.Z-slot.img --vendor out/vendor.sqfs -o FW_DR2800.bin
+    --slot dtt-os-X.Y.Z-slot.img --vendor out/vendor.sqfs \
+    --boot-env stock --mma-heap 0x10000000 -o FW_DR2800.bin
 cargo run --release -p dtt-fwpack -- check FW_DR2800.bin
 ```
+
+Keep the two options `--boot-env stock --mma-heap 0x10000000`: this is the set-up our own camera has run
+every day. The packer's default, `--boot-env ab`, prepares the camera for updates over Wi-Fi, but it has run
+only in our emulator so far, never on a camera. Until it has, camera updates go by SD card, the same way
+as this first install; the app says so when it finds one.
 
 Then:
 
@@ -292,9 +298,11 @@ sideloaded apps only with its developer setting **Unknown sources** turned on
 
 ### 3. Updates
 
-Nothing to do: the app checks the latest release once a day (or *Check now*), installs its own update
-after checking the APK's SHA-256 and signing certificate, and offers the camera update when you are
-connected. The camera verifies the package's signature and its anti-rollback counter before it
+The app checks the latest release once a day (or *Check now*) and installs its own update after checking
+the APK's SHA-256 and signing certificate. For now, update the camera by SD card, as in step 1.
+
+Camera updates from the app are built, but wait for a first proof on a real camera: they need the
+packer's `--boot-env ab` set-up (step 1). With it, the camera verifies the package's signature and its anti-rollback counter before it
 installs, and goes back to the previous version if the new one doesn't start.
 
 ### Going back to stock
