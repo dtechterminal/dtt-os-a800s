@@ -16,3 +16,5 @@
 - Android's own: आस-पास मौजूद डिवाइस, सूचनाएं, फटाफट सेटिंग, टाइल, विजेट, मोबाइल डेटा
 - The camera's buttons are named as the camera shows them in this language: shell/i18n/screens.txt
 - Polite आप form, digits 0-9, units and product names in Latin letters
+- offline map, route, destination: नक्शा (as on the camera; plural and before a postposition: नक्शे), रास्ता, मंज़िल · start picture: चालू होने की तस्वीर · card space: कार्ड की जगह
+- too fast: स्पीड ज़्यादा · speed limit: स्पीड लिमिट · break reminder: आराम का रिमाइंडर

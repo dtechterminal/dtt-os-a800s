@@ -50,5 +50,7 @@
  "time synced": "czas zsynchronizowany",
  "{0} sat||{0} sats": "{0} sat.||{0} sat.||{0} sat.",
  "{0} this week": "{0} w tym tygodniu",
- "{0} · {1} free": "{0} · wolne: {1}"
+ "{0} · {1} free": "{0} · wolne: {1}",
+ "Impact not saved: no space left for event clips": "Nie zapisano uderzenia: brak miejsca na nagrania zdarzeń",
+ "Routes on offline maps": "Trasy na mapach offline"
 }

@@ -123,5 +123,12 @@
  "Connecting##settings": "Bağlantı",
  "Drive##drivetrain": "Çekiş",
  "Normal##clips": "Normal",
- "Always on##tile": "Her zaman hazır"
+ "Always on##tile": "Her zaman hazır",
+ "Card space": "Kart alanı",
+ "Navigation": "Navigasyon",
+ "Not kept: no space left for event clips": "Saklanmadı: olay klipleri için yer kalmadı",
+ "Overwrite the oldest": "En eskilerin üzerine yaz",
+ "Space for event clips": "Olay klipleri için alan",
+ "Space for parking clips": "Park klipleri için alan",
+ "The camera has no room left for this map. Remove another map from the camera first.": "Kamerada bu harita için yer kalmadı. Önce kameradan başka bir haritayı kaldırın."
 }

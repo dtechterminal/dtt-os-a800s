@@ -17,3 +17,4 @@
 - The camera's buttons are named as the camera shows them in this language: shell/i18n/screens.txt
 - No suffix on {0}: "{0} kaldırıldı", "{0} ile bağlantı", "güncelleme: {0}"; percent first: %{0}
 - Wi-Fi takes no suffix: "Wi-Fi ağına" · numbers typed into fields use a point (0.1), as the app reads them
+- map, route, destination: harita, rota, varış noktası / hedef · start picture: açılış resmi · card space: kart alanı · too fast: hız aşımı · speed limit: hız sınırı · break reminder: mola hatırlatıcısı

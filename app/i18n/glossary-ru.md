@@ -15,3 +15,5 @@
 - share card: картинка с результатом; Incident pack: пакет ДТП
 - heat: нагрев; steps: обычный, тепло, горячо, критично
 - update: обновление; release: выпуск; logs: журналы; tile: плитка; speaker: динамик
+- navigation: навигация; route: маршрут; map: карта, so the SD card beside it is «карта памяти»; start picture: заставка; start screen: стартовый экран
+- card space: место на карте; too fast: превышение; break: перерыв

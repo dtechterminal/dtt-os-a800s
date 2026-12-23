@@ -83,5 +83,7 @@
  "shutting down soon": "скоро выключится",
  "slow card": "медленная карта",
  "{0} · parking mode": "{0} · режим парковки",
- "{0} · {1} · still pictures": "{0} · {1} · стоп-кадры"
+ "{0} · {1} · still pictures": "{0} · {1} · стоп-кадры",
+ "Impact not saved · {0}": "Удар не записан · {0}",
+ "No space left for event clips. The {0} clip is a normal one and will be overwritten: save it on your phone once parked.": "Нет места для роликов событий. Ролик {0} сохранён как обычный и будет перезаписан: сохраните его на телефон, когда припаркуетесь."
 }

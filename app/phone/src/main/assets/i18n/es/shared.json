@@ -123,5 +123,12 @@
  "Connecting##settings": "Conexión",
  "Drive##drivetrain": "Tracción",
  "Normal##clips": "Normales",
- "Always on##tile": "Siempre disponible"
+ "Always on##tile": "Siempre disponible",
+ "Card space": "Espacio de la tarjeta",
+ "Navigation": "Navegación",
+ "Not kept: no space left for event clips": "No guardado: no queda espacio para clips de eventos",
+ "Overwrite the oldest": "Sobrescribir los más antiguos",
+ "Space for event clips": "Espacio para clips de eventos",
+ "Space for parking clips": "Espacio para clips de estacionamiento",
+ "The camera has no room left for this map. Remove another map from the camera first.": "La cámara no tiene espacio para este mapa. Quita antes otro mapa de la cámara."
 }

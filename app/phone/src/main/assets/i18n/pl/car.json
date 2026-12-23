@@ -83,5 +83,7 @@
  "shutting down soon": "wkrótce wyłączenie",
  "slow card": "wolna karta",
  "{0} · parking mode": "{0} · tryb parkingowy",
- "{0} · {1} · still pictures": "{0} · {1} · zdjęcia zamiast wideo"
+ "{0} · {1} · still pictures": "{0} · {1} · zdjęcia zamiast wideo",
+ "Impact not saved · {0}": "Nie zapisano uderzenia · {0}",
+ "No space left for event clips. The {0} clip is a normal one and will be overwritten: save it on your phone once parked.": "Brak miejsca na nagrania zdarzeń. Nagranie z {0} jest zwykłe i zostanie nadpisane: zapisz je w telefonie po zaparkowaniu."
 }

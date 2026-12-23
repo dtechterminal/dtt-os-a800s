@@ -883,7 +883,7 @@ pt VIGIA
 ru ОХРАНА
 tr KORUMA
 pl STRAŻNIK
-fa مراقبت
+fa نگهبان
 
 == Parking guard: {0}
 @ guard ~off
@@ -893,7 +893,7 @@ pt Vigia de estacionamento: {0}
 ru Охрана на парковке: {0}
 tr Park koruması: {0}
 pl Strażnik parkingowy: {0}
-fa مراقبت در پارک: {0}
+fa نگهبان پارک: {0}
 
 == off after {0} h
 @ guard 48
@@ -1021,7 +1021,7 @@ pt Vigia ligado · {0} depois de desligar o carro
 ru Охрана вкл. · через {0} после выключения зажигания
 tr Koruma açık · kontak kapandıktan {0} sonra
 pl Strażnik wł. · {0} po wyłączeniu zapłonu
-fa مراقبت روشن · {0} پس از خاموش شدن خودرو
+fa نگهبان روشن · {0} پس از خاموش شدن خودرو
 
 == Guard on
 @ check_value
@@ -1031,7 +1031,7 @@ pt Vigia ligado
 ru Охрана вкл.
 tr Koruma açık
 pl Strażnik wł.
-fa مراقبت روشن
+fa نگهبان روشن
 
 == Guard off
 @ check_value
@@ -1041,7 +1041,7 @@ pt Vigia desligado
 ru Охрана выкл.
 tr Koruma kapalı
 pl Strażnik wył.
-fa مراقبت خاموش
+fa نگهبان خاموش
 
 == While moving, any key saves the moment.
 @ check_footer
@@ -1072,7 +1072,7 @@ es el clip actual
 pt o clipe atual
 ru текущий ролик
 tr şimdiki klip
-pl bieżący klip
+pl bieżące nagranie
 fa کلیپ فعلی
 
 == an impact
@@ -1092,7 +1092,7 @@ es un clip de evento
 pt um clipe de evento
 ru ролик события
 tr olay klibi
-pl klip zdarzenia
+pl nagranie zdarzenia
 fa کلیپ رویداد
 
 == Locked on the card. Recording goes on.
@@ -1395,7 +1395,7 @@ es El último clip está guardado.
 pt O último clipe está salvo.
 ru Последний ролик сохранён.
 tr Son klip kaydedildi.
-pl Ostatni klip jest zapisany.
+pl Ostatnie nagranie jest zapisane.
 fa آخرین کلیپ ذخیره شده است.
 
 == Let it cool down, then start it again.
@@ -1425,7 +1425,7 @@ es Guardando el último clip
 pt Salvando o último clipe
 ru Сохраняю последний ролик
 tr Son klip kaydediliyor
-pl Zapisuję ostatni klip
+pl Zapisuję ostatnie nagranie
 fa در حال ذخیرهٔ آخرین کلیپ
 
 == The camera switches off in a moment.
@@ -1466,7 +1466,7 @@ pt O tempo de vigia acabou.
 ru Время охраны на парковке истекло.
 tr Park koruma süresi doldu.
 pl Czas ochrony na postoju minął.
-fa زمان مراقبت در پارک تمام شد.
+fa زمان نگهبان پارک تمام شد.
 
 == This protects the car battery.
 @ hazard_body
@@ -1751,7 +1751,7 @@ es Clips de {0} min
 pt Clipes de {0} min
 ru Ролики по {0} мин
 tr Klip {0} dk
-pl Klipy po {0} min
+pl Nagrania po {0} min
 fa کلیپ {0} دقیقه
 
 == Mic {0}
@@ -1772,7 +1772,7 @@ pt Conectar um celular
 ru Подключить телефон
 tr Telefon eşleştir
 pl Sparuj telefon
-fa اتصال گوشی
+fa جفت کردن گوشی
 
 == with a code
 @ line
@@ -1852,7 +1852,7 @@ es Duración del clip
 pt Duração do clipe
 ru Длина ролика
 tr Klip süresi
-pl Długość klipu
+pl Długość nagrania
 fa طول کلیپ
 
 == Microphone
@@ -1953,7 +1953,7 @@ pt Vigia {0}
 ru Охрана {0}
 tr Koruma {0}
 pl Strażnik {0}
-fa مراقبت {0}
+fa نگهبان {0}
 
 == Starts after {0}
 @ line ~{0} min
@@ -2198,7 +2198,7 @@ pt CONECTAR
 ru СВЯЗАТЬ
 tr EŞLEŞTİR
 pl SPARUJ
-fa اتصال
+fa جفت کردن
 
 == WI-FI
 @ key
@@ -2219,7 +2219,7 @@ pt Hotspot {0}
 ru Точка доступа {0}
 tr Hotspot {0}
 pl Hotspot {0}
-fa هات‌اسپات {0}
+fa نقطهٔ اتصال {0}
 
 == Paired phones
 @ line
@@ -2229,7 +2229,7 @@ pt Celulares conectados
 ru Телефоны
 tr Eşleşmiş telefonlar
 pl Sparowane telefony
-fa گوشی‌های متصل
+fa گوشی‌های جفت‌شده
 
 == Sign in a browser
 @ line
@@ -2617,7 +2617,7 @@ pt CELULAR › CONECTAR
 ru ТЕЛЕФОН › ПОДКЛЮЧЕНИЕ
 tr TELEFON › EŞLEŞTİR
 pl TELEFON › PAROWANIE
-fa گوشی ‹ اتصال گوشی
+fa گوشی ‹ جفت کردن گوشی
 
 == PHONE › SIGN IN A BROWSER
 @ title_right
@@ -2647,7 +2647,7 @@ pt CELULAR › CONECTADOS
 ru ТЕЛЕФОН › ПОДКЛЮЧЁННЫЕ
 tr TELEFON › EŞLEŞENLER
 pl TELEFON › SPAROWANE
-fa گوشی ‹ گوشی‌های متصل
+fa گوشی ‹ گوشی‌های جفت‌شده
 
 == FORGET ALL PHONES
 @ title
@@ -2737,7 +2737,7 @@ pt A senha do Wi-Fi muda; conecte os celulares de novo.
 ru Пароль Wi-Fi сменится, телефоны подключите заново.
 tr Wi-Fi şifresi değişir, telefonlar yeniden eşleşir.
 pl Hasło Wi-Fi się zmieni, sparuj telefony ponownie.
-fa رمز Wi-Fi عوض می‌شود و گوشی‌ها باید دوباره وصل شوند.
+fa رمز Wi-Fi عوض می‌شود و گوشی‌ها باید دوباره جفت شوند.
 
 == Wi-Fi is not running. Its password may not change.
 @ page_body
@@ -2948,7 +2948,7 @@ pt Nome do hotspot desconhecido
 ru Имя точки доступа неизвестно
 tr Hotspot adı bilinmiyor
 pl Nazwa hotspotu nieznana
-fa نام هات‌اسپات نامشخص است
+fa نام نقطهٔ اتصال نامشخص است
 
 == HIDE
 @ key
@@ -2998,7 +2998,7 @@ pt Nenhum celular conectado.
 ru Нет подключённых телефонов.
 tr Eşleşmiş telefon yok.
 pl Brak sparowanych telefonów.
-fa هیچ گوشی‌ای وصل نشده است.
+fa هیچ گوشی‌ای جفت نشده است.
 
 == Pair one under Phone › Pair.
 @ page_body
@@ -3008,7 +3008,7 @@ pt Conecte um em Celular › Conectar.
 ru Подключите в меню Телефон › Связать.
 tr Telefon › Eşleştir ile ekleyin.
 pl Sparuj w menu Telefon › Sparuj.
-fa از گوشی ‹ اتصال، یکی را وصل کنید.
+fa از گوشی ‹ جفت کردن، یکی را جفت کنید.
 
 == ALL
 @ key
@@ -3493,7 +3493,7 @@ es No queda espacio para clips de eventos.
 pt Não há mais espaço para clipes de eventos.
 ru Нет места для роликов событий.
 tr Olay klipleri için yer kalmadı.
-pl Brak miejsca na klipy zdarzeń.
+pl Brak miejsca na nagrania zdarzeń.
 fa جایی برای کلیپ‌های رویداد نمانده.
 
 == TAKE A BREAK
@@ -3534,7 +3534,7 @@ pt CONECTADO
 ru ПОДКЛЮЧЁН
 tr EŞLEŞTİ
 pl SPAROWANO
-fa وصل شد
+fa جفت شد
 
 == The phone can now use the camera.
 @ page_line
@@ -3565,7 +3565,7 @@ pt A conexão foi encerrada.
 ru Подключение закрыто.
 tr Eşleştirme kapandı.
 pl Parowanie zakończone.
-fa اتصال گوشی بسته شد.
+fa جفت‌سازی بسته شد.
 
 == The code expired or there were too many tries.
 @ page_body
@@ -3585,7 +3585,7 @@ pt NÃO CONECTADO
 ru НЕ ПОДКЛЮЧЁН
 tr EŞLEŞMEDİ
 pl NIE SPAROWANO
-fa وصل نشد
+fa جفت نشد
 
 == It was not allowed.
 @ page_body
@@ -3625,7 +3625,7 @@ pt Conecte de novo pelo celular.
 ru Подключите ещё раз с телефона.
 tr Telefondan yeniden eşleştirin.
 pl Sparuj ponownie z telefonu.
-fa دوباره از گوشی وصل شوید.
+fa دوباره از گوشی جفت کنید.
 
 == NOT CHANGED
 @ page_word
@@ -3685,7 +3685,7 @@ pt Conecte cada celular de novo.
 ru Подключите каждый телефон заново.
 tr Her telefonu yeniden eşleştirin.
 pl Sparuj ponownie każdy telefon.
-fa هر گوشی را دوباره وصل کنید.
+fa هر گوشی را دوباره جفت کنید.
 
 == The Wi-Fi password did not change.
 @ page_body
@@ -3786,7 +3786,7 @@ pt Não deu para iniciar a conexão.
 ru Не удалось начать подключение.
 tr Eşleştirme açılamadı.
 pl Nie udało się rozpocząć parowania.
-fa اتصال گوشی شروع نشد.
+fa جفت‌سازی شروع نشد.
 
 == camweb did not answer.
 @ page_line

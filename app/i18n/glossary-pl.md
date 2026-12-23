@@ -1,9 +1,9 @@
 # Polish glossary (Android wording, direct "ty" form, no Pan/Pani)
 
 - clip: nagranie · event: zdarzenie · impact: uderzenie · locked clip: zablokowane nagranie
-- trip, drive: przejazd · route: trasa · hard brake: ostre hamowanie
+- trip, drive: przejazd · route: trasa · hard brake: ostre hamowanie · navigation: nawigacja · start picture: obraz startowy · start screen: ekran startowy · card space: miejsce na karcie
 - parking guard, parking mode: tryb parkingowy
-- live view: podgląd na żywo (short: podgląd) · still picture: zdjęcie, obraz statyczny
+- live view: podgląd na żywo (short: podgląd) · still picture: zdjęcie, obraz statyczny · parking clips: nagrania z parkingu · speed limit: limit prędkości · break: przerwa
 - pairing: parowanie · pair again: sparuj ponownie · unpair: usuń parowanie
 - speed camera: fotoradar · surveillance camera: kamera monitoringu ruchu
 - lap: okrążenie · run: próba · arm: uzbrój · start line: linia startu · reference lap: okrążenie wzorcowe

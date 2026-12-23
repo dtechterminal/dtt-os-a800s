@@ -83,5 +83,7 @@
  "shutting down soon": "birazdan kapanacak",
  "slow card": "yavaş kart",
  "{0} · parking mode": "{0} · park modu",
- "{0} · {1} · still pictures": "{0} · {1} · sabit görüntüler"
+ "{0} · {1} · still pictures": "{0} · {1} · sabit görüntüler",
+ "Impact not saved · {0}": "Darbe kaydedilmedi · {0}",
+ "No space left for event clips. The {0} clip is a normal one and will be overwritten: save it on your phone once parked.": "Olay klipleri için yer kalmadı. Saat {0} klibi normal bir klip ve üzerine yazılacak: park edince telefonunuza kaydedin."
 }

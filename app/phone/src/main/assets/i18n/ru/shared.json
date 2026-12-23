@@ -123,5 +123,12 @@
  "Connecting##settings": "Подключение",
  "Drive##drivetrain": "Привод",
  "Normal##clips": "Обычные",
- "Always on##tile": "Всегда доступно"
+ "Always on##tile": "Всегда доступно",
+ "Card space": "Место на карте",
+ "Navigation": "Навигация",
+ "Not kept: no space left for event clips": "Не защищено: нет места для роликов событий",
+ "Overwrite the oldest": "Перезаписывать самые старые",
+ "Space for event clips": "Место для роликов событий",
+ "Space for parking clips": "Место для роликов парковки",
+ "The camera has no room left for this map. Remove another map from the camera first.": "В регистраторе нет места для этой карты. Сначала удалите с него другую карту."
 }

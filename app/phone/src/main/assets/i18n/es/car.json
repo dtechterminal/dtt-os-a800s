@@ -83,5 +83,7 @@
  "shutting down soon": "se apagará pronto",
  "slow card": "tarjeta lenta",
  "{0} · parking mode": "{0} · modo estacionamiento",
- "{0} · {1} · still pictures": "{0} · {1} · imágenes fijas"
+ "{0} · {1} · still pictures": "{0} · {1} · imágenes fijas",
+ "Impact not saved · {0}": "Impacto no guardado · {0}",
+ "No space left for event clips. The {0} clip is a normal one and will be overwritten: save it on your phone once parked.": "No queda espacio para clips de eventos. El clip de las {0} es un clip normal y se sobrescribirá: guárdalo en el teléfono cuando estaciones."
 }

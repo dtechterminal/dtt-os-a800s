@@ -123,5 +123,12 @@
  "Connecting##settings": "कनेक्शन",
  "Drive##drivetrain": "ड्राइव टाइप",
  "Normal##clips": "सामान्य",
- "Always on##tile": "हमेशा उपलब्ध"
+ "Always on##tile": "हमेशा उपलब्ध",
+ "Card space": "कार्ड की जगह",
+ "Navigation": "नेविगेशन",
+ "Not kept: no space left for event clips": "नहीं रखी गई: इवेंट क्लिप के लिए जगह नहीं बची",
+ "Overwrite the oldest": "सबसे पुरानी को ओवरराइट करें",
+ "Space for event clips": "इवेंट क्लिप के लिए जगह",
+ "Space for parking clips": "पार्किंग क्लिप के लिए जगह",
+ "The camera has no room left for this map. Remove another map from the camera first.": "कैमरे में इस नक्शे के लिए जगह नहीं बची। पहले कैमरे से कोई दूसरा नक्शा हटाएं।"
 }

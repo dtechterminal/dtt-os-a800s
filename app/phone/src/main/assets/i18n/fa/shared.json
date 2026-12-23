@@ -41,7 +41,7 @@
  "Front camera, live": "دوربین جلو، زنده",
  "Heat": "دما",
  "Hot": "داغ",
- "Impact": "برخورد",
+ "Impact": "ضربه",
  "Install now": "نصب",
  "Leave full screen": "خروج از تمام‌صفحه",
  "Library": "کتابخانه",
@@ -123,5 +123,12 @@
  "Connecting##settings": "اتصال",
  "Drive##drivetrain": "محور محرک",
  "Normal##clips": "عادی",
- "Always on##tile": "همیشه در دسترس"
+ "Always on##tile": "همیشه در دسترس",
+ "Card space": "فضای کارت",
+ "Navigation": "مسیریابی",
+ "Not kept: no space left for event clips": "نگه داشته نشد: جایی برای کلیپ‌های رویداد نمانده",
+ "Overwrite the oldest": "بازنویسی قدیمی‌ترین‌ها",
+ "Space for event clips": "فضای کلیپ‌های رویداد",
+ "Space for parking clips": "فضای کلیپ‌های پارک",
+ "The camera has no room left for this map. Remove another map from the camera first.": "دوربین دیگر برای این نقشه جا ندارد. اول نقشهٔ دیگری را از دوربین حذف کنید."
 }

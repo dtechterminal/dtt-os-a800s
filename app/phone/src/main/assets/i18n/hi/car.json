@@ -83,5 +83,7 @@
  "shutting down soon": "जल्द बंद होगा",
  "slow card": "कार्ड धीमा है",
  "{0} · parking mode": "{0} · पार्किंग मोड",
- "{0} · {1} · still pictures": "{0} · {1} · स्थिर तस्वीरें"
+ "{0} · {1} · still pictures": "{0} · {1} · स्थिर तस्वीरें",
+ "Impact not saved · {0}": "टक्कर सेव नहीं हुई · {0}",
+ "No space left for event clips. The {0} clip is a normal one and will be overwritten: save it on your phone once parked.": "इवेंट क्लिप के लिए जगह नहीं बची। {0} की क्लिप सामान्य क्लिप है और ओवरराइट हो जाएगी: गाड़ी पार्क करने के बाद इसे फ़ोन पर सेव करें।"
 }
