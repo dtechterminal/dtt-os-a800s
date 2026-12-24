@@ -167,7 +167,7 @@ guidance, house numbers in search, routes across two packs.
 
 - `navd`, the add-on: draws the map for the shell, runs the drive for speedcamd, checks packs and
   routes for camweb. The only process that reads a pack beyond its header. **Built**, host-tested;
-  **never run on a camera**.
+  run on the camera on 24 Dec 2026 (below).
 - `shell`: compass, map and guidance screens. Shows navd's pictures; reads the `nav` section.
   **Built.**
 - The follower: **built**, in speedcamd (`speedcam/src/guide.rs`, speedcam/README.md
@@ -193,7 +193,7 @@ guidance, house numbers in search, routes across two packs.
   (`camweb/src/mapstore.rs`, CONTRACTS "Maps and the route"). **Built**, host-tested through its
   socket; the service entry, the `start:mapstore` rule and camweb's new group `gps` (to ask the
   mux whether the car moves) are in `services.toml` and `users.table` and pass the supervisor's
-  checks of those files, but **have never run on a camera**.
+  checks of those files; a 21 MB pack went onto the camera's card this way on 24 Dec 2026.
 - Speed limit for the overspeed warning: only while a route is followed and the car is on it,
   the limit of the route's edge under the car (if the map has one) stands in at a speed camera
   whose list entry has no limit: the "too fast" warning then works there. It changes nothing
@@ -313,8 +313,12 @@ in each pack. A pair "without a way" (1 to 46 per pack) is one the Dijkstra cann
 | 3 Map screen | done | shell tests (`nav_tests.rs`), simulator pictures |
 | 4 Routing, matching, guidance, re-routing | done as a library | `nav/tests/route.rs`, `nav/tests/session.rs`, `dtt-navpack route-check` above |
 | 5 Guidance screen and voice | done, **never run on a camera** | the screen: shell test and `shell/sim/guide.script` pictures, fed by a scripted `nav` section. The follower in speedcamd: `speedcam/src/guide_tests.rs` drives the fixture town with simulated fixes through the real daemon state: to the destination with a wrong turn, with a speed camera 60 to 260 m before a turn, with the pack gone on the way, with no map, a broken route and a damaged pack, and in each of the eight voice packs |
-| 6 App | done, **never run on a phone** | API.md §20 in camweb with the card writer, and dtt-core's client (`camweb/tests/nav.rs`). The app (app/README.md "Navigation"): maps imported or downloaded, sent and removed; a place by name, long press, saved place or `geo:` link; the route planned on the phone from the camera's position; start and stop. `NavTest`, `NavLogicTest`, and `CoreCamwebTest` through the real bindings against a real camweb. Progress comes from the follower's `guidance` |
+| 6 App | done; import, send and removing the add-on run on a phone and camera (24 Dec 2026), planning a route not | API.md §20 in camweb with the card writer, and dtt-core's client (`camweb/tests/nav.rs`). The app (app/README.md "Navigation"): maps imported or downloaded, sent and removed; a place by name, long press, saved place or `geo:` link; the route planned on the phone from the camera's position; start and stop. `NavTest`, `NavLogicTest`, and `CoreCamwebTest` through the real bindings against a real camweb. Progress comes from the follower's `guidance` |
 | 7 Speed limit from the map | a small part | on a followed route only, for the "too fast" warning at cameras without a limit of their own ("Camera processes"); checked in the drive tests. No limit on the screen, none without a route |
+
+Measured on the camera, 24 Dec 2026 (recorderd recording 4K, front camera only, Luxembourg pack, 896×392):
+a frame takes 54 ms at 1 m per pixel, 91 at 2.5, 186 at 6 and 173 at 20 (medians of 24; the slowest 348);
+navd uses 2.2 MB; no recorded frame was lost, neither then nor while the pack was sent.
 
 Only the camera can prove:
 
