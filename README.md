@@ -62,20 +62,24 @@ record, and little else. DTT Dashcam keeps the 4K front and 1080p rear recording
 - 🚨 **Speed cameras called out in time**, in eight languages, from the camera's own speaker.
 - 🗺️ **Find a clip by when or where it happened:** a timeline with pictures, trips on a map, and every
   clip near a place you tap. A full 4K clip starts playing while it still downloads.
+- 🧭 **A map on the camera itself**, offline, with turns shown and spoken if you want them. An extra you
+  add from the app, new in 1.1.0 and not yet tried on the road.
 - 🔒 **Yours alone.** No account, no cloud, no tracking. No telnet left running, and a password that
   can't be guessed.
 
 | | Stock (2.2.31ww) | DTT Dashcam | |
 |---|---|---|:-:|
-| **Recording** | 4K front, 1080p rear | The same; 1.0.0 uses the stock recorder, our own open one follows | 🟡 |
+| **Recording** | 4K front, 1080p rear | The same; releases still use the stock recorder, our own open one follows | 🟡 |
 | **Rear camera** | – | Nothing in DTT Dashcam switches it off: not heat, not a full card, not parking | ✅ |
-| **Proof of an event** | Event clips | Event clips hashed as they are written and signed by the camera, so an edit shows (needs our recorder: not in use in 1.0.0) | 🟡 |
+| **Proof of an event** | Event clips | Event clips hashed as they are written and signed by the camera, so an edit shows (needs our recorder: not in use in releases yet) | 🟡 |
 | **On your clips** | 70mai's logo above the date | The DTT OS mark or none; speed and place if you want them | ✅ |
 | **Camera screen** | The stock menus | Live, Speed, Clock or Off while driving; any key saves the moment | ✅ |
 | **Live view** | In the 70mai app | In our app, with picture-in-picture; the phone keeps its own internet | ✅ |
 | **Android Auto** | Not offered | Live video and a rear-camera card | 🟡 |
 | **Performance timing** | Not offered | Acceleration, braking, ⅛ and ¼ mile, laps, with graphs and export | 🟡 |
 | **Speed-camera alerts** | Not offered | Spoken and on screen; India's list plus OpenStreetMap | 🟡 |
+| **Map and turn-by-turn** | Not offered | Offline map and guidance on the camera, an add-on; you make the map file on a computer for now | 🟡 |
+| **Languages** | – | App and camera screen in eight languages | ✅ |
 | **Finding a clip** | A list to download from, and a route page | Trips, timeline and *near a place*; 4K plays while it downloads | ✅ |
 | **Account** | The 70mai app asks you to sign in | None, and nothing leaves the camera and your phone | ✅ |
 | **Hotspot password** | 8 digits | 20 random characters, made on your camera | ✅ |
@@ -142,6 +146,21 @@ If you depend on one of these today, stay on stock for now.
   ([tools/speedcamgen](tools/speedcamgen/README.md)). The phone keeps the list current and sends it to the camera only when it changes ([speedcam/README.md](speedcam/README.md),
   [voice/README.md](voice/README.md)).
 
+### 🧭 Navigation, if you want it
+- An add-on of about 0.3 MB that the app puts on the camera (*Settings › Navigation*) and takes off
+  again; it is not in the firmware. Off until you turn it on.
+- An offline map on the camera's screen, a compass, and turns shown and spoken from the camera's
+  speaker. The phone plans the route; the camera follows it without the phone.
+- Maps are files made from OpenStreetMap data. None are published for download yet: make one on a
+  computer with `dtt-navpack` ([how](docs/NAVIGATION.md#builder-and-hosting)) and import it in the app.
+- New in 1.1.0. It runs on our test camera, but nobody has driven with it yet: watch the road and the
+  signs, not the screen ([docs/NAVIGATION.md](docs/NAVIGATION.md)).
+
+### 🌐 Eight languages
+- The app and the camera's own screen in English, Hindi, Spanish, Portuguese, Russian, Turkish, Polish
+  and Persian. The camera holds English; the app sends it the one other language you pick.
+- The translations are ours, not yet read by native speakers. Corrections are welcome.
+
 ### 🎞️ A library that finds the clip
 - By trip, on a **timeline** with a picture for every clip, or **near a place** you tap on the map.
 - Play at once from the small copy, or the full 4K file while it still downloads. Full screen, and
@@ -163,7 +182,7 @@ If you depend on one of these today, stay on stock for now.
 
 ### 🔄 Updates from GitHub Releases
 - The app checks this repository's [Releases](https://github.com/dtechterminal/dtt-os-a800s/releases)
-  once a day and updates itself. Camera updates over Wi-Fi are built, and not yet proven on a camera.
+  once a day and updates itself, from 1.1.0 on without asking each time on Android 12 and newer. Camera updates over Wi-Fi are built, and not yet proven on a camera.
 - Camera packages are Ed25519-signed with an anti-rollback counter; APKs are checked against their
   SHA-256 and signing certificate before they are offered ([RELEASING.md](RELEASING.md)).
 
@@ -246,7 +265,7 @@ says how they are made.
 ## Install
 
 > [!NOTE]
-> **Version 1.0.0 is the first public release, and it records with the stock recorder.** Our own
+> **Releases record with the stock recorder for now.** Our own
 > recorder is in the image but can't be switched on from the app or the camera yet; it becomes the
 > default once its road checks are done. Until then, signed event clips and whatever else needs our
 > recorder don't apply. Read [Status](#status) too: some parts have run only on our own camera, and
@@ -280,8 +299,7 @@ official source, and we can't send you the file.
 
 1. Download the installer from the [latest release](https://github.com/dtechterminal/dtt-os-a800s/releases/latest)
    and unpack it: `dtt-install-windows.zip`, `dtt-install-macos.zip`, or for Linux
-   `dtt-install-linux-x86_64.tar.gz` (`aarch64` for ARM). *Release 1.0.0 doesn't have it yet; for
-   that one, [make the card file yourself](#make-the-card-file-yourself).*
+   `dtt-install-linux-x86_64.tar.gz` (`aarch64` for ARM).
 2. Put the camera's card into your computer and start **`dtt-install`**:
    - **Windows:** double-click it. If Windows says it doesn't know the program, choose *More info*,
      then *Run anyway*.
@@ -318,7 +336,8 @@ sideloaded apps only with its developer setting **Unknown sources** turned on
 ### 3. Updates
 
 The app checks the latest release once a day (or *Check now*) and installs its own update after checking
-the APK's SHA-256 and signing certificate. For now, update the camera by memory card: download the new
+the APK's SHA-256 and signing certificate. Android asks you to allow that once (*Install unknown
+apps*), and once more for the step from 1.0.0. For now, update the camera by memory card: download the new
 release's installer and do step 1 again, with the same 70mai file.
 
 Camera updates from the app are built, but wait for a first proof on a real camera, so the installer
@@ -395,6 +414,7 @@ installer also replaces the camera's start-up and update pictures with ours; her
 | [`shell/`](shell/) | The camera's display UI and its simulator ([`shell/screens/`](shell/screens/)) |
 | [`powerd/`](powerd/), [`netd/`](netd/) | Power, heat, ignition and parking; Wi-Fi hotspot, home Wi-Fi and firewall |
 | [`perf/`](perf/), [`speedcam/`](speedcam/), [`voice/`](voice/) | Performance timing, speed-camera alerts, voice prompts (eight languages) |
+| [`nav/`](nav/), [`navd/`](navd/) | Maps, routes and guidance; the add-on program that runs them on the camera |
 | [`updater/`](updater/), [`supervisor/`](supervisor/) | Signed updates with anti-rollback; service supervision |
 | [`dtt/`](dtt/) | The single static binary that holds the camera daemons |
 | [`core/`](core/) | Shared Rust library: API client, pairing, signing, clip and GPS parsing; Kotlin bindings |
@@ -431,13 +451,15 @@ Each component's own README states its status, how to build and test it, and the
 | Part | State |
 |---|---|
 | Camera system | Runs on our test camera every day: our init, Wi-Fi, API, screen, power and heat |
-| `recorderd` | Records front 4K and rear 1080p on our test camera. The drive of 20 December had choppy clips; the causes are fixed and a second drive is due. Release 1.0.0 records with the stock recorder |
+| `recorderd` | Records front 4K and rear 1080p on our test camera. The drive of 20 December had choppy clips; the causes are fixed and a second drive is due. Releases record with the stock recorder |
 | Android app | Runs on a phone (Galaxy S23 Ultra) with a real camera |
 | Android Auto | Ran in a real car on 20 December, with choppy video. The causes are fixed and a second drive is due |
 | Performance | 10 GPS positions a second measured on the camera; runs against a reference on the road are still to do |
 | Speed-camera alerts | Built and tested; the spoken distances still need checking on the road |
+| Navigation | The add-on, a map sent from the app and the map drawing ran on our test camera on 24 December. The live map, routes and spoken turns have not been tried on a drive |
+| Languages | Hindi and Persian seen on the camera and in the app; the other translations only in tests |
 | Parking guard, switching off with the ignition | Written and tested in simulation only |
-| Updates and releases | Signing, packages and the release workflow are built and tested; over-the-air camera updates are still to be proven on a camera. The first public release is 1.0.0 |
+| Updates and releases | Signing, packages and the release workflow are built and tested; over-the-air camera updates are still to be proven on a camera. The card installer is new in 1.1.0 |
 
 <!-- TODO(owner): refresh this table at each release. -->
 
