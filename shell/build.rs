@@ -384,13 +384,15 @@ fn main() {
         })
     });
     let mut texts = build_i18n::Built::new(&dir, styles.collect());
-    std::fs::write(out.join("texts.rs"), texts.tables(&out)).unwrap();
+    std::fs::write(out.join("texts.rs"), texts.tables()).unwrap();
 
     // ------------------------------------------------------------------ fonts
     let mut font_names = Vec::new();
     let mut font_items = String::new();
-    // Each other language's glyphs and kerning beyond English's, over all styles: tables, bitmaps.
+    // Each other language's glyphs and kerning beyond the styles' own characters, over all
+    // styles: tables, bitmaps.
     let mut packs = vec![(Vec::<u8>::new(), Vec::<u8>::new()); LANGUAGES.len() - 1];
+    let mut styles = String::new();
     for spec in FONTS {
         let bytes = std::fs::read(dir.join("assets/fonts").join(spec.file)).expect("font file");
         let mut font = FontRef::try_from_slice(&bytes).expect("font parse");
@@ -453,6 +455,14 @@ fn main() {
                 .collect(),
             Charset::Only(s) => s.chars().collect(),
         };
+        // What a pack can count on: the same in every firmware with the same `STYLES`.
+        let fixed: BTreeSet<char> = chars.iter().copied().collect();
+        let var = spec.var.as_ref();
+        let axes = var.map(|v| (v.wght, v.wdth, v.track_em, v.tnum));
+        styles += &format!(
+            "{} {} {} {axes:?} {fixed:?};",
+            spec.name, spec.file, spec.px
+        );
         let chars = if !sim && SIM_ONLY.contains(&spec.name) {
             Vec::new()
         } else {
@@ -555,9 +565,8 @@ fn main() {
         // What each language needs beside that, into its pack (`src/pack.rs` reads it).
         for (i, pack) in packs.iter_mut().enumerate() {
             let need = texts.needs(i + 1, spec.name);
-            let more: BTreeSet<char> = need.difference(&base).copied().collect();
-            let mut pairs = kerns(&mut texts, i + 1, &(&base | &more), &more);
-            pairs.retain(|pair, _| !always.contains_key(pair));
+            let more: BTreeSet<char> = need.difference(&fixed).copied().collect();
+            let pairs = kerns(&mut texts, i + 1, &(&fixed | &more), &more);
             let u16_of = |n: usize| u16::try_from(n).expect("a pack's numbers have 16 bits");
             let head = &mut pack.0;
             head.extend(u16_of(more.len()).to_le_bytes());
@@ -610,12 +619,24 @@ fn main() {
     rs.push_str(&font_items);
     rs.push_str("];\n\n");
 
+    // ------------------------------------------------------------------ language packs
+    let styles = build_i18n::hash(&styles);
     rs.push_str(
-        "/// What the other languages need beside that, in `Lang::ALL` order from the second.\n",
+        "/// Stands for the text styles and their own characters: a pack is made for one.\n",
     );
-    rs.push_str("pub static PACKS: [Packed; 7] = [\n");
-    for ((code, _), (head, bits)) in LANGUAGES[1..].iter().zip(&packs) {
-        rs += &build_i18n::packed(&out, &format!("{code}.glyphs"), head, bits);
+    writeln!(rs, "pub const STYLES: u32 = {styles:#010x};\n").unwrap();
+    for (i, (tables, bits)) in packs.iter().enumerate() {
+        let part = texts.text_part(i + 1);
+        build_i18n::write_pack(&out, i + 1, styles, [&part, tables, bits]);
+    }
+    rs.push_str("/// The packs this build makes, in `Lang::ALL` order from the second. Not in the camera's binary.\n");
+    rs.push_str("#[cfg(any(test, feature = \"sim\"))]\npub static PACKS: [&[u8]; 7] = [\n");
+    for (code, _) in &LANGUAGES[1..] {
+        writeln!(
+            rs,
+            "    include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{code}.dttlang\")),"
+        )
+        .unwrap();
     }
     rs.push_str("];\n\n");
 

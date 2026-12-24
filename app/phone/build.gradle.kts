@@ -107,11 +107,13 @@ android {
 }
 
 /**
- * The speed-camera alert voice (API §18.2) is made and kept in the repository's voice/packs/
- * (speedcam-<lang>.dttvoice). The app carries it from there as assets/speedcam/, so there is one
- * copy of the binary; a checkout without it builds an app that sends no voice (the camera chimes).
+ * Files for the camera that the repository keeps outside the app, carried as assets/[folder]/, so
+ * there is one copy of each binary. A checkout without them builds an app that sends none.
  */
-abstract class SpeedcamVoiceAssets : DefaultTask() {
+abstract class CarriedAssets : DefaultTask() {
+    @get:Input
+    abstract val folder: Property<String>
+
     @get:InputFiles
     @get:PathSensitive(PathSensitivity.NAME_ONLY)
     abstract val packs: ConfigurableFileCollection
@@ -121,21 +123,30 @@ abstract class SpeedcamVoiceAssets : DefaultTask() {
 
     @TaskAction
     fun copy() {
-        val dir = out.get().asFile.resolve("speedcam")
+        val dir = out.get().asFile.resolve(folder.get())
         dir.deleteRecursively()
         dir.mkdirs()
         packs.files.filter { it.isFile }.forEach { it.copyTo(dir.resolve(it.name)) }
     }
 }
 
-val speedcamVoice = tasks.register<SpeedcamVoiceAssets>("speedcamVoiceAssets") {
+/** The speed-camera alert voices (API §18.2); without one the camera chimes. */
+val speedcamVoice = tasks.register<CarriedAssets>("speedcamVoiceAssets") {
+    folder = "speedcam"
     packs.from(fileTree(rootDir.resolve("../voice/packs")) { include("speedcam-*.dttvoice") })
 }
 
+/** The languages of the camera's screen (API §10.8), made by `shell-sim --language-packs`; its firmware has English only. */
+val screenLanguages = tasks.register<CarriedAssets>("screenLanguageAssets") {
+    folder = "screen"
+    packs.from(fileTree(rootDir.resolve("../shell/packs")) { include("*.dttlang") })
+}
+
 androidComponents {
-    // Only the phone app talks to the camera; the live package carries no voice.
+    // Only the phone app talks to the camera; the live package carries nothing for it.
     onVariants(selector().withFlavor("app" to "full")) { v ->
-        v.sources.assets?.addGeneratedSourceDirectory(speedcamVoice, SpeedcamVoiceAssets::out)
+        v.sources.assets?.addGeneratedSourceDirectory(speedcamVoice, CarriedAssets::out)
+        v.sources.assets?.addGeneratedSourceDirectory(screenLanguages, CarriedAssets::out)
     }
     // The live package never loads dtt-core or MapLibre (it draws decoded video only), so it ships
     // no native libraries; and its code is the full app's, so the full flavour's unit tests cover it.

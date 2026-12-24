@@ -2,11 +2,15 @@
 //!
 //! The English text in the code is the key: `tr("PHOTO")`, `trf("Card {0}%", &[&62])`,
 //! `trn(n, "{0} try left", "{0} tries left", &[])`. The translations, and where on the screen
-//! each text goes, are in `i18n/*.txt`; build.rs turns them into tables and pre-renders just
-//! the characters each style needs. A text without a translation stays English.
+//! each text goes, are in `i18n/*.txt`; build.rs turns them into one pack for each language,
+//! with just the characters each style needs ([`crate::pack`]). A text without a translation
+//! stays English.
 //!
-//! Only English is in the binary as it is used. [`set`] inflates the chosen language's texts and
-//! glyphs ([`crate::pack`]); if that fails the screens are in English.
+//! Only English is in the camera's binary. The phone sends the pack of the language the owner
+//! picks, camweb keeps it in one file, and [`set`] uses that ([`keep_in`]); without it, or with a
+//! damaged one, the screens are in English. The pack may be from another version than this
+//! firmware: it is searched by a hash of the English text, and a text it does not have, or that
+//! now shows in another place, stays English until the phone sends the newer pack.
 //!
 //! Hindi and Persian need shaping, which the camera cannot do: build.rs shapes their words and
 //! stores each syllable or letter form that comes out as one glyph under a private-use character,
@@ -19,13 +23,12 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::fmt::{Display, Write as _};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::OnceLock;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::assets::PACKS;
-use crate::pack::{Pack, Packed};
+use crate::pack::{self, Pack, Reader};
 
 /// A language of the camera's screens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -42,39 +45,67 @@ pub enum Lang {
     Fa,
 }
 
-/// One language's texts, in the order of `KEYS`: text `i` ends at `ends[i]`, where the next one
-/// starts; it is empty when there is no translation.
-struct Table {
+/// One language's texts: text `i` of `KEYS` is at `at[i]`, nowhere when the pack has none.
+#[derive(Debug)]
+pub struct Table {
+    /// The language's own name.
+    name: String,
     text: String,
-    ends: Vec<u16>,
+    at: Vec<(u32, u16)>,
 }
 
+/// The most bytes one text of a pack may have (the longest has about 200).
+const MAX_TEXT: usize = 600;
+
 impl Table {
-    /// Inflates and checks a language's texts; `None` when anything in them is wrong.
-    fn load(packed: &Packed) -> Option<Table> {
-        let (ends, text) = packed.inflate()?;
-        let (ends, _) = ends.as_chunks();
-        let t = Table {
-            text: String::from_utf8(text).ok()?,
-            ends: ends.iter().map(|e| u16::from_le_bytes(*e)).collect(),
+    /// Checks a pack's texts and finds the ones this firmware uses; `None` when anything in
+    /// them is wrong.
+    pub(crate) fn load(part: &[u8]) -> Option<Table> {
+        let mut r = Reader(part);
+        let len = r.u16()?;
+        let name = r.slice(len.into())?;
+        let n = usize::from(r.u16()?);
+        let list = r.slice(n * 8)?;
+        let text = std::str::from_utf8(r.0).ok()?;
+        let mut t = Table {
+            name: std::str::from_utf8(name).ok()?.into(),
+            text: String::new(),
+            at: vec![(0, 0); KEYS.len()],
         };
-        let ok = t.ends.len() == KEYS.len() && (0..KEYS.len()).all(|i| t.get(i).is_some());
-        ok.then_some(t)
+        let shown = |s: &str| s.len() <= MAX_TEXT && !s.contains(char::is_control);
+        if t.name.is_empty() || !shown(&t.name) {
+            return None;
+        }
+        let mut from = 0;
+        for e in list.as_chunks::<8>().0 {
+            let key = u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
+            let check = u16::from_le_bytes([e[4], e[5]]);
+            let len = u16::from_le_bytes([e[6], e[7]]);
+            let s = text.get(from..from + usize::from(len))?;
+            from += s.len();
+            if !shown(s) {
+                return None;
+            }
+            if let Ok(i) = KEYS.binary_search(&key)
+                && CHECKS[i] == check
+            {
+                t.at[i] = (t.text.len() as u32, len);
+                t.text.push_str(s);
+            }
+        }
+        t.text.shrink_to_fit();
+        (from == text.len()).then_some(t)
+    }
+
+    /// How many of this firmware's texts it does not have.
+    fn missing(&self) -> usize {
+        self.at.iter().filter(|a| a.1 == 0).count()
     }
 
     fn get(&self, i: usize) -> Option<&str> {
-        let from = i.checked_sub(1).map_or(0, |i| self.ends[i]);
-        self.text.get(from.into()..self.ends[i].into())
+        let (from, len) = (self.at[i].0 as usize, usize::from(self.at[i].1));
+        self.text.get(from..from + len).filter(|s| !s.is_empty())
     }
-}
-
-/// The texts of the languages used since the start (8 to 16 KB each). They stay: a `&'static
-/// str` from [`tr`] may be anywhere on the screen.
-static TABLES: [OnceLock<Option<Table>>; 7] = [const { OnceLock::new() }; 7];
-
-fn table(lang: Lang) -> Option<&'static Table> {
-    let i = (lang as usize).checked_sub(1)?;
-    TABLES[i].get_or_init(|| Table::load(&TEXTS[i])).as_ref()
 }
 
 /// How much room a text has at a place on the screen, and the styles to try there, the wanted
@@ -109,8 +140,18 @@ impl Lang {
         CODES[self as usize]
     }
 
-    /// Its own name (Hindi's and Persian's are shaped glyphs, for the screen only).
+    /// Its English name.
     pub fn name(self) -> &'static str {
+        const NAMES: [&str; 8] = [
+            "English",
+            "Hindi",
+            "Spanish",
+            "Portuguese",
+            "Russian",
+            "Turkish",
+            "Polish",
+            "Persian",
+        ];
         NAMES[self as usize]
     }
 
@@ -134,34 +175,158 @@ impl<'de> Deserialize<'de> for Lang {
     }
 }
 
-thread_local! {
-    static LANG: Cell<Lang> = const { Cell::new(Lang::En) };
-    static PACK: RefCell<Option<Rc<Pack>>> = const { RefCell::new(None) };
+/// The pack that is there to use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Offer {
+    /// Its language.
+    pub lang: Lang,
+    /// Its checksum.
+    pub id: u32,
+    /// How many of this firmware's texts it does not have: with any, a newer one is wanted.
+    pub missing: usize,
 }
 
-/// Sets the language of the texts from now on. Returns whether it is in use: when its data does
-/// not inflate, the texts are English.
+/// Where packs come from.
+enum Source {
+    /// The camera: the one file camweb keeps.
+    File(PathBuf),
+    /// Tests and the simulator: all of this build's.
+    #[cfg(any(test, feature = "sim"))]
+    Build,
+    /// None (English only).
+    #[cfg(not(any(test, feature = "sim")))]
+    Nowhere,
+}
+
+#[cfg(any(test, feature = "sim"))]
+const START: Source = Source::Build;
+#[cfg(not(any(test, feature = "sim")))]
+const START: Source = Source::Nowhere;
+
+/// Why [`reload`] offers nothing when no phone sent a pack.
+pub const NO_FILE: &str = "no file";
+
+/// The most different packs whose texts are kept, as they are never freed ([`TABLES`]).
+const MAX_TABLES: usize = 32;
+
+thread_local! {
+    static SOURCE: RefCell<Source> = const { RefCell::new(START) };
+    static OFFER: Cell<Option<Offer>> = const { Cell::new(None) };
+    static LANG: Cell<Lang> = const { Cell::new(Lang::En) };
+    static TEXTS: Cell<Option<&'static Table>> = const { Cell::new(None) };
+    static PACK: RefCell<Option<Rc<Pack>>> = const { RefCell::new(None) };
+    /// The texts of the packs used since the start, by checksum (15 to 35 KB each). They stay:
+    /// a `&'static str` from [`tr`] may be anywhere on the screen.
+    static TABLES: RefCell<Vec<(u32, &'static Table)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Takes packs from the file `path` from now on; [`reload`] reads it.
+pub fn keep_in(path: &Path) {
+    SOURCE.set(Source::File(path.into()));
+    OFFER.set(None);
+}
+
+/// The pack file: the one there is, or this build's for `lang`.
+fn file(lang: Lang) -> Option<Cow<'static, [u8]>> {
+    SOURCE.with_borrow(|s| match s {
+        Source::File(p) => crate::startpic::read_regular(p, pack::MAX_FILE).map(Cow::Owned),
+        #[cfg(any(test, feature = "sim"))]
+        Source::Build => {
+            let i = (lang as usize).checked_sub(1)?;
+            Some(Cow::Borrowed(crate::assets::PACKS[i]))
+        }
+        #[cfg(not(any(test, feature = "sim")))]
+        Source::Nowhere => {
+            let _ = lang;
+            None
+        }
+    })
+}
+
+/// Reads the pack file again, after camweb wrote it and at the start: what it offers, or why
+/// nothing. `lang`, the language of the settings, is put to use if the file is for it.
+pub fn reload(lang: Lang) -> Result<Offer, &'static str> {
+    OFFER.set(None);
+    let (header, table, glyphs) = pack::open(&file(lang).ok_or(NO_FILE)?)?;
+    OFFER.set(Some(Offer {
+        lang: header.lang,
+        id: header.id,
+        missing: table.missing(),
+    }));
+    if header.lang == lang {
+        // The old glyphs go first: the heap should not hold them twice for long.
+        set(Lang::En);
+        use_pack(header, table, glyphs);
+    }
+    OFFER.get().ok_or("no pack")
+}
+
+/// The pack that is there, if any.
+pub fn offer() -> Option<Offer> {
+    OFFER.get()
+}
+
+/// Whether [`set`] can be expected to work.
+pub fn has(lang: Lang) -> bool {
+    SOURCE.with_borrow(|s| match s {
+        #[cfg(any(test, feature = "sim"))]
+        Source::Build => true,
+        _ => lang == Lang::En || OFFER.get().is_some_and(|o| o.lang == lang),
+    })
+}
+
+/// Sets the language of the texts from now on. Returns whether it is in use: without a good pack
+/// for it the texts are English.
 pub fn set(lang: Lang) -> bool {
     if lang == self::lang() {
         return true;
     }
-    switch(lang, || Pack::load(&PACKS[(lang as usize).checked_sub(1)?]))
-}
-
-fn switch(lang: Lang, load: impl FnOnce() -> Option<Pack>) -> bool {
     // The old glyphs go first: the heap never holds two languages'.
     LANG.set(Lang::En);
+    TEXTS.set(None);
     PACK.set(None);
     if lang == Lang::En {
         return true;
     }
-    let pack = table(lang).and_then(|_| load());
-    let ok = pack.is_some();
-    if ok {
-        PACK.set(pack.map(Rc::new));
-        LANG.set(lang);
+    let Some(Ok((header, table, glyphs))) = file(lang).map(|f| pack::open(&f)) else {
+        return false;
+    };
+    header.lang == lang && use_pack(header, table, glyphs)
+}
+
+fn use_pack(header: pack::Header, table: Table, glyphs: Pack) -> bool {
+    let offer = Offer {
+        lang: header.lang,
+        id: header.id,
+        missing: table.missing(),
+    };
+    let kept = TABLES.with_borrow_mut(|all| {
+        if let Some((_, t)) = all.iter().find(|t| t.0 == header.id) {
+            return Some(*t);
+        }
+        (all.len() < MAX_TABLES).then(|| {
+            let t: &'static Table = Box::leak(Box::new(table));
+            all.push((header.id, t));
+            t
+        })
+    });
+    if kept.is_none() {
+        return false;
     }
-    ok
+    OFFER.set(Some(offer));
+    TEXTS.set(kept);
+    PACK.set(Some(Rc::new(glyphs)));
+    LANG.set(header.lang);
+    true
+}
+
+/// The language's own name while it is in use (Hindi's and Persian's are shaped glyphs, for the
+/// screen only), else its English one, which can be written in every language.
+pub fn name(lang: Lang) -> &'static str {
+    TEXTS
+        .get()
+        .filter(|_| lang == self::lang())
+        .map_or(lang.name(), |t| &t.name)
 }
 
 /// The glyphs of the language in use (`None` for English).
@@ -190,9 +355,7 @@ fn hash(parts: &[&str]) -> u32 {
 }
 
 fn lookup(h: u32) -> Option<&'static str> {
-    let t = table(lang())?;
-    let i = KEYS.binary_search(&h).ok()?;
-    t.get(i).filter(|s| !s.is_empty())
+    TEXTS.get()?.get(KEYS.binary_search(&h).ok()?)
 }
 
 /// `text` in the user's language. Where one English word needs two translations, the key says

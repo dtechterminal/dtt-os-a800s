@@ -297,5 +297,6 @@
  "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright": "© مشارکت‌کنندگان OpenStreetMap، منتشرشده با مجوز Open Database Licence (ODbL) 1.0، openstreetmap.org/copyright",
  "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.": "© مشارکت‌کنندگان OpenStreetMap، منتشرشده با مجوز Open Database Licence (ODbL) 1.0، openstreetmap.org/copyright. فهرست‌های هر کشور پایگاه داده‌ای است که از آن ساخته شده و همان مجوز را دارد.",
  "For the camera's map screen and for routes": "برای صفحهٔ نقشهٔ دوربین و برای مسیرها",
- "Route guidance and offline maps": "راهنمایی مسیر و نقشهٔ آفلاین"
+ "Route guidance and offline maps": "راهنمایی مسیر و نقشهٔ آفلاین",
+ "Sending {0} to the camera…": "در حال فرستادن {0} به دوربین…"
 }

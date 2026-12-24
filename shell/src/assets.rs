@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use crate::pack::{Pack, Packed};
+use crate::pack::Pack;
 
 /// One pre-rendered glyph: an 8-bit coverage bitmap, run-length coded (`build.rs`
 /// `rle_encode`), placed relative to the pen position on the baseline.

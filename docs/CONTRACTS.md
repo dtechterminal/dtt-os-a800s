@@ -132,8 +132,8 @@ Unix stream sockets under `/tmp`, mode 0600, one command per line (at most 256 b
 | Panel | 896×512 GOP overlay `/dev/fb0`, ARGB4444 by default, two pages by panning | shell |
 | Rear picture-in-picture | *(Two dots)* `x=586 y=326 w=284 h=160` on the panel for `video front+rear` (Live view while moving), `x=586 y=162 w=284 h=160` for `video front+rear-high` (Live view while stopped, above the key row); `video rear` shows the rear camera full screen (Aim). recorderd places the rear video window there; shell draws a 2 px frame round it and a see-through `REAR` label inside, only after recorderd answered `ok` | shell, recorderd |
 | Keys | `soc:adc-keys` evdev device (`/dev/input/event0`); four soft keys under the screen, left to right `k1`=139 (KEY_MENU), `k2`=103 (KEY_UP), `k3`=108 (KEY_DOWN), `k4`=28 (KEY_ENTER), and power = 116 (KEY_POWER; the stock UI powers off on it). Bench injection: `echo <code> 255 > /sys/devices/soc0/soc/soc:adc-keys/virtual_input` (0 release, 1 press, 2 long, 255 press and release). docs/CAMERA-ISSUES.md U3 | shell, powerd |
-| shell settings | `/data/shell.json`: `driving_view` (`live`/`speed`/`clock`/`off`; the old `full`/`minimal` read as `live`/`speed`), `driving_keys` (`hidden`, default: no key labels while moving; `shown`: the key row on the driving views, SAVE on every key), `language` (`en`, default, `hi`, `es`, `pt`, `ru`, `tr`, `pl`, `fa`; anything else reads as `en`), `screen_off_s`, `speed_unit`, `forget_all_hold` (S10, off), `forget_all_key`, `keymap`, `backlight`. Only the shell writes it | shell |
-| shell socket | `/run/dtt/shell.sock` (`shell run --socket`, from `dtt-ui`; default `/tmp/shell.sock`), mode 0660, group `dtt-ctl`: one line in, one JSON line back. `settings` → `{"ok":true,"values":{"driving_view":"live","driving_keys":"hidden","language":"en"}}`; `setting <id> <value>` for those three ids → `{"ok":true}` (saved to `/data/shell.json` and on the screen at once) or `{"ok":false,"error":"unknown_setting"\|"invalid_value"\|"internal","message":…}` with nothing changed. camweb forwards API.md §10.1's group `Camera screen` here (`-shell-socket`) | shell, camweb |
+| shell settings | `/data/shell.json`: `driving_view` (`live`/`speed`/`clock`/`off`; the old `full`/`minimal` read as `live`/`speed`), `driving_keys` (`hidden`, default: no key labels while moving; `shown`: the key row on the driving views, SAVE on every key), `language` (`en`, default, `hi`, `es`, `pt`, `ru`, `tr`, `pl`, `fa`; anything else reads as `en`; without its pack the screen is in English), `screen_off_s`, `speed_unit`, `forget_all_hold` (S10, off), `forget_all_key`, `keymap`, `backlight`. Only the shell writes it | shell |
+| shell socket | `/run/dtt/shell.sock` (`shell run --socket`, from `dtt-ui`; default `/tmp/shell.sock`), mode 0660, group `dtt-ctl`: one line in, one JSON line back. `settings` → `{"ok":true,"values":{"driving_view":"live","driving_keys":"hidden","language":"en"}}`; `language-pack` → `{"ok":true,"styles":"b2d03a11","language":"hi"\|null,"id":"…"\|null,"missing":0}` and `language-pack reload` (reads the file again; `bad_language_pack` with the reason in `message` when it is of no use): "Language packs"; `setting <id> <value>` for those three ids → `{"ok":true}` (saved to `/data/shell.json` and on the screen at once) or `{"ok":false,"error":"unknown_setting"\|"invalid_value"\|"no_language_pack"\|"internal","message":…}` with nothing changed. camweb forwards API.md §10.1's group `Camera screen` here (`-shell-socket`) | shell, camweb |
 
 ## Start picture
 
@@ -143,6 +143,17 @@ Unix stream sockets under `/tmp`, mode 0600, one command per line (at most 256 b
 | Format | `DTTPIC01` + u16 LE width 896 + u16 LE height 512 + u32 LE CRC-32 (IEEE) of the pixels + 4 zero bytes, then 688,128 bytes: rows from the top, 4 bits per colour, two pixels in three bytes `R0G0 B0R1 G1B1` (first named in the high nibble). 688,148 bytes in all | app (`StartPictureFile.kt`), camweb (`v1/startpic.rs`), shell (`startpic.rs`) |
 | Shape | The panel shows 896×512 stretched over 854×480 pixels: crop the photo at 854:480, then scale to 896×512 | app, shell |
 | Test picture | Pixel (x, y) = R `x/56`, G `y/32`, B `(x+y) mod 16` (integers): CRC-32 `085a965d`; tested on all three sides | app, camweb, shell |
+
+## Language packs
+
+The screens' English is in the firmware; each other language is one pack, carried by the app.
+
+| Identifier | Value | Used by |
+|---|---|---|
+| Pack file on the camera | `/data/camweb/language.dttlang` (0600), one language at a time, written whole and atomically by camweb (API.md §10.8), read by the shell at its start and on `language-pack reload`; missing or bad: English. Removed by the factory reset | app, camweb, shell |
+| Packs in the app | Assets `screen/<lang>.dttlang` (`hi`, `es`, `pt`, `ru`, `tr`, `pl`, `fa`), copied by the app's build from `shell/packs/`; made by `shell-sim --language-packs shell/packs` | shell, app |
+| Format | Little endian: `DTTLNG01`; at 8 the language code, zero-padded to 4; at 12 u32 `styles`, a hash of the text styles it is made for (name, font file, size, axes and the characters each has in the firmware), shown as 8 hex digits; at 16, 20 and 24 u32 inflated sizes of the texts, the glyph tables and the bitmaps; at 28 u32 CRC-32 (IEEE) of the whole file but these 4 bytes, the pack's id; from 32 one zlib stream of the three parts. At most 384 KiB; parts at most 96 KiB, 128 KiB and 1 MiB | app (`LanguagePack.kt`: the header), camweb (`v1/language.rs`: the header), shell (`pack.rs`: all) |
+| Texts | By the hash of their English, with a check of the places they show at: a pack of another firmware version serves the texts both have, the rest stay English | shell |
 
 ## Voice prompts (UI-13)
 

@@ -39,22 +39,9 @@ impl StartPicture {
             .then_some(StartPicture { file, crc })
     }
 
-    /// Reads it from `path`: camweb's directory, and the shell is root, so only a regular file
-    /// of the right length is read, without waiting.
+    /// Reads it from `path`.
     pub fn read(path: &Path) -> Option<StartPicture> {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        let f = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-            .ok()?;
-        let m = f.metadata().ok()?;
-        if !m.is_file() || m.len() != FILE_BYTES as u64 {
-            return None;
-        }
-        let mut file = Vec::with_capacity(FILE_BYTES + 1);
-        f.take(FILE_BYTES as u64 + 1).read_to_end(&mut file).ok()?;
-        Self::parse(file)
+        read_regular(path, FILE_BYTES).and_then(Self::parse)
     }
 
     /// Copies the part inside the clip onto the canvas.
@@ -76,6 +63,25 @@ impl StartPicture {
             }
         }
     }
+}
+
+/// Reads a file of camweb's directory, of at most `max` bytes. The shell is root, so only a
+/// regular file is read, without waiting.
+pub(crate) fn read_regular(path: &Path, max: usize) -> Option<Vec<u8>> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let m = f.metadata().ok()?;
+    let len = usize::try_from(m.len()).ok().filter(|n| *n <= max)?;
+    if !m.is_file() {
+        return None;
+    }
+    let mut file = Vec::with_capacity(len + 1);
+    f.take(max as u64 + 1).read_to_end(&mut file).ok()?;
+    (file.len() <= max).then_some(file)
 }
 
 /// CRC-32 (IEEE), a table step a byte.

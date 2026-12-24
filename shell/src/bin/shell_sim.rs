@@ -5,12 +5,14 @@
 //! shell-sim --uboot-logo OUT.jpg
 //! shell-sim --misc-pictures DIR
 //! shell-sim --watermarks DIR
+//! shell-sim --language-packs DIR
 //! shell-sim --dots-gallery DIR
 //! ```
 //!
 //! `--uboot-logo` writes the power-on logo U-Boot shows from MISC (`os/board/a800s/misc/`);
 //! `--misc-pictures` writes it and the update pictures under their MISC file names;
 //! `--watermarks` writes the clip watermark bitmaps (`DIR/dtt`, `DIR/off`);
+//! `--language-packs` writes the packs the app carries (`shell/packs/`, README "Languages");
 //! `--dots-gallery` writes the 19 Two dots boards with their own sample values, as RGBA overlays,
 //! for comparing with the design.
 
@@ -63,6 +65,16 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+    if args.len() == 2 && args[0] == "--language-packs" {
+        let dir = std::path::Path::new(&args[1]);
+        std::fs::create_dir_all(dir).expect("directory");
+        for (l, pack) in shell::i18n::Lang::ALL[1..].iter().zip(shell::assets::PACKS) {
+            let p = dir.join(format!("{}.dttlang", l.code()));
+            std::fs::write(&p, pack).expect("pack");
+            println!("{} {}", p.display(), pack.len());
+        }
+        return ExitCode::SUCCESS;
     }
     if args.len() < 2 {
         eprintln!(

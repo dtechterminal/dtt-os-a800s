@@ -45,8 +45,9 @@ fn languages_match_the_files() {
     for (l, (code, _)) in Lang::ALL.iter().zip(parse::LANGUAGES) {
         assert_eq!(l.code(), code);
         assert_eq!(Lang::from_code(code), Some(*l));
+        assert!(set(*l));
         assert!(
-            text::covers(crate::assets::Font::Line23, l.name()),
+            text::covers(crate::assets::Font::Line23, name(*l)),
             "{code}"
         );
     }
@@ -215,8 +216,8 @@ fn every_text_fits_its_places_in_every_language() {
     );
 }
 
-/// The characters only one language's pack has go with it, and the menu draws every language's
-/// name in all of them.
+/// The characters only one language's pack has go with it, and the menu can draw the name of
+/// the language the camera could change to.
 #[test]
 fn one_language_is_loaded_at_a_time() {
     use crate::assets::Font;
@@ -229,24 +230,95 @@ fn one_language_is_loaded_at_a_time() {
         assert_eq!(pack().is_some(), l != Lang::En);
         last = pack().map_or_else(std::rc::Weak::new, |p| std::rc::Rc::downgrade(&p));
         assert_eq!(has("Телефон Анны"), l == Lang::Ru, "{l:?}");
-        assert!(has("José, Łukasz, Işıl"), "{l:?}");
+        assert_eq!(has("José, Łukasz, Işıl"), l != Lang::En, "{l:?}");
         for n in Lang::ALL {
-            assert!(text::covers(Font::Line23, n.name()), "{l:?}: {n:?}");
+            assert!(text::covers(Font::Line23, name(n)), "{l:?}: {n:?}");
         }
     }
 }
 
+/// Without the sim's packs, as on the camera: one file, which may be missing, damaged, for
+/// another language, or from another version.
 #[test]
-fn a_language_that_does_not_inflate_is_english() {
-    set(Lang::Ru);
-    let bad = Packed {
-        z: &[0x78, 0xda, 1, 2, 3],
-        ..PACKS[0]
+fn the_camera_has_one_pack_in_a_file() {
+    use crate::assets::{PACKS, STYLES};
+    use crate::pack::{build, parts};
+    let dir = std::env::temp_dir().join(format!("shell-pack-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("language.dttlang");
+    keep_in(&file);
+    assert_eq!(reload(Lang::Ru), Err(NO_FILE));
+    assert!(has(Lang::En) && !has(Lang::Ru) && !set(Lang::Ru));
+    assert_eq!((lang(), tr("PHOTO"), offer()), (Lang::En, "PHOTO", None));
+
+    let ru = PACKS[Lang::Ru as usize - 1];
+    std::fs::write(&file, ru).unwrap();
+    let o = reload(Lang::Ru).unwrap();
+    assert_eq!((o.lang, o.missing, lang()), (Lang::Ru, 0, Lang::Ru));
+    assert_eq!((tr("PHOTO"), name(Lang::Ru)), ("ФОТО", "Русский"));
+    assert!(!has(Lang::Hi) && !set(Lang::Hi));
+    assert_eq!((lang(), name(Lang::Ru)), (Lang::En, "Russian"));
+
+    // Another language's pack replaces the file: what is on the screen stays until the change.
+    assert!(set(Lang::Ru));
+    std::fs::write(&file, PACKS[Lang::Hi as usize - 1]).unwrap();
+    assert_eq!(reload(Lang::Ru).map(|o| o.lang), Ok(Lang::Hi));
+    assert_eq!((lang(), tr("PHOTO")), (Lang::Ru, "ФОТО"));
+    assert!(set(Lang::Hi) && tr("PHOTO") != "PHOTO" && !has(Lang::Ru));
+
+    // A damaged one is no pack at all.
+    std::fs::write(&file, &ru[..ru.len() - 9]).unwrap();
+    assert_eq!(reload(Lang::Hi), Err("checksum"));
+    assert!(offer().is_none() && set(Lang::En) && !set(Lang::Hi));
+
+    // From another version: one text it does not have, one that shows elsewhere now.
+    let [texts, tables, bits] = parts(ru);
+    let list = 2 + usize::from(u16::from_le_bytes([texts[0], texts[1]])) + 2;
+    let at = |key: &str| {
+        let i = KEYS.binary_search(&hash(&[key])).unwrap();
+        list + i * 8
     };
-    assert!(!switch(Lang::Hi, || Pack::load(&bad)));
-    assert_eq!((lang(), tr("PHOTO")), (Lang::En, "PHOTO"));
-    assert!(pack().is_none() && Table::load(&bad).is_none());
-    assert!(set(Lang::Hi) && tr("PHOTO") != "PHOTO");
+    let mut other = texts.clone();
+    let gone = u32::from_le_bytes(other[at("PHOTO")..][..4].try_into().unwrap());
+    other[at("PHOTO")..][..4].copy_from_slice(&(gone ^ 1).to_le_bytes());
+    other[at("STOP") + 4] ^= 1;
+    std::fs::write(&file, build("ru", STYLES, [&other, &tables, &bits])).unwrap();
+    assert_eq!(reload(Lang::Ru).map(|o| o.missing), Ok(2));
+    assert_eq!((tr("PHOTO"), tr("STOP")), ("PHOTO", "STOP"));
+    assert_eq!(tr("STOP@lap"), "СТОП");
+
+    // For other text styles, not a file, or too long a text: English.
+    std::fs::write(&file, build("ru", STYLES + 1, [&texts, &tables, &bits])).unwrap();
+    assert_eq!(reload(Lang::Ru), Err("version"));
+    let mut bad = 7u16.to_le_bytes().to_vec();
+    bad.extend("Русский".bytes().take(7));
+    assert!(Table::load(&bad).is_none() && Table::load(&[]).is_none());
+    let long = |n: u16| {
+        let mut t = vec![2, 0, b'R', b'u', 1, 0, 1, 2, 3, 4, 5, 6];
+        t.extend(n.to_le_bytes());
+        t.extend(vec![b'x'; n.into()]);
+        t
+    };
+    assert!(Table::load(&long(MAX_TEXT as u16)).is_some());
+    assert!(Table::load(&long(MAX_TEXT as u16 + 1)).is_none());
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", &file).unwrap();
+    assert_eq!(reload(Lang::Ru), Err(NO_FILE));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `shell/packs/` (the app's copies) are this build's: `shell-sim --language-packs shell/packs`.
+/// The bitmaps may differ in a rounding between two kinds of computers, the rest may not.
+#[test]
+fn the_apps_packs_are_up_to_date() {
+    for (p, l) in crate::assets::PACKS.iter().zip(&Lang::ALL[1..]) {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/packs");
+        let kept = std::fs::read(format!("{dir}/{}.dttlang", l.code())).unwrap_or_default();
+        let (h, table, _) = pack::open(&kept).unwrap_or_else(|e| panic!("{l:?}: {e}"));
+        assert_eq!((h.lang, table.missing()), (*l, 0));
+        let same = pack::parts(p)[0] == pack::parts(&kept)[0];
+        assert!(same, "{l:?}: run shell-sim --language-packs shell/packs");
+    }
 }
 
 #[test]

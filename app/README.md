@@ -923,6 +923,15 @@ says since when the first reason has held; Android 17 also the total time per re
 job's life (`getPendingJobReasonStats`, API 37). Android 10–13: only WorkManager's state and next
 run time. Neither history nor totals survive a reboot.
 
+## The camera screen's language
+
+The camera's software has English for its own screen. The app carries the other seven languages
+(`assets/screen/<lang>.dttlang`, 624 KB, full flavour only: the `screenLanguageAssets` task copies
+them from `shell/packs/`) and sends the one picked in *Settings › Camera screen* before it changes
+the setting (`data/ScreenLanguages.kt`, docs/API.md §10.8). On connecting it sends the pack again by
+itself when the camera's language has none, or one that lacks some of its texts, as after an update
+of the camera. Bringing back the settings after a factory reset sends it too.
+
 ## Card space, start picture, settings kept on the phone
 
 **Card space** (Settings › Recording; `ui/settings/CardSpaceScreen.kt`, rules in `camera/logic/CardSpace.kt`)

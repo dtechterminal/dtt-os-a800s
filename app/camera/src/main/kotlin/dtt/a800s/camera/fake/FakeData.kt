@@ -12,6 +12,7 @@ import dtt.a800s.camera.SettingType
 import dtt.a800s.camera.logic.ClipNames
 import dtt.a800s.camera.logic.Trips
 import dtt.a800s.camera.logic.fmt
+import dtt.a800s.i18n.I18n
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDateTime
@@ -45,6 +46,8 @@ object FakeSettingIds {
     const val DRIVING_VIEW = "driving_view"
     /** "hidden" (default): no button labels on the camera's screen while moving; "shown": every button reads SAVE. */
     const val DRIVING_KEYS = "driving_keys"
+    /** Other than "en" it needs the language's pack on the camera ([dtt.a800s.camera.CameraRepository.setScreenLanguage]). */
+    const val LANGUAGE = "language"
     const val SPEED_UNIT = "SpeedUnit"
     const val VOICE_MODE = "voice.mode"
     const val VOICE_VOLUME = "voice.volume"
@@ -326,6 +329,9 @@ class FakeData(val now: Instant, val zone: ZoneId) {
         SettingSpec(FakeSettingIds.DRIVING_KEYS, "Camera screen", "Buttons while driving",
             "Show the button labels on the camera's screen while the car moves. While moving, every button saves the moment.",
             SettingType.ENUM, listOf(SettingOption("hidden", "Hidden"), SettingOption("shown", "Shown")), apply = ApplyMode.LIVE),
+        SettingSpec(FakeSettingIds.LANGUAGE, "Camera screen", "Language of the camera's screen",
+            "The menus and messages on the camera's own screen. Clips and photos do not change.",
+            SettingType.ENUM, I18n.LANGUAGES.map { (code, name) -> SettingOption(code, name) }, apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.SCREEN_TIMEOUT, "Camera screen", "Camera screen timeout", "Any button wakes it", SettingType.ENUM,
             listOf(SettingOption("30", "30 s"), SettingOption("60", "1 min"), SettingOption("300", "5 min"), SettingOption("0", "Never")), apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.VOICE_MODE, "Voice", "Voice prompts", "Spoken by the camera's own speaker, never the phone or car", SettingType.ENUM,
@@ -373,6 +379,7 @@ class FakeData(val now: Instant, val zone: ZoneId) {
         FakeSettingIds.SCREEN_TIMEOUT to "60",
         FakeSettingIds.DRIVING_VIEW to "live",
         FakeSettingIds.DRIVING_KEYS to "hidden",
+        FakeSettingIds.LANGUAGE to "en",
         FakeSettingIds.VOICE_MODE to "important",
         FakeSettingIds.VOICE_VOLUME to "7",
         FakeSettingIds.WATERMARK to "ON",

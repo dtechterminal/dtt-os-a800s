@@ -32,6 +32,8 @@ enum class Feature(val wire: String) {
     CLIP_INDEX("clip_index"),
     /** The owner's picture while the camera starts (`/api/v1/start-picture`). */
     START_PICTURE("start_picture"),
+    /** The language pack of the camera's own screen (`/api/v1/screen/language`). */
+    SCREEN_LANGUAGE("screen_language"),
     /** API §20: offline maps and a route on the camera's screen (`/api/v1/nav`). */
     NAV("nav");
 
@@ -556,6 +558,13 @@ data class VoiceStatus(
 
 /** `GET /api/v1/start-picture` (API §10.7). [id]: the owner's picture ([dtt.a800s.camera.logic.StartPictureFile.id]); null: the DTT OS start screen. */
 data class StartPicture(val id: String?)
+
+/**
+ * `GET /api/v1/screen/language` (API §10.8): the pack that is on the camera, if any. [styles]: what
+ * a pack must be made for ([dtt.a800s.camera.logic.LanguagePackRef.styles]; null: any); [id]: that
+ * pack's; [missing]: how many of the camera's texts it does not have, which show in English.
+ */
+data class ScreenLanguage(val styles: String?, val language: String?, val id: String?, val missing: Int)
 
 /** One source of a speed-camera list, as the phone credits it (`dtt-speedcams` document, `sources`). */
 data class SpeedcamSource(

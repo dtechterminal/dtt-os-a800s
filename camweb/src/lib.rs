@@ -108,6 +108,9 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
         ("", false) => v1::screen::Link::Socket(PathBuf::from(v1::screen::SHELL_SOCKET)),
         (p, _) => v1::screen::Link::Socket(PathBuf::from(p)),
     };
+    if matches!(v.screen, v1::screen::Link::Off) {
+        v.features.retain(|f| *f != "screen_language");
+    }
     v.netd_socket = match (cfg.netd_socket.as_str(), cfg.mock) {
         (_, true) | ("none", _) => None,
         ("", false) => Some(PathBuf::from(hotspot::NETD_SOCKET)),

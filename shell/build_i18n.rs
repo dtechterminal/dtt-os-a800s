@@ -1,6 +1,6 @@
 // The translated texts (part of build.rs, README "Languages"): reads `i18n/*.txt`, writes the
-// tables `src/i18n.rs` includes (`$OUT_DIR/texts.rs`, and each language's texts deflated), and
-// says which characters every text style needs for each language.
+// tables `src/i18n.rs` includes (`$OUT_DIR/texts.rs`) and each language's pack
+// (`$OUT_DIR/<code>.dttlang`), and says which characters every text style needs for each language.
 //
 // Hindi and Persian are shaped here, word by word: every syllable or letter form that comes out
 // gets one character of the private-use area, and one glyph per style it shows in. Their widths
@@ -24,12 +24,12 @@ const FA_WORDS: u32 = 0xec00;
 const END_WORDS: u32 = 0xf900;
 
 /// Styles that show names from outside the camera (phones, networks; `views::name` and the
-/// sanitised texts): they get whole alphabets, not just the texts' letters: the Latin ones in
-/// every language, the Russian one in Russian.
+/// sanitised texts): every pack has whole alphabets for them, not just the texts' letters: the
+/// Latin ones, and the Russian one in Russian.
 const NAME_STYLES: &[&str] = &["Lead40", "Line26", "Line23"];
 /// Polish and Turkish letters outside Latin-1.
 const LATIN_EXT: &str = "ĄąĆćĘęĞğİıŁłŃńŚśŞşŹźŻż";
-/// The style of the language names in the menu.
+/// The style of a language's own name in the menu.
 const LANGUAGE_STYLE: &str = "Line23";
 
 /// One instance of the typefaces: size in pixels, axes, and tabular digits.
@@ -99,19 +99,34 @@ pub struct Built {
     advances: HashMap<(&'static str, Source), f32>,
 }
 
-/// Writes `head` and `body` deflated as one zlib stream (its checksum guards them) into
-/// `out`/`file`, and returns the `Packed` item for it (`src/pack.rs`).
-pub fn packed(out: &Path, file: &str, head: &[u8], body: &[u8]) -> String {
+/// Writes language `lang`'s pack into `out` (format: `src/pack.rs`): its texts, its glyph tables
+/// and its bitmaps, for the text styles `styles` stands for.
+pub fn write_pack(out: &Path, lang: usize, styles: u32, parts: [&[u8]; 3]) {
     use std::io::Write as _;
+    let code = LANGUAGES[lang].0;
+    let mut f = b"DTTLNG01".to_vec();
+    f.extend(code.as_bytes());
+    f.resize(12, 0);
+    f.extend(styles.to_le_bytes());
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
-    z.write_all(head).unwrap();
-    z.write_all(body).unwrap();
-    std::fs::write(out.join(file), z.finish().unwrap()).unwrap();
-    format!(
-        "    Packed {{ z: include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{file}\")), head: {}, body: {} }},\n",
-        head.len(),
-        body.len()
-    )
+    for p in parts {
+        f.extend(u32::try_from(p.len()).unwrap().to_le_bytes());
+        z.write_all(p).unwrap();
+    }
+    let z = z.finish().unwrap();
+    let mut crc = flate2::Crc::new();
+    crc.update(&f);
+    crc.update(&z);
+    f.extend(crc.sum().to_le_bytes());
+    f.extend(z);
+    std::fs::write(out.join(format!("{code}.dttlang")), f).unwrap();
+}
+
+/// FNV-1a, as `src/i18n.rs` has it.
+pub fn hash(s: &str) -> u32 {
+    s.bytes().fold(0x811c_9dc5u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
 }
 
 fn is_word(c: char) -> bool {
@@ -262,15 +277,18 @@ impl Built {
         names.extend(('À'..='ÿ').filter(|c| c.is_alphabetic()));
         for s in NAME_STYLES {
             let style = self.style(s).name;
-            self.need.entry((0, style)).or_default().extend(&names);
+            for lang in 1..LANGUAGES.len() {
+                self.need.entry((lang, style)).or_default().extend(&names);
+            }
             let cyrillic = self.need.entry((ru, style)).or_default();
             cyrillic.extend(('А'..='я').chain("Ёё".chars()));
         }
         let style = self.style(LANGUAGE_STYLE).name;
-        for (_, name) in LANGUAGES {
+        for (lang, (_, name)) in LANGUAGES.iter().enumerate().skip(1) {
             let n = self.encode(name);
-            self.need.entry((0, style)).or_default().extend(n.chars());
-            let pairs = self.pairs.entry((0, style)).or_default();
+            let need = self.need.entry((lang, style)).or_default();
+            need.extend(n.chars());
+            let pairs = self.pairs.entry((lang, style)).or_default();
             pairs.extend(n.chars().zip(n.chars().skip(1)));
         }
     }
@@ -440,45 +458,57 @@ impl Built {
             .collect()
     }
 
-    /// `$OUT_DIR/texts.rs`: what `src/i18n.rs` includes; the texts themselves go into `out` as
-    /// `<code>.texts`, deflated: where each text ends (`u16`, little endian), then the texts.
-    pub fn tables(&mut self, out: &Path) -> String {
-        let mut keys: BTreeMap<u32, usize> = BTreeMap::new();
+    /// The texts by the hash of their key, each with a check of where it shows: a pack made when
+    /// the text had other places (so other styles, or less room) does not fit it any more.
+    fn keys(&self) -> BTreeMap<u32, (u16, usize)> {
+        let mut keys: BTreeMap<u32, (u16, usize)> = BTreeMap::new();
         for (i, t) in self.texts.texts.iter().enumerate() {
-            let h = t.key.bytes().fold(0x811c_9dc5u32, |h, b| {
-                (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
-            });
-            if let Some(o) = keys.insert(h, i) {
+            let mut at = String::new();
+            for (name, args) in &t.places {
+                let p = self.texts.place(name).expect("a place");
+                write!(at, "{} {} {:?} {args:?};", p.room, p.lines, p.fonts).unwrap();
+            }
+            if let Some((_, o)) = keys.insert(hash(&t.key), (hash(&at) as u16, i)) {
                 let o = &self.texts.texts[o].key;
                 panic!("i18n: {:?} and {o:?} have the same hash; reword one", t.key);
             }
         }
-        let mut rs = String::from("// Generated by build.rs. Do not edit.\n\n");
-        writeln!(
-            rs,
-            "static KEYS: [u32; {}] = {:?};",
-            keys.len(),
-            keys.keys()
-        )
-        .unwrap();
-        rs.push_str("static TEXTS: [Packed; 7] = [\n");
-        for (lang, (code, _)) in LANGUAGES[1..].iter().enumerate() {
-            let mut text = String::new();
-            let mut at: Vec<u8> = Vec::new();
-            for i in keys.values() {
-                if let Some(s) = self.texts.texts[*i].to[lang].clone() {
-                    text += &self.encode(&s);
-                }
-                let end = u16::try_from(text.len()).expect("i18n: over 64 KiB of text");
-                at.extend(end.to_le_bytes());
+        keys
+    }
+
+    /// The texts of language `lang` as its pack has them (`src/i18n.rs` `Table::load` reads it):
+    /// its own name, then how many texts, each one's key, check and length, and the texts.
+    pub fn text_part(&mut self, lang: usize) -> Vec<u8> {
+        let name = self.encode(LANGUAGES[lang].1);
+        let mut out = (name.len() as u16).to_le_bytes().to_vec();
+        out.extend(name.as_bytes());
+        let mut list = Vec::new();
+        for (key, (check, i)) in self.keys() {
+            if let Some(s) = self.texts.texts[i].to[lang - 1].clone() {
+                list.push((key, check, self.encode(&s)));
             }
-            rs += &packed(out, &format!("{code}.texts"), &at, text.as_bytes());
         }
-        rs.push_str("];\n");
+        out.extend(u16::try_from(list.len()).unwrap().to_le_bytes());
+        for (key, check, s) in &list {
+            out.extend(key.to_le_bytes());
+            out.extend(check.to_le_bytes());
+            out.extend(u16::try_from(s.len()).unwrap().to_le_bytes());
+        }
+        out.extend(list.iter().flat_map(|t| t.2.bytes()));
+        out
+    }
+
+    /// `$OUT_DIR/texts.rs`: what `src/i18n.rs` includes.
+    pub fn tables(&self) -> String {
+        let keys = self.keys();
+        let mut rs = String::from("// Generated by build.rs. Do not edit.\n\n");
+        let hashes: Vec<&u32> = keys.keys().collect();
+        let checks: Vec<u16> = keys.values().map(|k| k.0).collect();
+        let n = keys.len();
+        writeln!(rs, "static KEYS: [u32; {n}] = {hashes:?};").unwrap();
+        writeln!(rs, "static CHECKS: [u16; {n}] = {checks:?};").unwrap();
         let codes: Vec<&str> = LANGUAGES.iter().map(|l| l.0).collect();
-        let names: Vec<String> = LANGUAGES.iter().map(|l| self.encode(l.1)).collect();
         writeln!(rs, "static CODES: [&str; 8] = {codes:?};").unwrap();
-        writeln!(rs, "static NAMES: [&str; 8] = {names:?};").unwrap();
         rs.push_str("\n/// The places of the texts (`i18n/places.txt`).\n#[allow(missing_docs)]\n");
         rs.push_str("pub mod places {\n    use super::Place;\n    use crate::assets::Font;\n");
         for p in &self.texts.places {

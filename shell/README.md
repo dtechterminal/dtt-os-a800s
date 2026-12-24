@@ -254,7 +254,8 @@ Everything outside the process is behind two traits, `Display` (frame buffer) an
 | perfd | `/tmp/perfd.sock` (`--perfd`) | `subscribe live` (reconnects quietly every 2 s while perfd is stopped: it runs on demand); `hold shell 30` every 10 s while a Performance screen shows, `release shell` when it closes (the hold is what keeps an on-demand perfd running; it exits 120 s after the last one); when the hold finds no perfd, the supervisor's `{"op":"start","name":"perfd"}` (at most every 10 s) and the hold again every second until it answers; `arm`, `cancel`, `line set`, `lap start\|stop`, `speed reset`, `results 8` | `performance` section, `sample` lines (speed, timer and lap drawn at once on the Live, Test and Laps views; the rest once a second), `performance_result` events (CONTRACTS "perfd socket") |
 | speedcamd | `/tmp/speedcam.sock` (`--speedcam`) | `subscribe` | `speedcam` section {`enabled`, `cameras`, `voice`, `gps`, `alert` {`distance_m`, `type`, `limit_kmh`, `over`} or null, `rest_min`} (CONTRACTS "Speed cameras") |
 | Settings | `/data/shell.json` | read/write (atomic) | below |
-| Shell socket | `/tmp/shell.sock` (`--socket`; the image: `/run/dtt/shell.sock`, mode 0660, group `dtt-ctl`) | serves | `settings` → `{"ok":true,"values":{"driving_view","driving_keys","language"}}`, `setting <id> <value>` → `{"ok":true}` or `{"ok":false,"error":"unknown_setting"\|"invalid_value"\|"internal"}`, saved and on the screen at once (`src/shell/remote.rs`). camweb forwards the app's *Camera screen* settings here, so this file keeps one writer. Polled with the keys and feeds; a client has 200 ms to send its line |
+| Language pack | `/data/camweb/language.dttlang` (`--language-pack`) | read (at start, and when camweb says so) | "Languages"; CONTRACTS "Language packs" |
+| Shell socket | `/tmp/shell.sock` (`--socket`; the image: `/run/dtt/shell.sock`, mode 0660, group `dtt-ctl`) | serves | `settings` → `{"ok":true,"values":{"driving_view","driving_keys","language"}}`, `setting <id> <value>` → `{"ok":true}` or `{"ok":false,"error":"unknown_setting"\|"invalid_value"\|"no_language_pack"\|"internal"}`, saved and on the screen at once (`src/shell/remote.rs`); `language-pack` and `language-pack reload` ("Languages", CONTRACTS "Language packs"). camweb forwards the app's *Camera screen* settings here, so this file keeps one writer. Polled with the keys and feeds; a client has 200 ms to send its line |
 
 **Leaving the screen.** `shell run` clears the overlay (zeros over `/dev/fb0`, both pages: cardv's live view alone) on every way out: an error return, a panic (hook), SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE (in the handler, then the default action) and SIGTERM, SIGINT or SIGHUP (the loop stops, then the process ends by that signal as before). Only SIGKILL leaves the last frame; the next start draws over it. So `dtt-ui` `exec`s the shell (os/README.md "Fail-safe"). Tests: `tests/overlay_exit.rs`.
 
@@ -300,10 +301,12 @@ the app; `en` by default and for a value this version does not know), `screen_of
 
 ## Languages
 
-English, Hindi, Spanish, Brazilian Portuguese, Russian, Turkish, Polish and Persian, the app's
-list: *Device › More › More › Language* (each press the next one) or the setting `language` (shell
-socket, camweb, the app). It applies at once. The boot screen, the watermark and the MISC pictures
-stay as they are.
+The firmware has English. Hindi, Spanish, Brazilian Portuguese, Russian, Turkish, Polish and
+Persian are packs that the app carries; it sends the one the owner picks there (API.md §10.8) and
+then changes the setting `language`. The camera keeps one pack: *Device › More › More › Language*
+goes between English and that one, or says that the others are in the app. A change applies at
+once. Without a good pack the screen is in English, whatever the setting says. The boot screen, the
+watermark and the MISC pictures stay as they are.
 
 **In code** the English text is the key (`src/i18n.rs`):
 
@@ -332,13 +335,20 @@ there, the wanted one first: a translation that does not fit takes the next, sma
 in the files shows in English, and `cargo test -p shell` fails on it. The tests check that every
 text has every language, the same values and the right plural forms, that it fits its places, and
 that every screen of both simulator scripts, in every language, has all its characters, shortens
-nothing and lays no text over another. See one with
+nothing and lays no text over another. The simulator and the tests have all languages built in.
+
+**After any change of a text, a place or a text style** make the packs again and commit them:
+`cargo run -p shell --bin shell-sim --features sim -- --language-packs shell/packs` (a test fails
+while their texts are old). The app's build copies them from there.
+
+See a language with
 `shell-sim SCRIPT OUTDIR --settings '{"language":"ru"}'`; a few are in [`screens/languages/`](screens/languages/).
 
-**Characters.** build.rs renders for each style just the characters its texts need, plus whole
-alphabets in the styles that show names (`build_i18n.rs`): the Latin ones (Latin-1, Polish and
-Turkish letters) in every language, the Russian one only while the language is Russian; in another
-language a Cyrillic letter in a phone's name shows as `?`. So a value
+**Characters.** build.rs renders for each style just the characters its texts need
+(`build_i18n.rs`). The firmware has those of the English texts and the letters `places.txt` and the
+styles ask for; a pack has all the others of its language, with the accented Latin letters and, for
+Russian, the Russian alphabet in the styles that show names. A letter that neither has shows as `?`
+in a value (a phone's name); a text with one stays English. So a value
 that is not an example's kind (letters where the example has digits) needs its own place line.
 Hindi and Persian are shaped at build time, each syllable or letter form as one glyph under a
 private-use character; the camera draws them like any other character. Persian lines are put in drawing order as they
@@ -346,28 +356,28 @@ are drawn (`i18n::visual`) and sit at the right edge of their place; the keys an
 their places, because the keys under them do. Digits are Latin in every language, and speed and
 size units stay km/h and GB except in Russian.
 
-**Packs.** Only what English needs is in the binary as it is drawn, with the letters of names and of
-the languages' own names. What each other language needs beside that (glyphs, kerning) and its
-texts are deflated, two zlib streams a language. `i18n::set` drops the glyphs in use and inflates
-the new ones to the heap (`src/pack.rs`); a stream that does not inflate, or does not hold what it
-should, means English and a line in the log. The texts of a language stay on the heap until the
-shell restarts, because `tr` gives out `&'static str`: 8 to 16 KB for each language used since. A
-message on the screen closes when the language changes, as its words are the old language's.
+**Packs** (`src/pack.rs`, format in CONTRACTS "Language packs"). A pack is a file from outside read
+by a process that runs as root: every size has a limit, every glyph's data is checked before the
+pack is used, and a file that fails anywhere is not used at all (tests with cut, changed and
+hostile files). Its texts are found by a hash of their English, so a pack made for another version
+of the firmware still serves the texts both have; one whose place changed stays English, as its
+fit is not known. Its glyphs only fit the text styles it was made for: a change of a style
+(`styles` in the header) makes the older packs useless, and the app must bring new ones. `i18n::set` drops
+the glyphs in use and inflates the new ones to the heap. The texts of a pack stay there until the
+shell restarts, because `tr` gives out `&'static str`: 15 to 35 KB for each pack used since, at
+most 32 packs. A message on the screen closes when the language changes.
 
-**Costs** (24 Dec 2026, the camera's release `dtt` binary, before the languages and after): 4,707,524
-to 5,263,300 bytes, 555,776 more, which is RAM for everybody (the root file system is a ramfs); gzip
--9 2,465,402 to 2,963,522 bytes, 498,120 more in the slot. The packs are 463 KB of it, the letters of
-names and the other characters that are always there 50 KB. On top, the heap of the one language in
-use (`shell bench 600 --settings FILE`, on the host):
+**Costs** (24 Dec 2026, the camera's release `dtt` binary): with the languages built in 5,564,684
+bytes, now 5,043,716; gzip -9 3,143,860 and 2,651,877. The app carries 624 KB of packs. The
+heap of the one language in use (`shell bench 600 --settings FILE --language-pack PACK`, on the host):
 
 | | en | hi | es | pt | ru | tr | pl | fa |
 |---|---|---|---|---|---|---|---|---|
-| Heap in use, KiB | 0 | 433 | 31 | 35 | 218 | 58 | 61 | 256 |
-| While it is inflated, KiB | 0 | 481 | 72 | 76 | 253 | 98 | 101 | 299 |
+| Pack, KB | | 186 | 37 | 39 | 110 | 50 | 54 | 148 |
+| Heap in use, KiB | 0 | 518 | 88 | 92 | 280 | 112 | 118 | 320 |
+| While it is inflated, KiB | 0 | 816 | 193 | 199 | 488 | 233 | 246 | 580 |
 
 The time to inflate one on the camera is not measured; it happens at the start and at a change only.
-Drawing does the same work in every language, but for a second binary search for the characters that
-come from a pack; a text is one hash and one binary search over about 440 keys.
 
 ## S10: hold to forget all
 

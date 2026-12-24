@@ -297,5 +297,6 @@
  "{1} camera, {2}||{1} cameras, {2}": "{1} kamera, {2}||{1} kamera, {2}",
  "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.": "© OpenStreetMap katkıda bulunanları, Open Database Licence (ODbL) 1.0 kapsamında kullanıma sunulmuştur, openstreetmap.org/copyright. Ülkelere göre listeler, bundan oluşturulan ve aynı lisansla sunulan bir veritabanıdır.",
  "For the camera's map screen and for routes": "Kameranın harita ekranı ve rotalar için",
- "Route guidance and offline maps": "Rota yönlendirmesi ve çevrimdışı haritalar"
+ "Route guidance and offline maps": "Rota yönlendirmesi ve çevrimdışı haritalar",
+ "Sending {0} to the camera…": "Kameraya gönderiliyor: {0}…"
 }

@@ -74,11 +74,11 @@ Any status ≥ 400 that has a body uses:
 
 | HTTP | Codes |
 |---|---|
-| 400 | `bad_request`, `invalid_json`, `invalid_value`, `unknown_setting`, `bad_voice_pack`, `bad_speedcams`, `bad_picture`, `bad_route` |
+| 400 | `bad_request`, `invalid_json`, `invalid_value`, `unknown_setting`, `bad_voice_pack`, `bad_speedcams`, `bad_picture`, `bad_language_pack`, `bad_route` |
 | 401 | `auth_required`, `unknown_key`, `bad_signature`, `stale_epoch`, `clock_skew`, `replay`, `session_expired` |
 | 403 | `csrf_header_missing`, `origin_mismatch`, `host_not_allowed`, `not_on_hotspot`, `pairing_denied` |
 | 404 | `not_found`, `no_thumbnail`, `not_hashed`, `no_telemetry` |
-| 409 | `busy`, `pairing_closed`, `session_replaced`, `approval_pending`, `approval_timeout`, `upload_offset_mismatch`, `file_in_use`, `protected`, `event_space_full`, `confirm_required`, `no_fix`, `no_heading`, `no_line`, `no_session`, `moving`, `pack_missing` |
+| 409 | `busy`, `pairing_closed`, `session_replaced`, `approval_pending`, `approval_timeout`, `upload_offset_mismatch`, `file_in_use`, `protected`, `event_space_full`, `confirm_required`, `no_fix`, `no_heading`, `no_line`, `no_session`, `moving`, `pack_missing`, `language_pack_missing`, `language_pack_version` |
 | 413 | `too_large`, `maps_full` |
 | 416 | (no body) range not satisfiable |
 | 422 | `not_fragmented` |
@@ -731,7 +731,7 @@ Manifest (`format: dtt-incident-manifest-v1`; example in `incident_manifest.json
 - There are no driver-assistance settings (ADAS, lane departure, forward collision, car-ahead-moved): the camera's ADAS is not used.
 - Speed-camera alerts (group `Speed cameras`, all `apply: live`, §18): `speedcam_alerts`, `speedcam_volume`, `speedcam_types`, `speedcam_speak_when_speaker_off`, `speedcam_overspeed`, `speedcam_overspeed_tolerance`, `speedcam_rest_reminder`.
 - Route guidance (group `Navigation`, `apply: live`, §20.4): `route_guidance`, default `OFF`.
-- The camera's own screen (group `Camera screen`, all `apply: live`, with the stock recorder and with recorderd): `driving_view` (label "Screen while driving"; `live`, `speed`, `clock`, `off`; default `live`): what the screen shows while the car moves; `driving_keys` (label "Buttons while driving"; `hidden`, `shown`; default `hidden`): with `shown` the driving views also carry the four key labels, each `SAVE` because every key saves the moment while moving (owner, 20 Dec 2026); `language` (label "Language of the camera's screen"; `en`, `hi`, `es`, `pt`, `ru`, `tr`, `pl`, `fa`, the app's own codes; default `en`; `pt` is Brazilian): the language of the menus and messages on the camera's screen, not of the clips or the API's texts. An app may set `language` when it pairs and when its own language changes; the camera's menu (Device › More › More) sets it too, so read it before showing it. The screen (shell) owns them; camweb validates and forwards them (CONTRACTS "shell socket"), and the screen changes at once. While the screen does not answer, `GET` leaves the group out and a `PATCH` naming them fails with 503 `camera_unavailable` before anything is applied.
+- The camera's own screen (group `Camera screen`, all `apply: live`, with the stock recorder and with recorderd): `driving_view` (label "Screen while driving"; `live`, `speed`, `clock`, `off`; default `live`): what the screen shows while the car moves; `driving_keys` (label "Buttons while driving"; `hidden`, `shown`; default `hidden`): with `shown` the driving views also carry the four key labels, each `SAVE` because every key saves the moment while moving (owner, 20 Dec 2026); `language` (label "Language of the camera's screen"; `en`, `hi`, `es`, `pt`, `ru`, `tr`, `pl`, `fa`, the app's own codes; default `en`; `pt` is Brazilian): the language of the menus and messages on the camera's screen, not of the clips or the API's texts. All but `en` need their pack on the camera first (§10.8), else 409 `language_pack_missing`. The camera's menu (Device › More › More) sets it too, so read it before showing it. The screen (shell) owns them; camweb validates and forwards them (CONTRACTS "shell socket"), and the screen changes at once. While the screen does not answer, `GET` leaves the group out and a `PATCH` naming them fails with 503 `camera_unavailable` before anything is applied.
 
 ### 10.2 Actions
 
@@ -793,6 +793,16 @@ The owner's picture on the camera's screen while it starts, in place of the DTT 
 - `GET /api/v1/start-picture` → `{"id": "085a965d", "width": 896, "height": 512, "bytes": 688148}`. `id` is the checksum in the file's header; `null` means the DTT OS start screen.
 - `PUT /api/v1/start-picture`, body the file (`Content-Type: application/octet-stream`, signed like any body, §4) → 200 with the `GET` document. The camera checks length, header and checksum before it writes anything, then replaces the old picture atomically; the same picture again is a 200 with nothing written. 400 `bad_picture` with `details.reason` (`length`, `header`, `size` or `checksum`); 413 `too_large`.
 - `DELETE /api/v1/start-picture` → 200 with the `GET` document. *Factory reset* removes the picture too.
+
+### 10.8 Language of the camera's screen
+
+The firmware's screens are in English. The phone carries the other languages as packs (CONTRACTS "Language packs") and sends the one the owner picks (feature `screen_language`, with either recorder); the setting `language` (§10.1) then shows it. The camera keeps one pack.
+
+- `GET /api/v1/screen/language` → `{"styles": "b2d03a11", "language": "hi", "id": "0c1d2e3f", "missing": 0, "max_bytes": 393216}`. `styles`: what a pack must be made for (its header's field; `null`: any, the mock camera). `language` and `id` (the checksum in the header) are of the pack that is there, `null` without one. `missing`: how many of this firmware's texts the pack does not have; they show in English.
+- `PUT /api/v1/screen/language`, body the pack (`Content-Type: application/octet-stream`, signed like any body, §4) → 200 with the `GET` document. It replaces the pack atomically and the screen uses it at once if `language` is set to it; the same pack again is a 200 with nothing written. 400 `bad_language_pack` with `details.reason`; 409 `language_pack_version` with `details.styles` when it is made for other firmware; 413 `too_large`; 503 `camera_unavailable` when the screen does not answer. After a refusal the pack before stays, except when only the screen's own, full check fails: then there is none, and the screen is in English.
+- `PATCH /api/v1/settings` with a `language` whose pack is not there → 409 `language_pack_missing`, nothing applied. `en` always works. Replacing the pack while `language` names the old one shows English until the setting is changed too.
+- *Factory reset* removes the pack and sets `language` to `en`.
+- The app sends the pack before it changes the setting. On connecting it sends its pack again if the camera's `language` has none, or one with `missing` > 0 that is not the app's.
 - It shows from the next start. The bootloader's own logo comes first, for as long as it always has: the camera's screen program starts only once recording runs, and nothing here writes the bootloader's partitions.
 
 ---
@@ -874,6 +884,7 @@ The Go camweb's `PUT /api/firmware` (staging a vendor `FW_DR2800.bin` for the bo
 | `GET /api/v1/clients`, `DELETE /api/v1/clients/{kid}` | auth | 10.5 |
 | `GET /api/v1/voice`, `PUT /api/v1/voice/pack`, `DELETE /api/v1/voice/pack` | auth | 10.6 |
 | `GET`, `PUT`, `DELETE /api/v1/start-picture` | auth | 10.7 |
+| `GET`, `PUT /api/v1/screen/language` | auth | 10.8 |
 | `GET /api/v1/update`, `PUT`/`GET`/`DELETE /api/v1/update/package/{sha256}`, `POST /api/v1/update/install` | auth | 11 |
 | `GET /api/v1/performance`, `/performance/presets`, `PUT /api/v1/performance/test`, `POST /api/v1/performance/arm`, `/cancel`, `/speed/reset`, `PUT /api/v1/performance/gps` | auth | 17.1–17.3, 17.7 |
 | `POST`/`DELETE /api/v1/performance/lap/line`, `POST /api/v1/performance/lap/start`, `/lap/stop`, `PUT`/`DELETE /api/v1/performance/lap/reference` | auth | 17.5 |

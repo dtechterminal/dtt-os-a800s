@@ -297,5 +297,6 @@
  "{1} camera, {2}||{1} cameras, {2}": "{1} radar, {2}||{1} radares, {2}",
  "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.": "© Colaboradores do OpenStreetMap, disponível sob a Open Database License (ODbL) 1.0, openstreetmap.org/copyright. As listas por país são um banco de dados criado a partir desses dados, sob a mesma licença.",
  "For the camera's map screen and for routes": "Para a tela de mapa da câmera e para as rotas",
- "Route guidance and offline maps": "Orientação de rota e mapas offline"
+ "Route guidance and offline maps": "Orientação de rota e mapas offline",
+ "Sending {0} to the camera…": "Enviando {0} para a câmera…"
 }

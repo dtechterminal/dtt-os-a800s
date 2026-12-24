@@ -20,6 +20,7 @@ import dtt.a800s.camera.TransferProgress
 import dtt.a800s.camera.UpdatePackage
 import dtt.a800s.camera.UpdateState
 import dtt.a800s.camera.logic.Fmp4
+import dtt.a800s.camera.logic.LanguagePack
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -423,6 +424,24 @@ class CoreCamwebTest {
     }
 
     @Test(priority = 13)
+    fun theScreensLanguageNeedsItsPack(): Unit = runBlocking {
+        assertTrue(Feature.SCREEN_LANGUAGE in repo.hello().features)
+        assertNull(repo.screenLanguage().language)
+        val russian = mapOf("language" to "ru")
+        assertEquals(ErrorCodes.LANGUAGE_PACK_MISSING, assertFailsWith<CameraApiException> { repo.updateSettings(russian) }.code)
+        val pack = File("../../shell/packs/ru.dttlang").readBytes()
+        val ref = assertNotNull(LanguagePack.read(pack))
+        assertEquals(ref.language to ref.id, repo.setScreenLanguage(pack).let { it.language to it.id })
+        repo.updateSettings(russian)
+        assertEquals("ru", repo.settings().values["language"])
+        val broken = pack.copyOf().also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() }
+        val e = assertFailsWith<CameraApiException> { repo.setScreenLanguage(broken) }
+        assertEquals("bad_language_pack: language pack refused: checksum", e.message)
+        assertEquals(ref.id, repo.screenLanguage().id, "a refused pack leaves the one before")
+        repo.updateSettings(mapOf("language" to "en"))
+    }
+
+    @Test(priority = 14)
     fun aMapGoesToTheCameraAndARoutePlannedOnThePhoneIsTaken(): Unit = runBlocking {
         assertTrue(Feature.NAV in repo.hello().features)
         // The made-up test town of dtt-nav (`dtt-navpack fixture`), in Iceland's empty middle.

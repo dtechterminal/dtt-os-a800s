@@ -149,9 +149,11 @@ fn the_language_changes_at_once_and_is_kept() {
         assert_eq!(s.shell.on_ctl(bad, t)["error"], "invalid_value");
     }
     assert!(shows(&s, "ФОТО"));
-    // The menu goes through them in order: after Russian, Turkish.
+    // The menu goes to English and back.
     s.shell.act(Act::CycleLanguage);
-    assert_eq!(Settings::load(&file).language, Lang::Tr);
+    assert_eq!(Settings::load(&file).language, Lang::En);
+    s.shell.act(Act::CycleLanguage);
+    assert_eq!(Settings::load(&file).language, Lang::Ru);
     // A language that cannot be saved is not shown.
     s.shell.settings_path = Some(dir.join("missing").join("shell.json"));
     assert_eq!(
@@ -160,7 +162,43 @@ fn the_language_changes_at_once_and_is_kept() {
     );
     assert_eq!(
         (s.shell.settings.language, i18n::lang()),
-        (Lang::Tr, Lang::Tr)
+        (Lang::Ru, Lang::Ru)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// As on the camera: the phone's pack comes as a file, and only its language can be chosen.
+#[test]
+fn a_pack_from_the_phone_is_used_without_a_restart() {
+    let dir = std::env::temp_dir().join(format!("shell-sent-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("language.dttlang");
+    i18n::keep_in(&file);
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    let t = Now {
+        mono_ms: s.t,
+        unix_s: crate::sim::T0_UNIX,
+    };
+    let styles = format!("{:08x}", crate::assets::STYLES);
+    let none = json!({"ok": true, "styles": styles, "language": null, "id": null, "missing": 0});
+    assert_eq!(s.shell.on_ctl("language-pack", t), none);
+    let r = s.shell.on_ctl("setting language ru", t);
+    assert_eq!(r["error"], "no_language_pack");
+    s.shell.act(Act::CycleLanguage);
+    assert_eq!(s.shell.settings.language, Lang::En);
+
+    std::fs::write(&file, crate::assets::PACKS[Lang::Ru as usize - 1]).unwrap();
+    let r = s.shell.on_ctl("language-pack reload", t);
+    assert_eq!((&r["language"], &r["missing"]), (&json!("ru"), &json!(0)));
+    assert_eq!(i18n::lang(), Lang::En);
+    assert_eq!(s.shell.on_ctl("setting language ru", t)["ok"], true);
+    assert_eq!(i18n::lang(), Lang::Ru);
+
+    std::fs::write(&file, b"DTTLNG01").unwrap();
+    let r = s.shell.on_ctl("language-pack reload", t);
+    assert_eq!(
+        (&r["error"], &r["message"]),
+        (&json!("bad_language_pack"), &json!("length"))
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

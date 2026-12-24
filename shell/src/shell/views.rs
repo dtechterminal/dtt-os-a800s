@@ -1364,20 +1364,28 @@ impl Shell {
                         &["DTT OS".into(), env!("CARGO_PKG_VERSION").into()],
                         Act::Info(Info::About),
                     ),
-                    // Every language in its own words, so the way back is readable from any.
-                    Some((
-                        Column {
-                            word: tr("LANGUAGE").into(),
-                            body: Body::Options(
-                                Lang::ALL.iter().map(|l| l.name().to_string()).collect(),
-                                self.settings.language as usize,
-                            ),
-                            tone: Tone::Active,
-                            chosen: None,
-                            status: None,
-                        },
-                        Act::CycleLanguage,
-                    )),
+                    // English is always there; the other one is the pack the phone sent.
+                    match i18n::offer() {
+                        Some(o) => Some((
+                            Column {
+                                word: tr("LANGUAGE").into(),
+                                body: Body::Options(
+                                    vec![Lang::En.name().into(), i18n::name(o.lang).into()],
+                                    usize::from(i18n::lang() != Lang::En),
+                                ),
+                                tone: Tone::Active,
+                                chosen: None,
+                                status: None,
+                            },
+                            Act::CycleLanguage,
+                        )),
+                        // Without a pack the screens are English, and so is this.
+                        None => col(
+                            tr("LANGUAGE"),
+                            &[Lang::En.name().into(), "Others: in the app".into()],
+                            Act::CycleLanguage,
+                        ),
+                    },
                     back(tr("BACK"), Act::Back),
                 ],
             },

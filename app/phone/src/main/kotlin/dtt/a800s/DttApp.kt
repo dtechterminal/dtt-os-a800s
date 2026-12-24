@@ -34,6 +34,7 @@ class DttApp : Application() {
         Notifications.createChannels(this)
         AndroidAutoTrigger(this).start()
         container.voice.start()
+        container.screenLanguages.start()
         container.speedcamPush.start()
         container.library.start()
         container.settingsKeeper.start()

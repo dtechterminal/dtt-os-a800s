@@ -10,6 +10,9 @@
 //! not the speed-camera one (camweb's file, read by speedcamd): the shell's own menu changes
 //! `driving_view` and `language` too, so the file can only have one writer.
 //!
+//! `language` other than English needs that language's pack on the camera ([`super::language`]):
+//! without it a `PATCH` is refused (409 `language_pack_missing`) before anything is applied.
+//!
 //! While the shell does not answer (stopped, a test image without it), `GET` leaves the group
 //! out and a `PATCH` naming these ids is refused (503 `camera_unavailable`) before anything is
 //! applied. Mock mode keeps them in memory.
@@ -17,7 +20,7 @@
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -46,7 +49,7 @@ const VIEWS: [(&str, &str); 4] = [
 ];
 const KEYS: [(&str, &str); 2] = [("hidden", "Hidden"), ("shown", "Shown")];
 /// As `shell/i18n/parse.rs` and the app's `Tr.kt` have them, each by its own name.
-const LANGUAGES: [(&str, &str); 8] = [
+pub const LANGUAGES: [(&str, &str); 8] = [
     ("en", "English"),
     ("hi", "हिन्दी"),
     ("es", "Español"),
@@ -120,6 +123,10 @@ pub enum Link {
 pub struct Screen {
     link: Link,
     memory: Mutex<Map<String, Value>>,
+    /// Where [`super::language`] keeps the pack.
+    data_dir: PathBuf,
+    /// One change of the pack at a time.
+    packs: Mutex<()>,
 }
 
 /// Why a change did not reach the shell.
@@ -127,6 +134,8 @@ pub struct Screen {
 pub enum ApplyError {
     /// The shell did not answer.
     Unavailable(String),
+    /// The pack for the language is not on the camera.
+    NoPack,
     /// The shell refused (it validates as camweb does, so this is a contract mismatch).
     Refused(String),
 }
@@ -140,6 +149,11 @@ impl From<ApplyError> for ApiError {
                 format!("the camera's screen did not answer: {m}"),
             )
             .retry_after(5),
+            ApplyError::NoPack => ApiError::new(
+                409,
+                "language_pack_missing",
+                "send the pack for this language first",
+            ),
             ApplyError::Refused(m) => super::http::internal(format!("camera screen: {m}")),
         }
     }
@@ -162,7 +176,8 @@ fn request(path: &std::path::Path, cmd: &str) -> Result<Value, String> {
 }
 
 impl Screen {
-    pub fn new(link: Link) -> Screen {
+    /// `data_dir`: camweb's data directory.
+    pub fn new(link: Link, data_dir: PathBuf) -> Screen {
         let memory = IDS
             .into_iter()
             .zip(["live", "hidden", "en"])
@@ -171,7 +186,44 @@ impl Screen {
         Screen {
             link,
             memory: Mutex::new(memory),
+            data_dir,
+            packs: Mutex::new(()),
         }
+    }
+
+    /// Held while the pack is changed.
+    pub fn packs(&self) -> MutexGuard<'_, ()> {
+        self.packs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The shell's `language-pack` document: `styles` (what a pack must be made for; null in
+    /// mock mode), and the `language`, `id` and `missing` of the pack there is.
+    pub fn pack(&self) -> Result<Value, ApplyError> {
+        match &self.link {
+            Link::Socket(p) => request(p, "language-pack").map_err(ApplyError::Unavailable),
+            _ => {
+                let h = super::language::stored(&self.data_dir);
+                Ok(json!({
+                    "styles": null, "language": h.as_ref().map(|h| h.language),
+                    "id": h.as_ref().map(|h| &h.id), "missing": 0,
+                }))
+            }
+        }
+    }
+
+    /// Has the shell read the pack file; `Some` says why it takes nothing from it.
+    pub fn reload_pack(&self) -> Result<Option<String>, ApplyError> {
+        let Link::Socket(p) = &self.link else {
+            return Ok(None);
+        };
+        let r = request(p, "language-pack reload").map_err(ApplyError::Unavailable)?;
+        let why = r["message"].as_str().unwrap_or("error");
+        Ok((r["ok"] != true).then(|| why.to_owned()))
+    }
+
+    /// The screens in English.
+    pub fn english(&self) -> Result<(), ApplyError> {
+        self.apply(&[(LANGUAGE, "en".into())], &mut Map::new())
     }
 
     /// Whether the ids are offered at all ([`Link::Off`]: they are unknown settings).
@@ -230,9 +282,15 @@ impl Screen {
         plan
     }
 
-    /// Before anything else of a `PATCH` is applied: the shell answers (so a change for it
-    /// cannot be the only part left out).
+    /// Before anything else of a `PATCH` is applied: the shell answers and has what the change
+    /// needs (so a change for it cannot be the only part left out).
     pub fn ready(&self, plan: &[(&'static str, String)]) -> Result<(), ApplyError> {
+        let language = plan.iter().find(|p| p.0 == LANGUAGE && p.1 != "en");
+        if let Some((_, l)) = language
+            && self.pack()?["language"] != l.as_str()
+        {
+            return Err(ApplyError::NoPack);
+        }
         if plan.is_empty() || !matches!(self.link, Link::Socket(_)) {
             return Ok(());
         }
@@ -259,6 +317,9 @@ impl Screen {
                 Link::Socket(p) => {
                     let r = request(p, &format!("setting {id} {val}"))
                         .map_err(ApplyError::Unavailable)?;
+                    if r["error"] == "no_language_pack" {
+                        return Err(ApplyError::NoPack);
+                    }
                     if r["ok"] != true {
                         return Err(ApplyError::Refused(format!(
                             "{id}: {}",

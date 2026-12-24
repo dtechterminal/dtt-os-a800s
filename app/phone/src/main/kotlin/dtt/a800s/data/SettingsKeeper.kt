@@ -46,6 +46,8 @@ class SettingsKeeper(
     private val scope: CoroutineScope,
     private val clock: () -> Instant = Instant::now,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    /** The camera shows another language than English only with its pack, so that goes first. */
+    private val languages: ScreenLanguages? = null,
 ) {
     /** The camera has other settings than this phone kept from [from]. [settings]: how many; [picture]: also the start picture. */
     data class Offer(val from: Instant, val settings: Int, val picture: Boolean)
@@ -128,6 +130,7 @@ class SettingsKeeper(
 
     /** False: the camera refused the values. */
     private suspend fun sent(values: Map<String, String>): Boolean = try {
+        values[ScreenLanguages.SETTING]?.let { languages?.prepare(it) }
         repo.updateSettings(values)
         true
     } catch (e: CameraApiException) {

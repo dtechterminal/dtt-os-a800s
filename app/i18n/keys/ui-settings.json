@@ -168,6 +168,7 @@
  "Route guidance and offline maps": "SettingsPages.kt",
  "Routes are drawn on a plain background; nothing is fetched": "SettingsPageScreen.kt",
  "Sending to the camera…": "SpeedcamsViewModel.kt",
+ "Sending {0} to the camera…": "SettingsViewModel.kt",
  "Sent: factory reset": "SettingsViewModel.kt",
  "Sent: format sd": "SettingsViewModel.kt",
  "Sent: photo": "SettingsViewModel.kt",
