@@ -1,17 +1,17 @@
 //! The map picture for the navigation screens (docs/NAVIGATION.md "Drawing on the camera").
 //!
-//! Drawing a map takes tens of milliseconds on the camera, so it happens in a worker thread at
-//! low priority: the shell's loop asks for a frame, goes on answering keys, and picks the frame
-//! up when it is ready. The worker owns the open pack and its caches; two picture buffers go
-//! back and forth, so nothing is allocated per frame. The simulator and the tests use the same
-//! worker inline, without a thread, so their pictures are reproducible.
+//! The navigation add-on (navd) draws them; without it there is no map screen. Drawing takes
+//! tens of milliseconds on the camera, so a thread waits for it: the shell's loop asks for a
+//! frame, goes on answering keys, and picks the frame up when it is ready. Two picture buffers
+//! go back and forth, so nothing is allocated per frame. The simulator and the tests run navd
+//! in their own process and wait inline, so their pictures are reproducible.
 
 use crate::assets::Font;
 use crate::text;
-use dtt_nav::format::Error;
 use dtt_nav::geo::Pt;
-use dtt_nav::reader::{CardSource, Pack, Source};
-use dtt_nav::render::{self, Overlay, Theme, TileCache, View};
+use dtt_nav::render::{Theme, View};
+use dtt_navd::client::{Conn, Draw, Drawn};
+pub use dtt_navd::client::{Navd, Outcome};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -21,115 +21,27 @@ pub const MAP_W: i32 = crate::gfx::W;
 pub const MAP_H: i32 = crate::gfx::H - crate::dots::BAND_H;
 /// The font of names on the map: the one style with all of Latin-1.
 pub const LABEL_FONT: Font = Font::Line23;
-/// Decoded tiles kept (bytes).
-pub const TILE_CACHE: usize = 1 << 20;
-/// Pack pages kept (8 KiB each).
-pub const PAGE_CACHE: usize = 32;
-
-/// Any pack source that can move to the worker thread.
-pub type BoxSource = Box<dyn Source + Send>;
-
-/// Finds the pack that covers a position.
-pub trait Opener: Send {
-    /// The pack holding `at`, or `None` when no pack covers it.
-    fn open(&mut self, at: Pt) -> Result<Option<Pack<BoxSource>>, Error>;
-    /// The route being driven, as `dtt_nav::session::encode` wrote it; `None` without one.
-    fn route(&mut self) -> Option<Vec<u8>> {
-        None
-    }
-}
-
-/// Where the route being driven is kept.
+/// Where the route being driven is kept, as `dtt_nav::session::encode` wrote it.
 pub enum RouteAt {
     /// A file (the camera's `/tmp/nav-follow/route.bin`, the route as the follower drives it).
     File(PathBuf),
     /// In memory (tests, the simulator).
     Bytes(Vec<u8>),
+    /// Nowhere (tests).
+    None,
 }
 
-/// An opener that also knows the route.
-pub struct Routed<O: Opener>(pub O, pub RouteAt);
-
-impl<O: Opener> Opener for Routed<O> {
-    fn open(&mut self, at: Pt) -> Result<Option<Pack<BoxSource>>, Error> {
-        self.0.open(at)
-    }
-    fn route(&mut self) -> Option<Vec<u8>> {
-        match &self.1 {
+impl RouteAt {
+    fn read(&self) -> Option<Vec<u8>> {
+        match self {
             RouteAt::Bytes(b) => Some(b.clone()),
             RouteAt::File(p) => {
-                // A route is 44 bytes and four per edge; anything larger is not one.
                 let len = std::fs::metadata(p).ok()?.len();
-                (len <= 44 + 4 * dtt_nav::session::MAX_EDGES as u64)
-                    .then(|| std::fs::read(p).ok())?
+                (len <= dtt_navd::MAX_ROUTE_BYTES as u64).then(|| std::fs::read(p).ok())?
             }
+            RouteAt::None => None,
         }
     }
-}
-
-/// Packs as files in a folder (`*.dttmap`), the camera's `/mnt/mmc/.dtt-maps`.
-pub struct DirOpener(pub PathBuf);
-
-impl Opener for DirOpener {
-    fn open(&mut self, at: Pt) -> Result<Option<Pack<BoxSource>>, Error> {
-        let Ok(dir) = std::fs::read_dir(&self.0) else {
-            return Ok(None);
-        };
-        let mut paths: Vec<PathBuf> = dir
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x == dtt_nav::format::EXT))
-            .collect();
-        paths.sort();
-        let mut last_err = None;
-        for p in paths {
-            let Ok(f) = CardSource::open(&p) else {
-                continue;
-            };
-            match Pack::open(Box::new(f) as BoxSource, PAGE_CACHE) {
-                Ok(pack) if covers(&pack, at) => return Ok(Some(pack)),
-                Ok(_) => {}
-                // A damaged pack beside a good one must not hide the good one.
-                Err(e) => last_err = Some(e),
-            }
-        }
-        match last_err {
-            Some(e) => Err(e),
-            None => Ok(None),
-        }
-    }
-}
-
-/// One pack held in memory (tests, the simulator's fixture).
-pub struct MemOpener(pub Vec<u8>);
-
-impl Opener for MemOpener {
-    fn open(&mut self, at: Pt) -> Result<Option<Pack<BoxSource>>, Error> {
-        let pack = Pack::open(Box::new(self.0.clone()) as BoxSource, PAGE_CACHE)?;
-        Ok(covers(&pack, at).then_some(pack))
-    }
-}
-
-/// A route across the made-up town, from A Street to East Road, as the phone would send it
-/// (tests, the simulator).
-pub fn town_route(pack: Vec<u8>) -> Vec<u8> {
-    use dtt_nav::{fixture::at, matcher, route, session};
-    let mut p = Pack::open(pack, 64).expect("the fixture opens");
-    let on = |p: &mut Pack<Vec<u8>>, pt| -> Vec<route::OnEdge> {
-        matcher::snap(p, pt)
-            .expect("readable")
-            .iter()
-            .map(|h| h.on())
-            .collect()
-    };
-    let (a, b) = (on(&mut p, at(50.0, 200.0)), on(&mut p, at(2000.0, 608.0)));
-    let (r, _) = route::route(&mut p, &a, &b, &route::Opts::default()).expect("a way");
-    session::encode(&p.header.id, &r)
-}
-
-fn covers<S: Source>(p: &Pack<S>, at: Pt) -> bool {
-    let (a, b) = (p.header.min, p.header.max);
-    at.x >= a.x && at.x <= b.x && at.y >= a.y && at.y <= b.y
 }
 
 /// What to draw.
@@ -140,24 +52,13 @@ pub struct Request {
     pub view: View,
     /// Colours.
     pub theme: Theme,
-    /// Which route to draw: the number the guidance feed gives it, 0 for none. The worker
-    /// reads the route when the number changes.
+    /// Which route to draw: the number the guidance feed gives it, 0 for none. The route is
+    /// read when the number changes.
     pub route_seq: u64,
     /// The car's position and heading.
     pub car: Option<(Pt, f64)>,
     /// A buffer to draw into (reused; any size).
     pub buf: Vec<u8>,
-}
-
-/// How a frame came out.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Outcome {
-    /// A map.
-    Drawn,
-    /// No pack on the card covers this place.
-    NoMap,
-    /// The pack could not be read (the message is for the log).
-    Failed(String),
 }
 
 /// A finished frame.
@@ -188,176 +89,129 @@ pub fn label_size(s: &str, _kind: u8) -> Option<(i32, i32)> {
     ok.then(|| (text::measure(LABEL_FONT, s) + 4, 26))
 }
 
-struct Worker {
-    opener: Box<dyn Opener>,
-    pack: Option<Pack<BoxSource>>,
-    cache: TileCache,
-    /// Where the last search for a pack found none, so it is not repeated every frame.
-    none_at: Option<Pt>,
-    /// The route's number and line.
-    route: (u64, Vec<Pt>),
+/// The connection to navd while the map is on the screen.
+struct Link {
+    navd: Navd,
+    route: RouteAt,
+    conn: Option<Conn>,
+    /// The number of the route this connection has.
+    sent: u64,
 }
 
-impl Worker {
-    fn new(opener: Box<dyn Opener>) -> Worker {
-        Worker {
-            opener,
-            pack: None,
-            cache: TileCache::new(TILE_CACHE),
-            none_at: None,
-            route: (0, Vec::new()),
-        }
-    }
-
-    /// The line of the route numbered `seq`; empty when there is none, it is for another
-    /// map, or it does not fit this one.
-    fn load_route(&mut self, seq: u64) {
-        self.route = (seq, Vec::new());
-        let (Some(pack), true) = (&mut self.pack, seq != 0) else {
-            return;
-        };
-        let Some((id, r)) = self
-            .opener
-            .route()
-            .and_then(|b| dtt_nav::session::decode(&b))
-        else {
-            return;
-        };
-        if id == pack.header.id
-            && dtt_nav::route::check(pack, &r, &dtt_nav::route::Opts::default()).is_ok()
-            && let Ok((line, _)) = dtt_nav::route::line(pack, &r)
-        {
-            self.route.1 = line;
+impl Link {
+    fn new(navd: Navd, route: RouteAt) -> Link {
+        Link {
+            navd,
+            route,
+            conn: None,
+            sent: 0,
         }
     }
 
     fn release(&mut self) {
-        self.pack = None;
-        self.cache.clear();
-        self.none_at = None;
-        self.route = (0, Vec::new());
+        self.conn = None;
+    }
+
+    fn ask(&mut self, req: &mut Request) -> std::io::Result<Drawn> {
+        let conn = match &mut self.conn {
+            Some(c) => c,
+            None => {
+                self.sent = 0;
+                self.conn.insert(self.navd.connect()?)
+            }
+        };
+        let fresh = (req.route_seq != self.sent)
+            .then(|| self.route.read())
+            .flatten();
+        let drawn = conn.draw(
+            &Draw {
+                view: req.view,
+                theme: req.theme,
+                route_seq: req.route_seq,
+                route: fresh.as_deref(),
+                car: req.car,
+            },
+            &mut req.buf,
+        )?;
+        if fresh.is_some() {
+            self.sent = req.route_seq;
+        }
+        Ok(drawn)
     }
 
     fn render(&mut self, mut req: Request) -> Frame {
-        let at = req.view.center;
-        if self.pack.as_ref().is_some_and(|p| !covers(p, at)) {
-            self.pack = None;
-            self.cache.clear();
-        }
-        let mut outcome = Outcome::Drawn;
-        if self.pack.is_none() {
-            // Look again only after moving about a kilometre from the last empty answer.
-            let far = self
-                .none_at
-                .is_none_or(|n| dtt_nav::geo::dist_m(n, at) > 1000.0);
-            if far {
-                match self.opener.open(at) {
-                    Ok(Some(p)) => {
-                        self.pack = Some(p);
-                        self.none_at = None;
-                    }
-                    Ok(None) => {
-                        self.none_at = Some(at);
-                        outcome = Outcome::NoMap;
-                    }
-                    Err(e) => {
-                        self.none_at = Some(at);
-                        outcome = Outcome::Failed(e.to_string());
-                    }
-                }
-            } else {
-                outcome = Outcome::NoMap;
+        let drawn = self.ask(&mut req).or_else(|e| {
+            // navd left when nobody had asked for a while, or was started again: once more on
+            // a new connection.
+            if self.conn.take().is_none() {
+                return Err(e);
             }
-        }
+            self.ask(&mut req)
+        });
+        let drawn = drawn.unwrap_or_else(|e| {
+            self.conn = None;
+            Drawn {
+                outcome: Outcome::Failed(format!("navd: {e}")),
+                labels: Vec::new(),
+                credit: String::new(),
+            }
+        });
         req.buf.resize((req.view.w * req.view.h * 4) as usize, 0);
-        let mut labels = Vec::new();
-        let mut credit = String::new();
-        if req.route_seq != self.route.0 {
-            self.load_route(req.route_seq);
-        }
-        if let Some(pack) = &mut self.pack {
-            let over = Overlay {
-                route: &self.route.1,
-                dest: self.route.1.last().copied(),
-                car: req.car,
-            };
-            match render::draw(
-                pack,
-                &mut self.cache,
-                &req.view,
-                req.theme,
-                &over,
-                &mut req.buf,
-            ) {
-                Ok((l, _)) => {
-                    labels = l;
-                    credit = pack.header.credit.clone();
-                }
-                Err(e) => {
-                    // A card pulled out, a damaged page: drop the pack and say so; the next
-                    // frame looks for a pack again.
-                    self.pack = None;
-                    self.cache.clear();
-                    self.none_at = None;
-                    outcome = Outcome::Failed(e.to_string());
-                }
-            }
-        }
         Frame {
             seq: req.seq,
             view: req.view,
             px: req.buf,
-            labels,
-            outcome,
-            credit,
+            labels: drawn.labels,
+            outcome: drawn.outcome,
+            credit: drawn.credit,
         }
     }
 }
 
 enum Msg {
     Draw(Request),
-    /// Close the pack and free the caches (the map left the screen).
+    /// The map left the screen.
     Release,
 }
 
 enum Mode {
-    Inline(Box<Worker>, Option<Frame>),
+    Inline(Box<Link>, Option<Frame>),
     Thread(Sender<Msg>, Receiver<Frame>),
 }
 
-/// The map drawer: ask with [`Engine::request`], collect with [`Engine::poll`].
+/// The map drawer: ask with [`Engine::request`], collect with [`Engine::poll`]. navd draws
+/// (docs/NAVIGATION.md "An add-on"); a thread of the shell waits for it.
 pub struct Engine {
     mode: Mode,
     pending: bool,
 }
 
 impl Engine {
-    /// Draws inside [`Engine::request`] (simulator, tests).
-    pub fn inline(opener: Box<dyn Opener>) -> Engine {
+    /// Waits inside [`Engine::request`] (simulator, tests).
+    pub fn inline(navd: Navd, route: RouteAt) -> Engine {
         Engine {
-            mode: Mode::Inline(Box::new(Worker::new(opener)), None),
+            mode: Mode::Inline(Box::new(Link::new(navd, route)), None),
             pending: false,
         }
     }
 
-    /// Draws in a worker thread at the lowest priority.
-    pub fn threaded(opener: Box<dyn Opener>) -> std::io::Result<Engine> {
+    /// Waits in a thread.
+    pub fn threaded(navd: Navd, route: RouteAt) -> std::io::Result<Engine> {
         let (tx, rx) = channel::<Msg>();
         let (ftx, frx) = channel::<Frame>();
         std::thread::Builder::new()
             .name("map".into())
-            .stack_size(256 * 1024)
+            .stack_size(128 * 1024)
             .spawn(move || {
-                lower_priority();
-                let mut w = Worker::new(opener);
+                let mut link = Link::new(navd, route);
                 while let Ok(msg) = rx.recv() {
                     match msg {
                         Msg::Draw(req) => {
-                            if ftx.send(w.render(req)).is_err() {
+                            if ftx.send(link.render(req)).is_err() {
                                 break;
                             }
                         }
-                        Msg::Release => w.release(),
+                        Msg::Release => link.release(),
                     }
                 }
             })?;
@@ -392,7 +246,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Closes the pack and frees the tile and page caches until the next request.
+    /// Lets navd go (and with it the pack and its caches) until the next request.
     pub fn release(&mut self) {
         match &mut self.mode {
             Mode::Inline(w, _) => w.release(),
@@ -415,14 +269,38 @@ impl Engine {
     }
 }
 
-/// The map thread yields to everything else: recording, the shell's own loop.
-fn lower_priority() {
-    #[cfg(target_os = "linux")]
-    // SAFETY: plain syscalls on the calling thread; a refusal only leaves the priority as is.
-    unsafe {
-        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
-        libc::setpriority(libc::PRIO_PROCESS, tid, 15);
-    }
+/// navd in this process on the made-up town's map (tests, the simulator): the folder is made
+/// once and kept.
+#[cfg(any(test, feature = "sim"))]
+pub fn town_navd(pack: &[u8]) -> Navd {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "shell-town-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("a folder for the town's map");
+    std::fs::write(dir.join("town.dttmap"), pack).expect("the town's map");
+    Navd::Here(dtt_navd::server::Cfg::new(dir))
+}
+
+/// A route across the made-up town, from A Street to East Road, as the phone would send it
+/// (tests, the simulator).
+#[cfg(any(test, feature = "sim"))]
+pub fn town_route(pack: Vec<u8>) -> Vec<u8> {
+    use dtt_nav::{fixture::at, matcher, reader::Pack, route, session};
+    let mut p = Pack::open(pack, 64).expect("the fixture opens");
+    let on = |p: &mut Pack<Vec<u8>>, pt| -> Vec<route::OnEdge> {
+        matcher::snap(p, pt)
+            .expect("readable")
+            .iter()
+            .map(|h| h.on())
+            .collect()
+    };
+    let (a, b) = (on(&mut p, at(50.0, 200.0)), on(&mut p, at(2000.0, 608.0)));
+    let (r, _) = route::route(&mut p, &a, &b, &route::Opts::default()).expect("a way");
+    session::encode(&p.header.id, &r)
 }
 
 #[cfg(test)]
@@ -450,7 +328,7 @@ mod tests {
 
     #[test]
     fn frames_come_back_from_the_thread_with_names_the_font_can_show() {
-        let mut e = Engine::threaded(Box::new(MemOpener(fixture::town_pack()))).unwrap();
+        let mut e = Engine::threaded(town_navd(&fixture::town_pack()), RouteAt::None).unwrap();
         e.request(req(1, fixture::junction(2, 2))).ok().unwrap();
         assert!(e.pending());
         assert!(
@@ -492,7 +370,7 @@ mod tests {
         for p in 1..bytes.len() / 8192 - 1 {
             bytes[p * 8192 + 3] ^= 1;
         }
-        let mut e = Engine::inline(Box::new(MemOpener(bytes)));
+        let mut e = Engine::inline(town_navd(&bytes), RouteAt::None);
         e.request(req(1, fixture::junction(2, 2))).ok().unwrap();
         let f = e.poll().unwrap();
         assert!(matches!(f.outcome, Outcome::Failed(_)), "{:?}", f.outcome);

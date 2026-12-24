@@ -11,6 +11,7 @@ use dtt_nav::matcher;
 use dtt_nav::reader::Pack;
 use dtt_nav::route::{self, OnEdge};
 use dtt_nav::session;
+use dtt_navd::client::Navd;
 
 const LANGS: [&str; 8] = ["en", "es", "fa", "hi", "pl", "pt", "ru", "tr"];
 
@@ -63,7 +64,7 @@ impl Default for Setup<'_> {
             lang: Some("en"),
             camera_at_m: None,
             route: true,
-            cache_pages: guide::PAGE_CACHE,
+            cache_pages: dtt_navd::draw::PAGE_CACHE,
         }
     }
 }
@@ -97,9 +98,11 @@ impl Car {
         let r = town_route(&mut pack);
         let paths = guide::Paths {
             route: dir.join("nav/route.bin"),
-            maps: dir.join("maps"),
+            navd: Navd::Here(dtt_navd::server::Cfg {
+                maps: dir.join("maps"),
+                drive_pages: s.cache_pages,
+            }),
             live: dir.join("follow"),
-            cache_pages: s.cache_pages,
         };
         if s.route {
             std::fs::write(&paths.route, session::encode(&pack.header.id, &r)).unwrap();

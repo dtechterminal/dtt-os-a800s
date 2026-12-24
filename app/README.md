@@ -779,6 +779,11 @@ along the polyline with 3–5 m of smooth noise (unit test: every fix within 5 m
 
 `phone/src/main/kotlin/dtt/a800s/nav/` and `ui/nav/`; the model in `camera/.../nav/NavModel.kt`. Offline:
 the roads, names and routes come from a map pack (`.dttmap`, docs/NAVIGATION.md), never from a service.
+Navigation on the camera is an add-on (API §20.5, navd/README.md): `NavAddon` fetches it from the
+release the camera runs, sends it with `addon=1`, has it installed and switches guidance on; after an
+update of the camera it does so by itself while guidance is on. `NavAddonPanel` (Settings › Navigation,
+Maps, Navigation) installs it, shows how far it is and removes it. An update and the add-on never go
+to the camera at the same time.
 Route guidance is optional: the camera's setting `route_guidance` (API §20.4), off by default, in
 *Settings › Navigation*, with the maps. Home shows the *Navigation* tile only while it is on and the
 camera has the feature `nav`; the app remembers the last value it read, so the tile is there from the

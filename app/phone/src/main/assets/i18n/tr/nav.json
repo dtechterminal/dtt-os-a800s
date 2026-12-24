@@ -24,5 +24,15 @@
  "Turn sharply left": "Keskin sola dönün",
  "Turn sharply right": "Keskin sağa dönün",
  "{0} is on the camera.": "{0} artık kamerada.",
- "Route guidance is off.": "Rota yönlendirmesi kapalı."
+ "Route guidance is off.": "Rota yönlendirmesi kapalı.",
+ "Couldn't download navigation. Check the phone's internet connection.": "Navigasyon indirilemedi. Telefonun internet bağlantısını kontrol edin.",
+ "Downloading navigation stopped ({0}). Try again.": "Navigasyon indirmesi durdu ({0}). Tekrar deneyin.",
+ "Navigation is not installed on the camera.": "Kamerada navigasyon yüklü değil.",
+ "The camera did not finish installing navigation. Try again.": "Kamera navigasyonu yüklemeyi bitiremedi. Tekrar deneyin.",
+ "The camera has no room for navigation.": "Kamerada navigasyon için yer yok.",
+ "The camera is busy. Try again in a minute.": "Kamera meşgul. Bir dakika sonra tekrar deneyin.",
+ "The camera is getting an update. Install navigation when it is done.": "Kamera bir güncelleme alıyor. Bitince navigasyonu yükleyin.",
+ "The camera is too hot. Try again when it has cooled.": "Kamera çok sıcak. Soğuyunca tekrar deneyin.",
+ "The camera's version changed meanwhile. Try again.": "Bu arada kameranın sürümü değişti. Tekrar deneyin.",
+ "There is no navigation for the camera's version {0}. Update the camera first.": "Kameranın {0} sürümü için navigasyon yok. Önce kamerayı güncelleyin."
 }

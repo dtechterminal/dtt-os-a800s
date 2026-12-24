@@ -828,6 +828,30 @@ impl DttClient {
         }
     }
 
+    /// [`Self::upload_update_file`] for an add-on's package: the camera takes it even when it
+    /// cannot install updates over Wi-Fi.
+    pub fn upload_addon_file(
+        &self,
+        path: String,
+        listener: Option<Arc<dyn TransferListener>>,
+    ) -> Result<client::UpdateUploadOutcome, DttError> {
+        let mut failure = None;
+        let out = match &listener {
+            Some(l) => {
+                let mut progress = listener_fn(&**l, &mut failure);
+                self.inner
+                    .upload_addon_file(Path::new(&path), &mut progress)
+            }
+            None => self
+                .inner
+                .upload_addon_file(Path::new(&path), &mut |_| true),
+        };
+        match failure {
+            Some(e) => Err(e),
+            None => Ok(out?),
+        }
+    }
+
     /// `DELETE /api/v1/update/package/{sha256}`.
     pub fn cancel_update(&self, sha256: String) -> Result<(), DttError> {
         Ok(self.inner.cancel_update(&sha256)?)

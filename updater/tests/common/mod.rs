@@ -136,6 +136,7 @@ max_bytes = 0xC0000
 dir = "PKGDIR"
 builtin_dir = "BINDIR"
 components = ["camweb", "netd"]
+addons = ["navd"]
 health_window_s = 20
 max_bytes = 0x400000
 "#;
@@ -426,6 +427,7 @@ pub struct FakeServices {
     /// Services that do not stay up after a restart.
     pub crashing: Vec<String>,
     pub restarts: Vec<String>,
+    pub stops: Vec<String>,
     pub reboots: u32,
     pub critical_ok: bool,
 }
@@ -433,6 +435,10 @@ pub struct FakeServices {
 impl ServiceControl for FakeServices {
     fn restart(&mut self, name: &str) -> Result<()> {
         self.restarts.push(name.into());
+        Ok(())
+    }
+    fn stop(&mut self, name: &str) -> Result<()> {
+        self.stops.push(name.into());
         Ok(())
     }
     fn wait_healthy(&mut self, name: &str, _window_s: u64) -> Result<bool> {

@@ -33,6 +33,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import dtt.a800s.camera.nav.NavPack
 import dtt.a800s.i18n.tr
 import dtt.a800s.nav.MapIndexError
+import dtt.a800s.nav.NavAddon
 import dtt.a800s.nav.PhoneMap
 import dtt.a800s.ui.common.BigButton
 import dtt.a800s.ui.common.BoardGroup
@@ -71,8 +72,9 @@ private fun sizeOf(resolver: ContentResolver, uri: Uri): Long? = runCatching {
 
 /** Maps: the pack files on this phone and on the camera. */
 @Composable
-fun MapPacksScreen(vm: MapPacksViewModel, onBack: () -> Unit) {
+fun MapPacksScreen(vm: MapPacksViewModel, addon: NavAddon, onBack: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
+    val installing by addon.state.collectAsStateWithLifecycle()
     val owner = LocalLifecycleOwner.current
     LaunchedEffect(vm, owner) { owner.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.watch() } }
     val resolver = LocalContext.current.contentResolver
@@ -103,6 +105,9 @@ fun MapPacksScreen(vm: MapPacksViewModel, onBack: () -> Unit) {
         }
         ui.offline?.let { OfflineCard(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
 
+        val noNavigation = status?.addon == false
+        if (noNavigation) NavAddonPanel(addon, installing.copy(installed = false), side.padding(vertical = 8.dp))
+
         if (sending != null) {
             BoardSection(tr("Sending to the camera"), side.padding(vertical = 8.dp))
             BoardGroup(side) {
@@ -131,7 +136,7 @@ fun MapPacksScreen(vm: MapPacksViewModel, onBack: () -> Unit) {
                         subtitle = about(m.info.bytes, m.info.dataS).let { if (there) tr("{0} · on the camera", it) else it },
                         trailing = {
                             if (!there && status != null) {
-                                FilledTonalButton(onClick = { haptics.perform(HapticEvent.Press); vm.send(m) }, enabled = sending == null && ui.offline == null) { Text(tr("Send")) }
+                                FilledTonalButton(onClick = { haptics.perform(HapticEvent.Press); vm.send(m) }, enabled = sending == null && ui.offline == null && !noNavigation) { Text(tr("Send")) }
                             }
                             RowIconButton(BoardIcons.Delete, tr("Remove {0} from this phone", m.info.name), { removing = Removing.FromPhone(m) }, enabled = sending?.id != m.info.id)
                         },

@@ -807,6 +807,7 @@ The updater design (PLAN §5: Ed25519-signed manifest, anti-rollback counter, zs
   - A wrong offset gets 409 `upload_offset_mismatch` with `details.received_bytes`.
   - Response: `{"received_bytes": N}`.
   - A chunk that stops arriving for 30 s (the phone left Wi-Fi range) is dropped and the package cut back to the chunk's start. Until then another chunk gets 409 `busy`; the client waits and reads the progress again.
+  - `&addon=1` with `offset=0`: the package is an add-on (§20.5), which needs no A/B set-up; `not_armed` is then not a reason to refuse it, here or at `install`. The updater decides whether it is one.
 - **Resume:** `GET /api/v1/update/package/{sha256}` → `{"received_bytes", "size_bytes"}`.
 - **Cancel:** `DELETE /api/v1/update/package/{sha256}`.
 - **Staging.** The camera writes the package to the first of these that camweb can write and that has room for the package plus 1 MiB: its RAM (`/run/dtt-update`, a 12 MB tmpfs), `/data/update`, the SD card (`/mnt/mmc/.dtt-update`; on the camera only root can write the mounted card). So an update needs no card. A package in RAM is gone after a restart; the client uploads it again. The first chunk (`offset=0`) checks the space for the whole `size` and removes packages left from earlier uploads; no place with room gets 507 `no_space` (`details.needed_bytes`).
@@ -1266,13 +1267,14 @@ The camera never sends a position, a destination or a route to anyone, never log
  "chunk_bytes": 4194304, "route_edges": 50000, "moving": false,
  "position": {"lat": 49.6117, "lon": 6.1300, "speed_mps": 0.0, "course_deg": null},
  "upload": {"id": "…", "size": 5551045, "received_bytes": 4194304, "state": "receiving", "error": null},
- "guidance_on": true, "route": {"pack": "5f0c…", "edges": 412, "ms": 1260000}, "guidance": null}
+ "addon": true, "guidance_on": true, "route": {"pack": "5f0c…", "edges": 412, "ms": 1260000}, "guidance": null}
 ```
 
 - `packs`: the readable packs in the card's `.dtt-maps` folder (at most 64 files are looked at), from each file's checked header. `id` names this build of the pack; `bbox` is west, south, east, north; `data` the date of the map data or `null`. A pack copied to the card with a computer is listed like one that was sent.
 - `max_bytes`: all files in the folder together, 192 MiB while the stock recorder records (it tolerates 500 MB of files that are not its own) and 2 GiB with recorderd. `used_bytes` counts every file there; `other_bytes` those that are not readable packs (an unfinished upload, a damaged file). `free_bytes` is the card's; `null` and `card: false` without a card.
 - `moving`: `true` at 2 m/s and more (the GPS mux), `false` below, `null` without a fix or a mux. Only `true` refuses card writes. `position`: the same fix (at most 10 s old), for the phone to start a route from, `null` without one; the camera hands it to the paired phone only, as the status document's `gps` section does with recorderd.
 - `upload`: the pack being sent or checked, else `null`. `state` `receiving`, `verifying` (the camera is reading it back) or `failed` with `error` `bad_pack` (not a pack, a wrong checksum), `wrong_id` (the file's id is not the one in the path) or `unreadable`. A failed upload is removed and stays listed until the next one starts.
+- `addon`: navigation is installed (§20.5). Without it `packs` still lists what is on the card. A client treats a camera that leaves the field out as having it.
 - `guidance_on`: the setting `route_guidance` (§20.4).
 - `route`: the route the camera holds (its pack, number of edges, driving time), else `null`.
 - `guidance`: where the drive stands (docs/NAVIGATION.md "The `nav` section": `state`, `turn`, `exit`, `dist_m`, `road`, `left_m`, `left_s`), `null` while nothing follows the route (no route, or the first seconds after one was sent). `state` is `on`, `off` (off the route, looking for a way back), `arrived` or `lost`: the camera cannot use the map or the route (the card or the pack is gone or damaged, or the route does not fit the pack) and has stopped guiding; only `state` is there then. A client treats a state it does not know as no guidance.
@@ -1281,7 +1283,7 @@ The camera never sends a position, a destination or a route to anyone, never log
 
 `PUT /api/v1/nav/packs/{id}?offset=N&size=TOTAL`, body one chunk of the file (at most 4 MiB, `Content-Type: application/octet-stream`, signed like any body, §4) → 200 `{"received_bytes", "state"}`. `id` is the 32 lowercase hex digits of the pack's header. As for update packages (§11): chunks in order, `size` with `offset=0`, which starts over and drops an earlier unfinished upload (one upload at a time); `409 upload_offset_mismatch` with `details.received_bytes` otherwise; a chunk that fails or is cut off leaves the file as it was before it. `GET /api/v1/nav` `upload.received_bytes` says where to go on.
 
-- Before anything is written: 400 `invalid_value` (id, offset, a size under 1 KiB); 503 `sd_missing`; **409 `moving`** (`retry_after_s` 10: the card is not written while the car moves, asked before every chunk); 413 `maps_full` when the folder would pass `max_bytes` (`details`: `max_bytes`, `used_bytes` of what would stay, `size`; a pack with the same id is replaced and does not count); 507 `no_space` when the card has less than the size plus 8 MiB free; 409 `busy` while another chunk is written or a pack is checked; 413 `too_large` for a chunk over 4 MiB or past `size`.
+- Before anything is written: 409 `addon_missing` (§20.5); 400 `invalid_value` (id, offset, a size under 1 KiB); 503 `sd_missing`; **409 `moving`** (`retry_after_s` 10: the card is not written while the car moves, asked before every chunk); 413 `maps_full` when the folder would pass `max_bytes` (`details`: `max_bytes`, `used_bytes` of what would stay, `size`; a pack with the same id is replaced and does not count); 507 `no_space` when the card has less than the size plus 8 MiB free; 409 `busy` while another chunk is written or a pack is checked; 413 `too_large` for a chunk over 4 MiB or past `size`.
 - Each chunk is on the card before its answer (one `fdatasync`), so at most 4 MiB wait in memory.
 - With the last chunk the answer says `"state": "verifying"`: the camera opens the file as a pack (header CRC, sizes, the id against the path) and reads every section against its CRC-32, off the request. Then the file gets its name (`<id>.dttmap`, replacing the same id, also under another file name) and `upload` becomes `null`; or it is removed and `upload.state` is `failed`. Poll `GET /api/v1/nav`. Estimated at about 10 s per 100 MB from the card's read speed; not measured on the camera.
 - Behind the CRCs the camera trusts nothing either: every reader of a pack checks every number it uses (docs/NAVIGATION.md "Hostile files"), so a file made to pass the CRCs can show a wrong map but not crash or exhaust the screen program.
@@ -1295,6 +1297,7 @@ The camera never sends a position, a destination or a route to anyone, never log
 `PUT /api/v1/nav/route`, body the route (`dtt_nav::session::encode`: `DTTRTE01`, the pack's id, where on the first and last edge it starts and ends, the driving time, the edge numbers, CRC-32; 44 bytes and 4 per edge, at most 50,000 edges, `Content-Type: application/octet-stream`, signed) → 200 with the §20.1 document. It replaces the route being driven; guidance starts within about 5 s, with a GPS fix. Allowed while moving: it is not a card write.
 
 - 400 `bad_route` with `details.reason`: `format` (not a route, wrong CRC, no or too many edges), `map` (the pack cannot be opened) or `impossible` (an edge that is not in the pack, edges that do not follow each other, a forbidden turn). Nothing more is said or logged about why.
+- 409 `addon_missing`: navigation is not installed (§20.5). 503 `navd_unavailable` (`Retry-After` 5): it is, but does not answer.
 - 409 `guidance_off`: the owner has route guidance switched off (§20.4).
 - 409 `pack_missing` (`details.pack`): no pack with the route's id is on the card. The phone sends the pack, then the route.
 - 413 `too_large` over 200,044 bytes.
@@ -1303,4 +1306,12 @@ The camera never sends a position, a destination or a route to anyone, never log
 
 ### 20.4 The switch
 
-Setting `route_guidance` (§10.1; group `Navigation`, `ON`/`OFF`, `apply: live`, **default `OFF`**), listed by a camera with the feature `nav`. While it is `OFF` the camera takes no route, so nothing is followed, drawn as a route or spoken; `OFF` also ends the route being driven. Map packs, the map screen and the compass are not under it. A factory reset is `OFF` again. The app shows Navigation on its main screen only while it is `ON`; the switch and the maps are in Settings › Navigation.
+Setting `route_guidance` (§10.1; group `Navigation`, `ON`/`OFF`, `apply: live`, **default `OFF`**), listed by a camera with the feature `nav`. While it is `OFF` the camera takes no route, so nothing is followed, drawn as a route or spoken; `OFF` also ends the route being driven. Map packs, the map screen and the compass are not under it. A factory reset is `OFF` again. The app shows Navigation on its main screen only while it is `ON`; the switch and the maps are in Settings › Navigation. The switch can be `ON` without the add-on: it is the owner's wish, and tells the app to install the add-on again after an update of the camera.
+
+### 20.5 The add-on
+
+Navigation is not part of the firmware (owner, 24 Dec 2026). It is a program, `navd` (navd/README.md), in a signed package of its own in each release (`addons` in `release.json`, RELEASING.md), and belongs to exactly that release.
+
+- **Install:** `GET /api/v1/update` `current.version` names the release; the client fetches that release's package and sends it as an update (§11) with `addon=1`: upload, `verified`, `install`. It ends in `idle`, not a restart, and recording goes on. The updater refuses the package of another release with `wrong_release`.
+- **Remove:** `DELETE /api/v1/nav/addon` → 200 with the §20.1 document: `route_guidance` goes `OFF`, the route ends and the program is removed. The maps stay on the card. One that is not there is no error. 409 `busy` while a package is checked or installed, 503 `updater_unavailable`.
+- An update of the camera, over Wi-Fi or by SD card, drops the add-on. While `guidance_on` is `true` and `addon` is `false` the app installs the new release's by itself.

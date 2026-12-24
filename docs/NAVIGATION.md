@@ -21,17 +21,22 @@ stages is in the last section.
 
 ## Optional
 
+**An add-on** (owner, 24 Dec 2026). The map renderer, the follower's engine and the pack checks
+are not in the firmware: they are one program, `navd`, that the app installs on wish and removes
+(navd/README.md). Without it there is no map screen, and camweb takes no map and no route (409
+`addon_missing`). The compass is in the firmware.
+
 Route guidance is the owner's choice (24 Dec 2026): the camera setting `route_guidance`, off by
 default. Off, camweb refuses a route (409 `guidance_off`) and drops the one being driven, so the
 follower never starts: no thread, no pack open, no GPS lease, no speech; one `stat` of the route
-file every 5 s is all that is left. The app has no Navigation tile then. The compass and the map
-screen, and sending maps, work either way.
+file every 5 s is all that is left. The app has no Navigation tile then. The compass, and with the
+add-on the map screen and sending maps, work either way.
 
 ## Who does what
 
 One Rust crate, **`nav/`**, with no dependencies: the pack format and reader, the map renderer,
-map matching, the router, guidance, search. The camera links it into `shell` (drawing); whatever
-follows the route on the camera and the phone (through `core/`, UniFFI) use the same crate, so
+map matching, the router, guidance, search. On the camera only
+`navd` links the reader, the renderer and the router; it and the phone (through `core/`, UniFFI) use the same crate, so
 both ends read the same file with the same code and agree on every edge number.
 
 | Job | Where | Why |
@@ -160,15 +165,18 @@ guidance, house numbers in search, routes across two packs.
 
 ## Camera processes
 
-- `shell`: compass, map and guidance screens. Reads packs (renderer), the route's line and the
-  `nav` section. **Built.**
+- `navd`, the add-on: draws the map for the shell, runs the drive for speedcamd, checks packs and
+  routes for camweb. The only process that reads a pack beyond its header. **Built**, host-tested;
+  **never run on a camera**.
+- `shell`: compass, map and guidance screens. Shows navd's pictures; reads the `nav` section.
+  **Built.**
 - The follower: **built**, in speedcamd (`speedcam/src/guide.rs`, speedcam/README.md
   "Guidance"), which owns the speaker under cardv and under recorderd alike, so one process
   queues speed-camera alerts, turns and the rest reminder. With no route it costs one `stat` of
   `/tmp/nav/route.bin` every 5 s and nothing else. With one, a worker thread opens the pack
   with the route's id, runs `Navigator::fix` on the fixes speedcamd already gets (about 2 a
-  second) and hands back the `nav` section and the clip ids; every read of the card is on that
-  thread, never on the one that speaks. It writes two small files in RAM, `/tmp/nav-follow/`:
+  second) and hands back the `nav` section and the clip ids; opening the pack and following it is
+  navd's work, asked for on that thread, never on the one that speaks. It writes two small files in RAM, `/tmp/nav-follow/`:
   `route.bin` (the route as driven, for the shell's line) and `guidance.json` (the section, for
   camweb's `guidance`: when it changes, at most once a second, and every 5 s). A camera callout
   goes first: a turn waits while a callout is due or playing and is then said with its distance

@@ -199,6 +199,7 @@ jobs:
           set -eu
           mkdir -p build
           cp os/out/slot.img "build/dtt-dashcam-${VERSION}-slot.img"
+          cp os/out/navd build/navd
           cp os/out/sizes.txt "build/dtt-dashcam-${VERSION}-sizes.txt"
           cp os/out/legal-manifest.csv "build/dtt-dashcam-${VERSION}-legal-manifest.csv"
           cp os/out/sources.tar "build/dtt-dashcam-${VERSION}-sources.tar"
@@ -243,7 +244,8 @@ jobs:
         run: |
           set -eu
           sh tools/release/package-camera.sh --slot "build/dtt-dashcam-${VERSION}-slot.img" --version "$VERSION" \
-            --counter "$COUNTER" --min-counter "$MIN_COUNTER" --out dist | tee pkg.txt
+            --counter "$COUNTER" --min-counter "$MIN_COUNTER" --navd build/navd --out dist | tee pkg.txt
+          rm build/navd   # in the signed package
           grep -E '^(public_key|key_id)=' pkg.txt >> "$GITHUB_OUTPUT"
       - name: Sign the SD set for the installers (tools/release/package-sdset.sh)
         env:
@@ -549,7 +551,8 @@ jobs:
           # shellcheck disable=SC2086 # args is a list of plain words
           target/release/dtt-release release-index --tag "$TAG" \
             --published-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --public-key "$PUBLIC_KEY" \
-            --camera "dist/dtt-dashcam-$VERSION.dttpkg" $args --out dist/release.json
+            --camera "dist/dtt-dashcam-$VERSION.dttpkg" \
+            --addon "navd=dist/dtt-navigation-$VERSION.dttpkg" $args --out dist/release.json
           python3 -I tools/release/check-release-json.py dist/release.json dist
           # No release without its corresponding source (GPL/LGPL, os/README.md).
           python3 -I tools/release/check-sources.py "dist/dtt-dashcam-$VERSION-sources.tar" \
@@ -574,6 +577,7 @@ jobs:
             echo
             echo "- **To install on the camera, or update it by memory card:** download \`dtt-install-windows.zip\`, \`dtt-install-macos.zip\` or \`dtt-install-linux-….tar.gz\`, unpack it and start \`dtt-install\`. You also need your own copy of 70mai's firmware file; the README's [Install](https://github.com/$GITHUB_REPOSITORY#install) section says how."
             echo "- Camera: \`dtt-dashcam-$VERSION.dttpkg\` (counter $(sed -n 's/.*"counter":\([0-9]*\).*/\1/p' dist/release.json), slot update, A/B with automatic fallback), for cameras set up for updates over Wi-Fi; that way has not been proven on a camera yet."
+            echo "- Navigation (optional): \`dtt-navigation-$VERSION.dttpkg\` adds maps and route guidance to a camera that runs $VERSION. The app fetches and installs it when you switch navigation on; there is nothing to download by hand."
             echo "- Android: \`dtt-a800s-full-$VERSION.apk\` (dtt.a800s) and \`dtt-a800s-live-$VERSION.apk\` (dtt.a800s.live). Install both; they update the earlier builds in place."
             echo "- Source: \`dtt-dashcam-$VERSION-sources.tar\` is the corresponding source of the GPL and LGPL software in the camera image (busybox, mtd-utils, U-Boot tools, libnl, the GCC runtime, Linux headers), with the licence texts, the Buildroot configuration and \`SOURCES.md\` on how to rebuild; \`dtt-dashcam-$VERSION-legal-manifest.csv\` lists every package and licence. Our own code is this repository at \`$TAG\`."
             echo "- \`dtt-dashcam-$VERSION-sdcard-set.zip\` is the signed set of our files for the web installer; \`dtt-dashcam-$VERSION-slot.img\` is the slot image alone."

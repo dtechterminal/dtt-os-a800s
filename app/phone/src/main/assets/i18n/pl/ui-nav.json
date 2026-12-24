@@ -71,5 +71,14 @@
  "The camera has the route and starts guiding when it has a GPS fix.": "Kamera ma trasę i zacznie prowadzić, gdy złapie sygnał GPS.",
  "The camera cannot read the map for this route, so it does not guide. Check the card, or send the map again.": "Kamera nie może odczytać mapy dla tej trasy, więc nie prowadzi. Sprawdź kartę albo wyślij mapę jeszcze raz.",
  "Open settings": "Otwórz ustawienia",
- "Route guidance is off. Switch it on to send routes to the camera.": "Prowadzenie po trasie jest wyłączone. Włącz je, aby wysyłać trasy do kamery."
+ "Route guidance is off. Switch it on to send routes to the camera.": "Prowadzenie po trasie jest wyłączone. Włącz je, aby wysyłać trasy do kamery.",
+ "Downloading navigation…": "Pobieranie nawigacji…",
+ "Install navigation": "Zainstaluj nawigację",
+ "Its map screen and route guidance go. The maps on the memory card stay; remove them under Maps first if you want the space.": "Ekran mapy i prowadzenie po trasie znikną. Mapy na karcie pamięci zostaną; jeśli potrzebujesz miejsca, najpierw usuń je w sekcji Mapy.",
+ "Navigation is extra software for the camera: a map on its screen, and turns shown and spoken on the way. The download is less than 1 MB.": "Nawigacja to dodatkowe oprogramowanie kamery: mapa na jej ekranie oraz zakręty pokazywane i zapowiadane głosem po drodze. Pobieranie zajmuje mniej niż 1 MB.",
+ "Navigation is installed on the camera.": "Nawigacja jest zainstalowana w kamerze.",
+ "Remove navigation from the camera?": "Usunąć nawigację z kamery?",
+ "Removing navigation from the camera…": "Usuwanie nawigacji z kamery…",
+ "Sending navigation to the camera…": "Wysyłanie nawigacji do kamery…",
+ "The camera is installing navigation. It goes on recording.": "Kamera instaluje nawigację. Nagrywanie trwa dalej."
 }

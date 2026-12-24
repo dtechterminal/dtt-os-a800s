@@ -13,9 +13,11 @@ import os
 import re
 import sys
 
-TOP = ["format", "tag", "version", "published_at", "app", "camera"]
+TOP = ["format", "tag", "version", "published_at", "app", "camera", "addons"]
 APP = ["flavor", "package", "version_code", "version_name", "asset", "sha256", "size", "cert_sha256"]
 CAMERA = ["version", "counter", "min_counter", "asset", "sha256", "size", "release_key_id", "scope"]
+ADDON = ["name", "version", "counter", "asset", "sha256", "size", "release_key_id"]
+ADDONS = ["navd"]
 FLAVORS = [("full", "dtt.a800s"), ("live", "dtt.a800s.live")]
 HEX64 = re.compile(r"[0-9a-f]{64}")
 
@@ -83,6 +85,15 @@ def main():
     if c["scope"] not in ("reboot", "service"):
         fail("camera: scope")
     asset(sys.argv[2], c, "camera")
+    if not isinstance(j["addons"], list) or len(j["addons"]) != len(ADDONS):
+        fail(f"addons must list {ADDONS}")
+    for a, name in zip(j["addons"], ADDONS):
+        keys(a, ADDON, f"add-on {name}")
+        if a["name"] != name or a["version"] != c["version"] or a["counter"] != c["counter"]:
+            fail(f"add-on {name}: {a['name']} {a['version']} {a['counter']}, not the camera's release")
+        if not (HEX64.fullmatch(a["sha256"]) and is_int(a["size"]) and a["release_key_id"] == c["release_key_id"]):
+            fail(f"add-on {name}: sha256, size or release_key_id")
+        asset(sys.argv[2], a, f"add-on {name}")
     print(f"release.json OK: {j['tag']}, counter {c['counter']}, key {c['release_key_id']}")
 
 

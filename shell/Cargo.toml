@@ -24,7 +24,7 @@ required-features = ["sim"]
 
 [features]
 default = ["sim"]
-sim = ["dep:png"]
+sim = ["dep:png", "dtt-navd/server"]
 # Phase 1 lab images: `shell stockbridge` runs the feed adapter (stockbridge/) from the same
 # binary, which keeps the slot under the stock bootcmd read (README "Phase 1 data path").
 stockbridge = ["dep:stockbridge"]
@@ -32,8 +32,10 @@ stockbridge = ["dep:stockbridge"]
 powerd = ["dep:powerd"]
 
 [dependencies]
-# The map: packs, drawing (docs/NAVIGATION.md). No dependencies of its own.
+# The map screen: positions, names and scales (docs/NAVIGATION.md); the drawing is navd's, the
+# add-on, asked through its client.
 dtt-nav = { path = "../nav" }
+dtt-navd = { path = "../navd", default-features = false }
 # Unpacks the chosen language's glyphs and texts (README "Languages"). Pure Rust backend, as in
 # camweb, which brings it into the camera's binary anyway.
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }

@@ -105,7 +105,8 @@ The app asks GitHub for the latest release of `dtechterminal/dtt-os-a800s`
 {"format":1,"tag":"v1.2.0","version":"1.2.0","published_at":"2026-12-20T12:00:00Z",
  "app":[{"flavor":"full","package":"dtt.a800s","version_code":10200,"version_name":"1.2.0","asset":"dtt-a800s-full-1.2.0.apk","sha256":"<64 hex>","size":123,"cert_sha256":"<64 hex>"},
         {"flavor":"live","package":"dtt.a800s.live","version_code":10200,"version_name":"1.2.0","asset":"dtt-a800s-live-1.2.0.apk","sha256":"<64 hex>","size":123,"cert_sha256":"<64 hex>"}],
- "camera":{"version":"1.2.0","counter":10200,"min_counter":10200,"asset":"dtt-dashcam-1.2.0.dttpkg","sha256":"<64 hex>","size":123,"release_key_id":"b5b793aaa3814bcc","scope":"reboot"}}
+ "camera":{"version":"1.2.0","counter":10200,"min_counter":10200,"asset":"dtt-dashcam-1.2.0.dttpkg","sha256":"<64 hex>","size":123,"release_key_id":"b5b793aaa3814bcc","scope":"reboot"},
+ "addons":[{"name":"navd","version":"1.2.0","counter":10200,"asset":"dtt-navigation-1.2.0.dttpkg","sha256":"<64 hex>","size":123,"release_key_id":"b5b793aaa3814bcc"}]}
 ```
 
 - One line, fields in this order, `format` 1 (a reader refuses other formats). `published_at` is
@@ -117,6 +118,10 @@ The app asks GitHub for the latest release of `dtechterminal/dtt-os-a800s`
   (`dtt-release release-index`); `sha256` is the package's, which is the upload id in
   `PUT /api/v1/update/package/{sha256}` (API.md §11). `scope` is `reboot` for slot packages.
   The app offers the update when `counter` is above the camera's `current.counter`.
+- `addons` (since the release after 1.0.0, whose app ignores it): programs that are not in the
+  firmware, today navigation (navd/README.md), signed with the same key for exactly this release.
+  The app looks for them in the release its camera runs, `releases/tags/vX.Y.Z`, not in the
+  latest one.
 - Each asset's download URL is in the GitHub release's `assets[]` by name; the app checks
   `size` and `sha256` before using a file.
 

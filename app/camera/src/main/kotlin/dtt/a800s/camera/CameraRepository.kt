@@ -112,6 +112,9 @@ interface CameraRepository {
     /** `DELETE /api/v1/nav/route`: guidance ends. */
     suspend fun navClearRoute(): dtt.a800s.camera.nav.NavStatus = notSupported("nav")
 
+    /** `DELETE /api/v1/nav/addon`: guidance goes off and navigation leaves the camera; its maps stay on the card. */
+    suspend fun navRemoveAddon(): dtt.a800s.camera.nav.NavStatus = notSupported("nav")
+
     // ---- Speed cameras (feature `speedcams`) ----
 
     /** `GET /api/v1/speedcams`: the list the camera holds, or null when it has none (404). */
@@ -360,6 +363,8 @@ object ErrorCodes {
     const val PACK_MISSING = "pack_missing"
     const val BAD_ROUTE = "bad_route"
     const val GUIDANCE_OFF = "guidance_off"
+    /** Navigation, an add-on, is not on the camera. */
+    const val ADDON_MISSING = "addon_missing"
     const val NOT_CONNECTED = "not_connected"
     /** The phone's storage is full (from this app, not the camera). */
     const val PHONE_FULL = "phone_full"

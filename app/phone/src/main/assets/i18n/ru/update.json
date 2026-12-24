@@ -41,6 +41,7 @@
  "Latest release not usable by this app ({0})": "Последний выпуск не подходит этому приложению ({0})",
  "Latest release {0}": "Последний выпуск {0}",
  "Left out of the release: {0}": "Не вошло в выпуск: {0}",
+ "Navigation is going to the camera": "Навигация отправляется в регистратор",
  "New versions of this app and of the camera's software, and when the camera's update is ready to install.": "Новые версии приложения и ПО регистратора, а также когда обновление регистратора готово к установке.",
  "No releases yet": "Выпусков пока нет",
  "Not checked yet": "Ещё не проверялось",

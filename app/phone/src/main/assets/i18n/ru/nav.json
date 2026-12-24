@@ -24,5 +24,15 @@
  "Turn sharply left": "Резко налево",
  "Turn sharply right": "Резко направо",
  "{0} is on the camera.": "Карта «{0}» теперь в регистраторе.",
- "Route guidance is off.": "Ведение по маршруту выключено."
+ "Route guidance is off.": "Ведение по маршруту выключено.",
+ "Couldn't download navigation. Check the phone's internet connection.": "Не удалось скачать навигацию. Проверьте подключение телефона к интернету.",
+ "Downloading navigation stopped ({0}). Try again.": "Загрузка навигации остановилась ({0}). Попробуйте ещё раз.",
+ "Navigation is not installed on the camera.": "Навигация не установлена в регистраторе.",
+ "The camera did not finish installing navigation. Try again.": "Регистратор не закончил установку навигации. Попробуйте ещё раз.",
+ "The camera has no room for navigation.": "В регистраторе нет места для навигации.",
+ "The camera is busy. Try again in a minute.": "Регистратор занят. Попробуйте ещё раз через минуту.",
+ "The camera is getting an update. Install navigation when it is done.": "Регистратор получает обновление. Установите навигацию, когда оно закончится.",
+ "The camera is too hot. Try again when it has cooled.": "Регистратор слишком горячий. Попробуйте ещё раз, когда он остынет.",
+ "The camera's version changed meanwhile. Try again.": "Версия регистратора за это время изменилась. Попробуйте ещё раз.",
+ "There is no navigation for the camera's version {0}. Update the camera first.": "Для версии регистратора {0} навигации нет. Сначала обновите регистратор."
 }

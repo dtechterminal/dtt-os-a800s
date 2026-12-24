@@ -229,7 +229,7 @@ fun AppNav(
         back = ::back, page = { go(Routes.SettingsPart(it)) }, system = { go(Routes.System) }, update = { go(Routes.Update) }, health = { go(Routes.Health) },
         phones = { go(Routes.PairedPhones) }, voice = { go(Routes.CameraVoice) }, licences = { go(Routes.Licences) },
         speedcamCountries = { go(Routes.SpeedcamCountries) },
-        cardSpace = { go(Routes.CardSpace) }, startPicture = { go(Routes.StartPicture) }, maps = { go(Routes.MapPacks) },
+        cardSpace = { go(Routes.CardSpace) }, startPicture = { go(Routes.StartPicture) }, maps = { go(Routes.MapPacks) }, addon = c.navAddon,
     )
 
     val screens = entryProvider<NavKey> {
@@ -275,9 +275,9 @@ fun AppNav(
         }
         entry<Routes.Health> { HealthScreen(session, ::back) }
         entry<Routes.Navigate> {
-            NavScreen(viewModel { NavViewModel(c.repository, session, c.maps, c.mapPacks, c.places) }, c.navAsked, ::back, onSwitch = { go(Routes.SettingsPart(SettingsPage.NAVIGATION)) }) { go(Routes.MapPacks) }
+            NavScreen(viewModel { NavViewModel(c.repository, session, c.maps, c.mapPacks, c.places) }, c.navAddon, c.navAsked, ::back, onSwitch = { go(Routes.SettingsPart(SettingsPage.NAVIGATION)) }) { go(Routes.MapPacks) }
         }
-        entry<Routes.MapPacks> { MapPacksScreen(viewModel { MapPacksViewModel(c.repository, session, c.maps, c.mapSender) }, ::back) }
+        entry<Routes.MapPacks> { MapPacksScreen(viewModel { MapPacksViewModel(c.repository, session, c.maps, c.mapSender) }, c.navAddon, ::back) }
         entry<Routes.Performance> {
             PerformanceScreen(
                 viewModel { PerformanceViewModel(session, c.repository, c.perf) },

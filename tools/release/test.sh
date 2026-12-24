@@ -74,6 +74,9 @@ for lab in usr/sbin/dropbear root/.ssh/authorized_keys etc/dtt/debug-lab/wifi.co
 	if python3 -I "$HERE/check-slot.py" "$T/lab.img" 1.2.0 10200 >/dev/null 2>&1; then die "lab file $lab accepted"; fi; ok
 done
 
+# A stand-in for navd: the header of a static 32-bit ARM program.
+{ printf '\177ELF\001\001\001\000\000\000\000\000\000\000\000\000\002\000\050\000'; head -c 4000 /dev/urandom; } > "$T/navd"
+
 # --- package-camera.sh + release-index, throwaway key --------------------------------------
 (cd "$ROOT" && cargo build -q --release --locked -p dtt-release)
 TARGET=$(cd "$ROOT" && cargo metadata --format-version 1 --no-deps | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
@@ -89,7 +92,7 @@ if sh "$HERE/package-camera.sh" --slot "$T/slot.img" --version 1.2.0 --counter 1
 	die "package-camera signed with a key the cameras do not trust"
 fi; ok
 DTT_KEYS_FILE=$T/keys.txt SOURCE_DATE_EPOCH=1797760800 \
-	sh "$HERE/package-camera.sh" --slot "$T/slot.img" --version 1.2.0 --counter 10200 --out "$T/dist" > "$T/pkg.txt" 2>"$T/pkg.err" ||
+	sh "$HERE/package-camera.sh" --slot "$T/slot.img" --version 1.2.0 --counter 10200 --navd "$T/navd" --out "$T/dist" > "$T/pkg.txt" 2>"$T/pkg.err" ||
 	{ cat "$T/pkg.err" >&2; die "package-camera"; }
 ok
 grep -q "^key_id=" "$T/pkg.txt" || die "no key_id"
@@ -97,8 +100,12 @@ grep -q "counter 10200 (min 10200)" "$T/pkg.err" || die "verify line"; ok
 if grep -q "$(head -c 20 "$T/throwaway.key")" "$T/pkg.txt" "$T/pkg.err"; then die "the key seed is in the output"; fi; ok
 # Reproducible: the same inputs give the same package.
 DTT_KEYS_FILE=$T/keys.txt SOURCE_DATE_EPOCH=1797760800 \
-	sh "$HERE/package-camera.sh" --slot "$T/slot.img" --version 1.2.0 --counter 10200 --out "$T/dist2" > "$T/pkg2.txt" 2>/dev/null
-[ "$(grep ^sha256= "$T/pkg.txt")" = "$(grep ^sha256= "$T/pkg2.txt")" ] || die "package not reproducible"; ok
+	sh "$HERE/package-camera.sh" --slot "$T/slot.img" --version 1.2.0 --counter 10200 --navd "$T/navd" --out "$T/dist2" > "$T/pkg2.txt" 2>/dev/null
+[ "$(grep sha256= "$T/pkg.txt")" = "$(grep sha256= "$T/pkg2.txt")" ] || die "package not reproducible"; ok
+[ -s "$T/dist/dtt-navigation-1.2.0.dttpkg" ] || die "no navigation package"; ok
+if DTT_KEYS_FILE=$T/keys.txt sh "$HERE/package-camera.sh" --slot "$T/slot.img" --version 1.2.0 --counter 10200 --navd "$T/slot.img" --out "$T/dist3" >/dev/null 2>&1; then
+	die "package-camera took something that is no camera program as navd"
+fi; ok
 
 # --- package-sdset.sh: the signed SD set, same throwaway key --------------------------------
 if sh "$HERE/package-sdset.sh" --slot "$T/slot.img" --version 1.2.0 --counter 10200 --out "$T/sets" >/dev/null 2>&1; then
@@ -202,6 +209,7 @@ head -c 2000 /dev/urandom > "$T/dist/dtt-a800s-live-1.2.0.apk"
 CERT=$(printf 'c%.0s' $(seq 64))
 "$DTT_RELEASE" release-index --tag v1.2.0 --published-at 2026-12-20T12:00:00Z --public-key "$PK" \
 	--camera "$T/dist/dtt-dashcam-1.2.0.dttpkg" \
+	--addon "navd=$T/dist/dtt-navigation-1.2.0.dttpkg" \
 	--app "flavor=full,package=dtt.a800s,version_code=10200,version_name=1.2.0,cert_sha256=$CERT,file=$T/dist/dtt-a800s-full-1.2.0.apk" \
 	--app "flavor=live,package=dtt.a800s.live,version_code=10200,version_name=1.2.0,cert_sha256=$CERT,file=$T/dist/dtt-a800s-live-1.2.0.apk" \
 	--out "$T/dist/release.json"

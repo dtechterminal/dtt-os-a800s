@@ -71,5 +71,14 @@
  "The camera has the route and starts guiding when it has a GPS fix.": "La cámara tiene la ruta y empezará a guiar cuando tenga señal GPS.",
  "The camera cannot read the map for this route, so it does not guide. Check the card, or send the map again.": "La cámara no puede leer el mapa de esta ruta, así que no guía. Revisa la tarjeta o envía el mapa otra vez.",
  "Open settings": "Abrir ajustes",
- "Route guidance is off. Switch it on to send routes to the camera.": "La guía de ruta está desactivada. Actívala para enviar rutas a la cámara."
+ "Route guidance is off. Switch it on to send routes to the camera.": "La guía de ruta está desactivada. Actívala para enviar rutas a la cámara.",
+ "Downloading navigation…": "Descargando la navegación…",
+ "Install navigation": "Instalar navegación",
+ "Its map screen and route guidance go. The maps on the memory card stay; remove them under Maps first if you want the space.": "Desaparecen su pantalla de mapa y la guía de ruta. Los mapas de la tarjeta de memoria se quedan; si quieres el espacio, quítalos antes en Mapas.",
+ "Navigation is extra software for the camera: a map on its screen, and turns shown and spoken on the way. The download is less than 1 MB.": "La navegación es software adicional para la cámara: un mapa en su pantalla y los giros mostrados y dichos en voz alta durante el camino. La descarga ocupa menos de 1 MB.",
+ "Navigation is installed on the camera.": "La navegación está instalada en la cámara.",
+ "Remove navigation from the camera?": "¿Quitar la navegación de la cámara?",
+ "Removing navigation from the camera…": "Quitando la navegación de la cámara…",
+ "Sending navigation to the camera…": "Enviando la navegación a la cámara…",
+ "The camera is installing navigation. It goes on recording.": "La cámara está instalando la navegación. Sigue grabando."
 }

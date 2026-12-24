@@ -54,6 +54,11 @@ data class NavStatus(
     val moving: Boolean? = null,
     val position: NavPosition? = null,
     val upload: NavUpload? = null,
+    /**
+     * The navigation add-on is on the camera. It is not part of the camera's software: without it
+     * the camera takes no map and no route (`addon_missing`).
+     */
+    val addon: Boolean = true,
     /** Route guidance is switched on (the camera's setting [SETTING]); off, it takes no route. */
     val guidanceOn: Boolean = false,
     val route: NavRouteHeld? = null,

@@ -24,5 +24,15 @@
  "Turn sharply left": "Giro cerrado a la izquierda",
  "Turn sharply right": "Giro cerrado a la derecha",
  "{0} is on the camera.": "{0} ya está en la cámara.",
- "Route guidance is off.": "La guía de ruta está desactivada."
+ "Route guidance is off.": "La guía de ruta está desactivada.",
+ "Couldn't download navigation. Check the phone's internet connection.": "No se pudo descargar la navegación. Comprueba la conexión a internet del teléfono.",
+ "Downloading navigation stopped ({0}). Try again.": "La descarga de la navegación se detuvo ({0}). Inténtalo de nuevo.",
+ "Navigation is not installed on the camera.": "La navegación no está instalada en la cámara.",
+ "The camera did not finish installing navigation. Try again.": "La cámara no terminó de instalar la navegación. Inténtalo de nuevo.",
+ "The camera has no room for navigation.": "La cámara no tiene espacio para la navegación.",
+ "The camera is busy. Try again in a minute.": "La cámara está ocupada. Inténtalo de nuevo en un minuto.",
+ "The camera is getting an update. Install navigation when it is done.": "La cámara está recibiendo una actualización. Instala la navegación cuando termine.",
+ "The camera is too hot. Try again when it has cooled.": "La cámara está demasiado caliente. Inténtalo de nuevo cuando se enfríe.",
+ "The camera's version changed meanwhile. Try again.": "La versión de la cámara cambió mientras tanto. Inténtalo de nuevo.",
+ "There is no navigation for the camera's version {0}. Update the camera first.": "No hay navegación para la versión {0} de la cámara. Actualiza primero la cámara."
 }

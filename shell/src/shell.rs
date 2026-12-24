@@ -495,6 +495,8 @@ pub struct Shell {
     video_changed: bool,
     /// Performance mode data (perfd's feed).
     pub perf: crate::perf::Model,
+    /// The navigation add-on is on this camera ([`Shell::set_navigation`]).
+    navigation: bool,
     /// Navigation screens' data ([`crate::navui`]).
     pub nav: crate::navui::Model,
     /// The map screen's state.
@@ -596,6 +598,7 @@ impl Shell {
             watermark: None,
             video_changed: false,
             perf: crate::perf::Model::default(),
+            navigation: true,
             nav: crate::navui::Model::default(),
             map: crate::navui::MapUi::default(),
             map_open: false,
@@ -1754,7 +1757,9 @@ impl Shell {
                 self.open_rear();
             }
             // Navigation in one press: hold MENU.
-            Gesture::Long(Key::K4) if self.mode() == Mode::Stopped => self.open_nav(),
+            Gesture::Long(Key::K4) if self.mode() == Mode::Stopped && self.navigation => {
+                self.open_nav()
+            }
             Gesture::Short(k) => match (self.mode(), k) {
                 // Any key goes on to the driving screen.
                 (Mode::Start, _) => self.start_until = None,
@@ -1779,7 +1784,19 @@ impl Shell {
         self.push(Screen::Nav(crate::navui::View::Map));
     }
 
-    /// Gives the map screen its drawer (the camera: a thread reading the card's packs).
+    /// Whether the navigation add-on is on the camera (docs/NAVIGATION.md "An add-on"). Without
+    /// it nothing of navigation shows: no hint at the key, no screens.
+    pub fn set_navigation(&mut self, on: bool) {
+        if self.navigation == on {
+            return;
+        }
+        self.navigation = on;
+        if !on {
+            self.stack.retain(|s| !matches!(s, Screen::Nav(_)));
+        }
+    }
+
+    /// Gives the map screen its drawer (the camera: a thread that asks navd).
     pub fn set_map_engine(&mut self, e: crate::mapview::Engine) {
         self.map.set_engine(e);
     }

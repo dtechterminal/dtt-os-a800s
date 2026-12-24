@@ -656,5 +656,7 @@ data class UpdatePackage(
     val minCounter: Int? = null,
     /** The package already on the phone's storage: uploaded from here without another copy. */
     val file: java.io.File? = null,
+    /** An add-on (navigation): a camera takes it even when it cannot install updates over Wi-Fi. */
+    val addon: Boolean = false,
     val bytes: () -> java.io.InputStream,
 )

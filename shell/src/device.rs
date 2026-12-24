@@ -769,8 +769,8 @@ pub struct Config {
     pub supervisor: PathBuf,
     /// speedcamd's feed (`speedcam` section: the camera-ahead badge).
     pub speedcam: PathBuf,
-    /// Folder of map packs (`*.dttmap`) on the card (docs/NAVIGATION.md).
-    pub maps: PathBuf,
+    /// The navigation add-on's program (docs/NAVIGATION.md "An add-on"): there or not.
+    pub navd_file: PathBuf,
     /// Settings file.
     pub settings: PathBuf,
     /// The zone file camweb keeps (CONTRACTS "Camera clock"; read every 2 s).
@@ -796,7 +796,7 @@ impl Default for Config {
             perfd: "/tmp/perfd.sock".into(),
             supervisor: "/run/dtt/supervisor.sock".into(),
             speedcam: "/tmp/speedcam.sock".into(),
-            maps: "/mnt/mmc/.dtt-maps".into(),
+            navd_file: dtt_navd::client::installed_file("/pkg".as_ref()),
             settings: "/data/shell.json".into(),
             zone_file: "/data/camweb/utc_offset_s".into(),
             start_picture: "/data/camweb/start-picture.bin".into(),
@@ -901,15 +901,14 @@ pub fn run(cfg: Config) -> io::Result<()> {
     let mut df_stamp = None;
     let mut df_check = Instant::now();
     let mut sup_check = Instant::now();
-    // The map drawer: a thread that sleeps until the map screen asks for a picture, and holds
-    // no pack until then.
-    let opener = crate::mapview::Routed(
-        crate::mapview::DirOpener(cfg.maps.clone()),
-        // The route the follower drives (speedcamd, `speedcam::guide`): the phone's, or the
-        // one found after a wrong turn.
+    // The map drawer: a thread that sleeps until the map screen asks for a picture, and then
+    // asks navd.
+    match crate::mapview::Engine::threaded(
+        crate::mapview::Navd::camera(Some(cfg.supervisor.clone())),
+        // The route being driven (speedcamd, `speedcam::guide`): the phone's, or the one found
+        // after a wrong turn.
         crate::mapview::RouteAt::File("/tmp/nav-follow/route.bin".into()),
-    );
-    match crate::mapview::Engine::threaded(Box::new(opener)) {
+    ) {
         Ok(e) => shell.set_map_engine(e),
         Err(e) => eprintln!("shell: map thread: {e}"),
     }
@@ -1031,6 +1030,7 @@ pub fn run(cfg: Config) -> io::Result<()> {
         }
         if Instant::now() >= sup_check {
             sup_check = Instant::now() + SUPERVISOR_POLL;
+            shell.set_navigation(cfg.navd_file.is_file());
             // No supervisor (the simulator, a bench run): nothing changes.
             if let Ok(st) = request(&cfg.supervisor, r#"{"op":"status"}"#) {
                 shell.on_supervisor(&st, boot_uptime_s(), t);

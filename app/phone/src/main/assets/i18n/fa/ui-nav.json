@@ -71,5 +71,14 @@
  "The camera has the route and starts guiding when it has a GPS fix.": "مسیر به دوربین رسیده است و با پیدا شدن موقعیت GPS راهنمایی شروع می‌شود.",
  "The camera cannot read the map for this route, so it does not guide. Check the card, or send the map again.": "دوربین نمی‌تواند نقشهٔ این مسیر را بخواند، برای همین راهنمایی نمی‌کند. کارت را بررسی کنید یا نقشه را دوباره بفرستید.",
  "Open settings": "باز کردن تنظیمات",
- "Route guidance is off. Switch it on to send routes to the camera.": "راهنمایی مسیر خاموش است. برای فرستادن مسیر به دوربین آن را روشن کنید."
+ "Route guidance is off. Switch it on to send routes to the camera.": "راهنمایی مسیر خاموش است. برای فرستادن مسیر به دوربین آن را روشن کنید.",
+ "Downloading navigation…": "در حال دانلود مسیریابی…",
+ "Install navigation": "نصب مسیریابی",
+ "Its map screen and route guidance go. The maps on the memory card stay; remove them under Maps first if you want the space.": "صفحهٔ نقشهٔ دوربین و راهنمایی مسیر حذف می‌شوند. نقشه‌های روی کارت حافظه می‌مانند؛ اگر به فضای آن‌ها نیاز دارید، ابتدا آن‌ها را از بخش نقشه‌ها حذف کنید.",
+ "Navigation is extra software for the camera: a map on its screen, and turns shown and spoken on the way. The download is less than 1 MB.": "مسیریابی نرم‌افزار اضافی دوربین است: نقشه روی صفحهٔ آن، و پیچ‌هایی که در راه نشان داده و گفته می‌شوند. حجم دانلود کمتر از ۱ مگابایت است.",
+ "Navigation is installed on the camera.": "مسیریابی روی دوربین نصب است.",
+ "Remove navigation from the camera?": "مسیریابی از دوربین حذف شود؟",
+ "Removing navigation from the camera…": "در حال حذف مسیریابی از دوربین…",
+ "Sending navigation to the camera…": "در حال ارسال مسیریابی به دوربین…",
+ "The camera is installing navigation. It goes on recording.": "دوربین در حال نصب مسیریابی است. ضبط ادامه دارد."
 }

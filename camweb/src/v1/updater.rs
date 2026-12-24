@@ -166,6 +166,16 @@ pub fn verify(cfg: &UpdaterCfg, path: &Path) -> Result<Value, CallError> {
     )
 }
 
+/// `{"op":"remove_addon","name"}`.
+pub fn remove_addon(cfg: &UpdaterCfg, name: &str) -> Result<Value, CallError> {
+    call(
+        cfg,
+        &json!({"op": "remove_addon", "name": name}),
+        Duration::from_secs(30),
+        &mut |_| {},
+    )
+}
+
 /// `{"op":"install","path"}`: progress lines to `on_event`, then the result: `state`
 /// `idle` (services restarted) or `restarting` (a slot install; the updater reboots next).
 pub fn install(

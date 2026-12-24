@@ -30,7 +30,9 @@
 //! A/B boot script is in its U-Boot environment (`dtt-updater status` `armed`; an SD install of
 //! a current `FW_DR2800.bin` arms it, updater/README.md). Every release package is a slot
 //! package, so while it is false an upload is refused at its first chunk (409 `not_armed`)
-//! instead of after the whole package. The mock is armed; tests clear [`UpdateState::armed`].
+//! instead of after the whole package. An add-on (`?addon=1`; navd, updater/README.md
+//! "Add-ons") needs no boot script and is taken anyway: whether the package is one, the
+//! updater decides. The mock is armed; tests clear [`UpdateState::armed`].
 
 use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
@@ -107,6 +109,25 @@ impl UpdateState {
     }
 }
 
+/// Asks the updater to remove an add-on.
+pub fn remove_addon(v1: &V1, name: &str) -> Result<(), ApiError> {
+    {
+        let g = v1.lock();
+        if matches!(
+            g.update.state.as_str(),
+            "verifying" | "installing" | "restarting"
+        ) {
+            return Err(ApiError::new(409, "busy", "the updater is busy"));
+        }
+    }
+    let Some(cfg) = updater_cfg(v1) else {
+        return Err(ApiError::new(503, "updater_unavailable", "no updater"));
+    };
+    updater::remove_addon(cfg, name)
+        .map(|_| ())
+        .map_err(|e| unavailable(&e))
+}
+
 /// 409 `not_armed`: the camera's boot environment has no A/B boot script yet.
 fn not_armed() -> ApiError {
     ApiError::new(
@@ -123,6 +144,8 @@ pub struct Upload {
     pub received: u64,
     /// The staged file (`<staging>/<sha256>.pkg`).
     pub path: PathBuf,
+    /// An add-on (`?addon=1`): installed without the A/B boot script.
+    pub addon: bool,
 }
 
 fn updater_cfg(v1: &V1) -> Option<&UpdaterCfg> {
@@ -421,6 +444,7 @@ pub fn upload(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFu
             "" => None,
             v => Some(v.parse().map_err(|_| invalid_value("bad size"))?),
         };
+        let addon = q.get("addon") == "1";
         // A new upload: the updater's word on `armed`, and a place with room for it.
         let mut fresh: Option<PathBuf> = None;
         if offset == 0 {
@@ -445,7 +469,8 @@ pub fn upload(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFu
                     return Err(unavailable(&e));
                 }
             }
-            if !v1.lock().update.armed {
+            // An add-on is a file next to the running slot: no boot script is needed for it.
+            if !addon && !v1.lock().update.armed {
                 return Err(not_armed());
             }
             let Some(total) = size else {
@@ -480,6 +505,7 @@ pub fn upload(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFu
                     size: size.unwrap_or(0),
                     received: 0,
                     path: path.clone(),
+                    addon,
                 });
                 g.update.staged = None;
                 path
@@ -704,7 +730,7 @@ pub fn install(s: &AppState, req: &Req) -> HResult {
         {
             return Err(not_found("no verified package with this sha256"));
         }
-        if !g.update.armed {
+        if !g.update.armed && !g.update.upload.as_ref().is_some_and(|u| u.addon) {
             return Err(not_armed());
         }
         if g.mock.pending_moments() > 0 {

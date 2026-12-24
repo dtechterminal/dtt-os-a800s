@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -128,6 +130,8 @@ class Updates(
     private val clock: () -> Long,
     slug: String,
     io: CoroutineDispatcher = Dispatchers.IO,
+    /** The navigation add-on is going to the camera, which holds one package at a time: the update waits. */
+    private val addonBusy: Flow<Boolean> = flowOf(false),
 ) {
     private val checker = ReleaseChecker(http, slug, clock)
     private val fetcher = PackageFetcher(http, io)
@@ -420,12 +424,17 @@ class Updates(
         }
         // No upload while an event clip is written or clips are being saved; resume when that ends.
         scope.launch {
-            combine(session.state, clipDownloads) { s, n -> CameraUpdateRules.uploadBlocked(s, n) }.distinctUntilChanged().collect { why ->
+            combine(session.state, clipDownloads, addonBusy) { s, n, addon ->
+                CameraUpdateRules.uploadBlocked(s, n) ?: tr("Navigation is going to the camera").takeIf { addon }
+            }.distinctUntilChanged().collect { why ->
                 _progress.update { it.copy(uploadBlocked = why) }
                 if (why != null) uploadJob?.cancel() else maybeUpload()
             }
         }
     }
+
+    /** A camera package is being sent or installed. */
+    val sendingToCamera: Boolean get() = _record.value.camera?.let { it.installing || it.stage == CameraJob.Stage.UPLOADING } == true
 
     private fun followingInstall(): Boolean = _record.value.camera?.let { it.installing || it.stage == CameraJob.Stage.DONE } == true
 

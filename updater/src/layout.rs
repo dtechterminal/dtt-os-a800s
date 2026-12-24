@@ -67,6 +67,10 @@ pub struct PkgConfig {
     pub builtin_dir: PathBuf,
     /// Components that may be updated with scope `service` (one binary each).
     pub components: Vec<String>,
+    /// Add-ons: programs that are not in the slot image and are installed only when the owner
+    /// asks (README "Add-ons"). One file each, like `components`.
+    #[serde(default)]
+    pub addons: Vec<String>,
     /// Seconds a restarted service must stay up before the update counts.
     pub health_window_s: u64,
     /// Largest service binary (bytes).
@@ -180,7 +184,7 @@ impl Layout {
         if self.slot.a.partition == self.slot.b.partition {
             return err(Code::BadManifest, "layout: both slots on one partition");
         }
-        for c in &self.pkg.components {
+        for c in self.pkg.components.iter().chain(&self.pkg.addons) {
             if !crate::manifest::valid_name(c) || c == crate::manifest::SLOT_COMPONENT {
                 return err(
                     Code::BadManifest,

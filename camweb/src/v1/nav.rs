@@ -1,17 +1,23 @@
 //! Maps and the route (API.md §20, docs/NAVIGATION.md): `/api/v1/nav/*`, feature `nav`.
 //!
 //! camweb keeps the map packs on the card (`<card>/.dtt-maps/<id>.dttmap`) and the route being
-//! driven in memory (`/tmp/nav/route.bin`). It never draws, matches or speaks: the shell reads
-//! the packs, the follower (speedcamd) reads the route and the pack and says where the drive
-//! stands (`guidance`, from its file in RAM).
+//! driven in memory (`/tmp/nav/route.bin`). It never draws, matches or speaks: navd, the
+//! navigation add-on, does, for the shell and speedcamd, which says where the drive stands
+//! (`guidance`, from its file in RAM).
+//!
+//! - **An add-on.** navd is not in the firmware. Until it is installed (`addon` in the
+//!   document) no map and no route is taken: 409 `addon_missing`. The app installs it like an
+//!   update (update.rs, `addon=1`). The switch for guidance may be on without it: it is the
+//!   owner's wish, and after an update of the firmware the app reads there that it is to
+//!   install the new release's add-on.
 //!
 //! - **The card is not written while the car moves.** An upload or a removal asks the GPS mux
 //!   for the speed first (`409 moving` at 2 m/s and up). Without a mux or a fix the car counts
 //!   as standing.
 //! - **Nothing from outside is trusted.** A pack arrives in signed chunks of at most 4 MiB
-//!   into one temporary file, is then read back whole (header, every section's CRC-32, its id)
-//!   and only then gets its name. A route is decoded, must name a pack that is there and must
-//!   be drivable on it (`dtt_nav::route::check`) before it is stored.
+//!   into one temporary file, is then read back whole by navd (header, every section's CRC-32,
+//!   its id) and only then gets its name. A route is decoded, must name a pack that is there
+//!   and must be drivable on it (navd again) before it is stored.
 //! - **Privacy.** A route says where the owner drives: it is kept in RAM only, never logged,
 //!   and not part of the diagnostics report. The log gets sizes, never names or ids.
 
@@ -25,7 +31,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use dtt_core::encoding::is_lower_hex;
 use dtt_nav::format::Header;
-use dtt_nav::reader::{FileSource, Pack, header_of};
+use dtt_nav::reader::{FileSource, header_of};
+use dtt_navd::client::Navd;
 use hyper::Request;
 use hyper::body::Incoming;
 use serde_json::{Value, json};
@@ -73,6 +80,10 @@ pub struct Cfg {
     pub store: Store,
     /// The follower's `nav` section (speedcamd's `/tmp/nav-follow/guidance.json`).
     pub guidance_file: PathBuf,
+    /// The navigation add-on.
+    pub navd: Navd,
+    /// Its program: installed or not (`None`: always, mock mode).
+    pub navd_file: Option<PathBuf>,
 }
 
 impl Cfg {
@@ -87,10 +98,12 @@ impl Cfg {
                 supervisor: Some(super::performance::SUPERVISOR_SOCKET.into()),
             },
             guidance_file: GUIDANCE_FILE.into(),
+            navd: Navd::camera(Some(super::performance::SUPERVISOR_SOCKET.into())),
+            navd_file: Some(dtt_navd::client::installed_file("/pkg".as_ref())),
         }
     }
 
-    /// Mock mode: under the data directory, no GPS.
+    /// Mock mode: under the data directory, no GPS, no navd ([`Cfg::navd_here`]).
     pub fn under(data_dir: &Path) -> Cfg {
         Cfg {
             route_file: data_dir.join("nav").join("route.bin"),
@@ -98,7 +111,15 @@ impl Cfg {
             max_bytes: None,
             store: Store::Direct,
             guidance_file: data_dir.join("nav").join("guidance.json"),
+            navd: Navd::camera(None),
+            navd_file: None,
         }
+    }
+
+    /// navd in this process, on the packs of the card at `sd_root` (mock mode, tests).
+    #[cfg(feature = "mock-navd")]
+    pub fn navd_here(&mut self, sd_root: &Path) {
+        self.navd = Navd::Here(dtt_navd::server::Cfg::new(sd_root.join(DIR)));
     }
 }
 
@@ -316,6 +337,24 @@ fn guidance(v1: &V1) -> Option<Value> {
     Some(out)
 }
 
+/// Whether the navigation add-on is on the camera.
+pub fn installed(v1: &V1) -> bool {
+    v1.cfg.nav.navd_file.as_ref().is_none_or(|f| f.is_file())
+}
+
+/// 409 `addon_missing` without it.
+pub fn need_addon(v1: &V1) -> Result<(), ApiError> {
+    if installed(v1) {
+        Ok(())
+    } else {
+        Err(ApiError::new(
+            409,
+            "addon_missing",
+            "navigation is not installed on the camera",
+        ))
+    }
+}
+
 /// The switch for route guidance: `ON` or `OFF`, off by default. Maps and the compass are not
 /// under it. While it is off no route is taken, so the follower has nothing to do.
 pub const SETTING: &str = "route_guidance";
@@ -386,6 +425,7 @@ fn document(v1: &V1) -> Value {
             "course_deg": f.course,
         })),
         "upload": upload,
+        "addon": installed(v1),
         "guidance_on": guidance_on(v1),
         // The follower's `nav` section (docs/NAVIGATION.md "Camera processes"), to the paired
         // phone only; never logged. Null while nothing follows a route.
@@ -536,6 +576,7 @@ fn begin(
     size: Option<u64>,
 ) -> Result<(Chunk, u64, Writing), ApiError> {
     let v1 = &s.v1;
+    need_addon(v1)?;
     card(v1)?;
     standing(v1)?;
     let d = dir(v1);
@@ -716,15 +757,20 @@ pub fn upload(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFu
 /// Reads the finished upload back whole and gives it its name, or drops it.
 fn finish(v1: &V1, id: &str) {
     let d = dir(v1);
-    let part = d.join(PART);
-    let checked = (|| -> Result<u64, &'static str> {
-        let src = FileSource::open(&part).map_err(|_| "unreadable")?;
-        let mut p = Pack::open(src, 16).map_err(|_| "bad_pack")?;
-        if p.header.id_hex() != id {
-            return Err("wrong_id");
-        }
-        p.verify().map_err(|_| "bad_pack")
-    })();
+    let checked = v1
+        .cfg
+        .nav
+        .navd
+        .connect()
+        .and_then(|mut n| n.verify(id))
+        .map_err(|e| log(&format!("nav: {e}")))
+        .map_or(Err("unreadable"), |r| {
+            r.map_err(|why| match why.as_str() {
+                "bad_pack" => "bad_pack",
+                "wrong_id" => "wrong_id",
+                _ => "unreadable",
+            })
+        });
     let store = &v1.cfg.nav.store;
     let placed = checked.and_then(|bytes| {
         // The same pack under another name (copied onto the card by hand) goes.
@@ -837,26 +883,34 @@ fn bad_route(reason: &'static str) -> ApiError {
 /// Checks a route against the pack it names and stores it.
 fn store_route(v1: &V1, bytes: &[u8]) -> Result<Value, ApiError> {
     let off = || ApiError::new(409, "guidance_off", "route guidance is switched off");
+    need_addon(v1)?;
     if !guidance_on(v1) {
         return Err(off());
     }
-    let (pack_id, route) = dtt_nav::session::decode(bytes).ok_or_else(|| bad_route("format"))?;
+    let (pack_id, _) = dtt_nav::session::decode(bytes).ok_or_else(|| bad_route("format"))?;
     let id = dtt_core::encoding::hex(&pack_id);
     let all = entries(v1);
-    let Some(e) = find(&all, &id) else {
+    if find(&all, &id).is_none() {
         return Err(
             ApiError::new(409, "pack_missing", "the route's map is not on the camera")
                 .details(json!({ "pack": id })),
         );
-    };
-    let mut pack = FileSource::open(&e.path)
-        .ok()
-        .and_then(|f| Pack::open(f, 32).ok())
-        .ok_or_else(|| bad_route("map"))?;
+    }
     // Every edge exists, follows the one before and breaks no turn restriction. Nothing of
     // the reason is logged or sent back: it would say where the route goes.
-    dtt_nav::route::check(&mut pack, &route, &dtt_nav::route::Opts::default())
-        .map_err(|_| bad_route("impossible"))?;
+    let fits = v1.cfg.nav.navd.connect().and_then(|mut n| n.check(bytes));
+    match fits {
+        Ok(Ok(())) => {}
+        Ok(Err(why)) => {
+            return Err(bad_route(if why == "map" { "map" } else { "impossible" }));
+        }
+        Err(e) => {
+            log(&format!("nav: {e}"));
+            return Err(
+                ApiError::new(503, "navd_unavailable", "navigation does not answer").retry_after(5),
+            );
+        }
+    }
     write_route(&v1.cfg.nav.route_file, bytes).map_err(|e| internal(format!("route: {e}")))?;
     // Switched off while the route was being checked.
     if !guidance_on(v1) {
@@ -892,6 +946,18 @@ pub fn route_delete(s: &AppState, _: &Req) -> HResult {
     s.v1.need("nav")?;
     remove_route(&s.v1).map_err(|e| internal(format!("route: {e}")))?;
     ok(&document(&s.v1))
+}
+
+/// `DELETE /api/v1/nav/addon`: guidance is switched off, then the updater removes navd. The
+/// maps stay on the card. One that is not there is no error.
+pub fn addon_delete(s: &AppState, _: &Req) -> HResult {
+    let v1 = &s.v1;
+    v1.need("nav")?;
+    v1.need("update")?;
+    set_guidance(v1, false).map_err(|e| internal(format!("route guidance: {e}")))?;
+    super::update::remove_addon(v1, dtt_navd::NAME)?;
+    log("nav: the add-on was removed");
+    ok(&document(v1))
 }
 
 /// Factory reset: the route goes. The packs are files on the card, like the clips, and stay.

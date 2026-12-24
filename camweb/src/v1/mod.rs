@@ -1312,6 +1312,11 @@ pub fn routes(state: &AppState, r: &mut Router) {
         "/api/v1/nav/route",
         Blocking(nav::route_delete),
     );
+    r.route(
+        Method::DELETE,
+        "/api/v1/nav/addon",
+        Blocking(nav::addon_delete),
+    );
     if state.mock.is_some() {
         mockrec::debug_routes(r);
     }
