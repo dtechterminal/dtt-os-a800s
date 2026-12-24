@@ -90,18 +90,22 @@ fn body(file: &[u8]) -> &[u8] {
     &file[at.unwrap_or(0)..]
 }
 
+/// The index of the last lists; `None` before the first run.
+pub fn index(previous: Option<&Path>) -> Result<Option<Index>, String> {
+    let Some(p) = previous.map(|p| p.join(INDEX)).filter(|p| p.is_file()) else {
+        return Ok(None);
+    };
+    let b = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let index = serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", p.display()))?;
+    Ok(Some(index))
+}
+
 /// Builds `out` from the answers in `raw` (`<CC>.json`) and the last lists in `previous`.
 /// Returns a line per country worth telling about.
 pub fn build(raw: &Path, previous: Option<&Path>, out: &Path) -> Result<Vec<String>, String> {
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     std::fs::create_dir_all(out).map_err(|e| io(out, e))?;
-    let old: Option<Index> = match previous.map(|p| p.join(INDEX)) {
-        Some(p) if p.is_file() => Some(
-            serde_json::from_slice(&std::fs::read(&p).map_err(|e| io(&p, e))?)
-                .map_err(|e| format!("{}: {e}", p.display()))?,
-        ),
-        _ => None,
-    };
+    let old = index(previous)?;
     let mut checked = old.as_ref().map_or(String::new(), |o| o.checked.clone());
     let mut files: BTreeMap<String, (Entry, Vec<u8>)> = BTreeMap::new();
     for e in old.map(|o| o.countries).unwrap_or_default() {

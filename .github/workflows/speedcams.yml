@@ -35,25 +35,28 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --locked --release -p speedcamgen
+      - name: Get the last lists
+        run: |
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          # Not there (2) on the first run only; any other failure must not start from nothing.
+          git ls-remote --exit-code "$url" "refs/heads/$BRANCH" && rc=0 || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            git clone --quiet --depth 1 --branch "$BRANCH" "$url" "$RUNNER_TEMP/last"
+          elif [ "$rc" -ne 2 ]; then
+            exit "$rc"
+          fi
       # One country at a time, 10 s apart. Stopped after 5 hours: the rest keep their lists.
-      - run: timeout 5h target/release/speedcamgen fetch --raw "$RUNNER_TEMP/raw" || [ $? -eq 124 ]
+      - run: >-
+          timeout 5h target/release/speedcamgen fetch --raw "$RUNNER_TEMP/raw"
+          --previous "$RUNNER_TEMP/last" || [ $? -eq 124 ]
       - name: Make the lists and publish them
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh auth setup-git
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
-          last=()
-          # Not there (2) on the first run only; any other failure must not start from nothing.
-          git ls-remote --exit-code "$url" "refs/heads/$BRANCH" && rc=0 || rc=$?
-          if [ "$rc" -eq 0 ]; then
-            git clone --quiet --depth 1 --branch "$BRANCH" "$url" "$RUNNER_TEMP/last"
-            last=(--previous "$RUNNER_TEMP/last")
-          elif [ "$rc" -ne 2 ]; then
-            exit "$rc"
-          fi
           out="$RUNNER_TEMP/out"
-          target/release/speedcamgen build --raw "$RUNNER_TEMP/raw" --out "$out" "${last[@]}" \
+          target/release/speedcamgen build --raw "$RUNNER_TEMP/raw" --out "$out" --previous "$RUNNER_TEMP/last" \
             | tee -a "$GITHUB_STEP_SUMMARY"
           cd "$out"
           git init --quiet --initial-branch "$BRANCH"

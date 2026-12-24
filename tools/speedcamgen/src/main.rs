@@ -2,10 +2,12 @@
 //!
 //! ```text
 //! speedcamgen query CC                      print the Overpass query for a country
-//! speedcamgen fetch --raw DIR [--endpoint URL] [--pause S] [CC…]   ask for each country (all)
+//! speedcamgen fetch --raw DIR [--previous DIR] [--endpoint URL] [--pause S] [CC…]
+//!                                           ask for each country (all)
 //! speedcamgen build --raw DIR --out DIR [--previous DIR]           make the files
 //! ```
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Duration;
@@ -40,9 +42,11 @@ const ENDPOINTS: [&str; 2] = [
 ];
 /// Says what this is and nothing about who runs it.
 const USER_AGENT: &str = "speedcam-list-generator/1 (weekly static lists from OpenStreetMap)";
-/// Waits before asking again for a country the server had no time for.
-const RETRY_S: [u64; 3] = [30, 90, 240];
-const GIVE_UP: u32 = 4;
+/// How often a country is asked for in a run.
+const TRIES: u32 = 4;
+/// The least wait after a server had no time.
+const BUSY_S: u64 = 30;
+const GIVE_UP: u32 = 30;
 
 /// One country, once: `Ok` only with a complete answer, saved as `<CC>.json`.
 fn ask(endpoint: &str, code: &str, raw: &Path) -> Result<(), String> {
@@ -72,52 +76,86 @@ fn ask(endpoint: &str, code: &str, raw: &Path) -> Result<(), String> {
 }
 
 /// Asks for the countries one after another, never two at a time, with a pause between them.
-/// What fails is asked again; what still fails is left out (`build` keeps its last list). After
-/// `GIVE_UP` countries failed in a row the server is down: no more is asked of it.
+/// What fails goes to the end of the line, so a busy server or one large country does not keep
+/// the rest waiting; after `TRIES` it is left out (`build` keeps its last list). After `GIVE_UP`
+/// failures in a row the servers are down: no more is asked of them.
 fn fetch(raw: &Path, endpoints: &[String], pause: u64, codes: &[String]) -> Result<(), String> {
     std::fs::create_dir_all(raw).map_err(|e| format!("{}: {e}", raw.display()))?;
     for code in codes {
         let _ = std::fs::remove_file(raw.join(format!("{code}.json")));
     }
-    let mut failed = 0;
-    let mut endpoints = endpoints.iter().cycle();
-    let mut endpoint = endpoints.next().expect("one or more");
-    for code in codes {
-        let mut waits = RETRY_S.iter();
-        loop {
-            match (ask(endpoint, code, raw), waits.next()) {
-                (Ok(()), _) => {
-                    eprintln!("{code}: ok");
-                    failed = 0;
-                    break;
-                }
-                (Err(e), Some(s)) => {
-                    // The one that answers is asked for the next country too.
-                    endpoint = endpoints.next().expect("cycles");
-                    eprintln!("{code}: {e}; again in {s} s");
-                    std::thread::sleep(Duration::from_secs(*s));
-                }
-                (Err(e), None) => {
-                    eprintln!("{code}: {e}; left out");
-                    failed += 1;
-                    break;
-                }
-            }
-        }
-        if failed == GIVE_UP {
-            eprintln!("the server does not answer: stopped");
-            break;
-        }
-        std::thread::sleep(Duration::from_secs(pause));
-    }
-    let any = codes
-        .iter()
-        .any(|c| raw.join(format!("{c}.json")).is_file());
+    let any = ask_all(
+        codes,
+        endpoints,
+        |endpoint, code| ask(endpoint, code, raw),
+        |ok| {
+            std::thread::sleep(Duration::from_secs(if ok {
+                pause
+            } else {
+                pause.max(BUSY_S)
+            }))
+        },
+    );
     any.then_some(()).ok_or("no country answered".into())
 }
 
+/// The order of [`fetch`]; true if any country answered. `wait` is told whether the last one did.
+fn ask_all(
+    codes: &[String],
+    endpoints: &[String],
+    mut ask: impl FnMut(&str, &str) -> Result<(), String>,
+    mut wait: impl FnMut(bool),
+) -> bool {
+    let mut line: VecDeque<(&String, u32)> = codes.iter().map(|c| (c, 1)).collect();
+    let mut endpoints = endpoints.iter().cycle();
+    let mut endpoint = endpoints.next().expect("one or more");
+    let (mut any, mut failed) = (false, 0);
+    while let Some((code, n)) = line.pop_front() {
+        let ok = match ask(endpoint, code) {
+            Ok(()) => {
+                eprintln!("{code}: ok");
+                (any, failed) = (true, 0);
+                true
+            }
+            Err(e) => {
+                // The one that answers is asked for the next country too.
+                endpoint = endpoints.next().expect("cycles");
+                failed += 1;
+                if n < TRIES {
+                    eprintln!("{code}: {e}; again later");
+                    line.push_back((code, n + 1));
+                } else {
+                    eprintln!("{code}: {e}; left out");
+                }
+                false
+            }
+        };
+        if failed == GIVE_UP {
+            eprintln!("the servers do not answer: stopped");
+            break;
+        }
+        if !line.is_empty() {
+            wait(ok);
+        }
+    }
+    any
+}
+
+/// Every country: those without a list first, then the list that changed longest ago first. A
+/// run that ends early has then asked for what is needed most.
+fn by_need(previous: Option<&Path>) -> Result<Vec<String>, String> {
+    let index = lists::index(previous)?;
+    let updated = |c: &str| {
+        let e = index.iter().flat_map(|i| &i.countries);
+        e.clone().find(|e| e.code == c).map(|e| e.updated.clone())
+    };
+    let mut codes: Vec<String> = COUNTRIES.split_whitespace().map(String::from).collect();
+    codes.sort_by_cached_key(|c| updated(c));
+    Ok(codes)
+}
+
 const USAGE: &str = "usage: speedcamgen query CC
-       speedcamgen fetch --raw DIR [--endpoint URL] [--pause SECONDS] [CC...]
+       speedcamgen fetch --raw DIR [--previous DIR] [--endpoint URL] [--pause SECONDS] [CC...]
        speedcamgen build --raw DIR --out DIR [--previous DIR]";
 
 fn run(args: &[String]) -> Result<(), String> {
@@ -148,7 +186,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         ("fetch", Some(raw), None) => {
             if codes.is_empty() {
-                codes = COUNTRIES.split_whitespace().map(String::from).collect();
+                codes = by_need(previous.as_deref())?;
             }
             if endpoints.is_empty() {
                 endpoints = ENDPOINTS.map(String::from).to_vec();
