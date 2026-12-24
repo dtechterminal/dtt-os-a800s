@@ -194,8 +194,18 @@ fn workflow_round_trip_and_release_json_shape() {
     top.sort();
     assert_eq!(
         top,
-        ["app", "camera", "format", "published_at", "tag", "version"]
+        [
+            "addons",
+            "app",
+            "camera",
+            "format",
+            "published_at",
+            "tag",
+            "version"
+        ]
     );
+    // None given here; tools/release/test.sh has a release with the navigation add-on.
+    assert_eq!(v["addons"], serde_json::json!([]));
     assert_eq!(v["format"], 1);
     assert_eq!(v["tag"], "v1.2.0");
     assert_eq!(v["version"], "1.2.0");

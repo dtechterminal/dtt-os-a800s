@@ -2,7 +2,7 @@
 # (run by post-image.sh) fails a build whose slot.img is more than 64 KiB over its line.
 # A growth that is meant gets its new size here, with the reason in the commit message.
 # Sizes are of the padded slot.img as os/build.sh printed it (sizes.txt).
-normal 6023168
+normal 5478400
 debug 5271552
 lab 5597184
 lab-recorder 5419008
