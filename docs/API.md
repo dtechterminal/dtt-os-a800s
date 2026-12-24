@@ -730,6 +730,7 @@ Manifest (`format: dtt-incident-manifest-v1`; example in `incident_manifest.json
 - Card space (recorderd; group `Card space`, all `apply: live`; additive 24 Dec 2026): `card_event_percent` and `card_parking_percent` (0, 5, 10, 15, 20, 30, 40, 50; default 0), `card_event_full` and `card_parking_full` (`overwrite`, `keep`; defaults `keep` and `overwrite`). 0 is the rule without a share: event clips are never deleted, and parking clips are looped with normal ones. With a share, `overwrite` deletes the oldest clips of that kind to make room for a new one, and `keep` never deletes any: while the share is full, or normal clips are down to the last ten minutes, new ones are saved as normal clips; an impact then sends `gsensor` with an empty `clip_ids`, marks get 409 `event_space_full`, and one `storage` event says `event_space_full`. Refused (`invalid_value`): the two above 80 % together, and `card_parking_full: keep` without a share for event clips. Before recording would stop for want of space, the oldest parking and then event clips of an `overwrite` share go, whatever their share. Only recorderd's own clips count. Making a share smaller deletes clips, so clients ask first. Cardv boots have none of these ids: the stock recorder has no such setting (its own shares are fixed inside it), and it is not patched.
 - There are no driver-assistance settings (ADAS, lane departure, forward collision, car-ahead-moved): the camera's ADAS is not used.
 - Speed-camera alerts (group `Speed cameras`, all `apply: live`, §18): `speedcam_alerts`, `speedcam_volume`, `speedcam_types`, `speedcam_speak_when_speaker_off`, `speedcam_overspeed`, `speedcam_overspeed_tolerance`, `speedcam_rest_reminder`.
+- Route guidance (group `Navigation`, `apply: live`, §20.4): `route_guidance`, default `OFF`.
 - The camera's own screen (group `Camera screen`, all `apply: live`, with the stock recorder and with recorderd): `driving_view` (label "Screen while driving"; `live`, `speed`, `clock`, `off`; default `live`): what the screen shows while the car moves; `driving_keys` (label "Buttons while driving"; `hidden`, `shown`; default `hidden`): with `shown` the driving views also carry the four key labels, each `SAVE` because every key saves the moment while moving (owner, 20 Dec 2026); `language` (label "Language of the camera's screen"; `en`, `hi`, `es`, `pt`, `ru`, `tr`, `pl`, `fa`, the app's own codes; default `en`; `pt` is Brazilian): the language of the menus and messages on the camera's screen, not of the clips or the API's texts. An app may set `language` when it pairs and when its own language changes; the camera's menu (Device › More › More) sets it too, so read it before showing it. The screen (shell) owns them; camweb validates and forwards them (CONTRACTS "shell socket"), and the screen changes at once. While the screen does not answer, `GET` leaves the group out and a `PATCH` naming them fails with 503 `camera_unavailable` before anything is applied.
 
 ### 10.2 Actions
@@ -1265,13 +1266,14 @@ The camera never sends a position, a destination or a route to anyone, never log
  "chunk_bytes": 4194304, "route_edges": 50000, "moving": false,
  "position": {"lat": 49.6117, "lon": 6.1300, "speed_mps": 0.0, "course_deg": null},
  "upload": {"id": "…", "size": 5551045, "received_bytes": 4194304, "state": "receiving", "error": null},
- "route": {"pack": "5f0c…", "edges": 412, "ms": 1260000}, "guidance": null}
+ "guidance_on": true, "route": {"pack": "5f0c…", "edges": 412, "ms": 1260000}, "guidance": null}
 ```
 
 - `packs`: the readable packs in the card's `.dtt-maps` folder (at most 64 files are looked at), from each file's checked header. `id` names this build of the pack; `bbox` is west, south, east, north; `data` the date of the map data or `null`. A pack copied to the card with a computer is listed like one that was sent.
 - `max_bytes`: all files in the folder together, 192 MiB while the stock recorder records (it tolerates 500 MB of files that are not its own) and 2 GiB with recorderd. `used_bytes` counts every file there; `other_bytes` those that are not readable packs (an unfinished upload, a damaged file). `free_bytes` is the card's; `null` and `card: false` without a card.
 - `moving`: `true` at 2 m/s and more (the GPS mux), `false` below, `null` without a fix or a mux. Only `true` refuses card writes. `position`: the same fix (at most 10 s old), for the phone to start a route from, `null` without one; the camera hands it to the paired phone only, as the status document's `gps` section does with recorderd.
 - `upload`: the pack being sent or checked, else `null`. `state` `receiving`, `verifying` (the camera is reading it back) or `failed` with `error` `bad_pack` (not a pack, a wrong checksum), `wrong_id` (the file's id is not the one in the path) or `unreadable`. A failed upload is removed and stays listed until the next one starts.
+- `guidance_on`: the setting `route_guidance` (§20.4).
 - `route`: the route the camera holds (its pack, number of edges, driving time), else `null`.
 - `guidance`: where the drive stands (docs/NAVIGATION.md "The `nav` section": `state`, `turn`, `exit`, `dist_m`, `road`, `left_m`, `left_s`), `null` while nothing follows the route (no route, or the first seconds after one was sent). `state` is `on`, `off` (off the route, looking for a way back), `arrived` or `lost`: the camera cannot use the map or the route (the card or the pack is gone or damaged, or the route does not fit the pack) and has stopped guiding; only `state` is there then. A client treats a state it does not know as no guidance.
 
@@ -1293,7 +1295,12 @@ The camera never sends a position, a destination or a route to anyone, never log
 `PUT /api/v1/nav/route`, body the route (`dtt_nav::session::encode`: `DTTRTE01`, the pack's id, where on the first and last edge it starts and ends, the driving time, the edge numbers, CRC-32; 44 bytes and 4 per edge, at most 50,000 edges, `Content-Type: application/octet-stream`, signed) → 200 with the §20.1 document. It replaces the route being driven; guidance starts within about 5 s, with a GPS fix. Allowed while moving: it is not a card write.
 
 - 400 `bad_route` with `details.reason`: `format` (not a route, wrong CRC, no or too many edges), `map` (the pack cannot be opened) or `impossible` (an edge that is not in the pack, edges that do not follow each other, a forbidden turn). Nothing more is said or logged about why.
+- 409 `guidance_off`: the owner has route guidance switched off (§20.4).
 - 409 `pack_missing` (`details.pack`): no pack with the route's id is on the card. The phone sends the pack, then the route.
 - 413 `too_large` over 200,044 bytes.
 
 `DELETE /api/v1/nav/route` → 200 with the §20.1 document: guidance ends. Removing a route that is not there is no error.
+
+### 20.4 The switch
+
+Setting `route_guidance` (§10.1; group `Navigation`, `ON`/`OFF`, `apply: live`, **default `OFF`**), listed by a camera with the feature `nav`. While it is `OFF` the camera takes no route, so nothing is followed, drawn as a route or spoken; `OFF` also ends the route being driven. Map packs, the map screen and the compass are not under it. A factory reset is `OFF` again. The app shows Navigation on its main screen only while it is `ON`; the switch and the maps are in Settings › Navigation.

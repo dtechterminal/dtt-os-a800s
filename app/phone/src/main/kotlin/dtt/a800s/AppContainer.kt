@@ -61,6 +61,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.launch
 
 /**
  * Manual dependency wiring. `-Pdtt.camera=fake` (default) runs the simulated camera with the
@@ -112,6 +115,15 @@ class AppContainer(context: Context) {
 
     /** The copy of the camera's settings on this phone, offered back after a factory reset. */
     val settingsKeeper = SettingsKeeper(repository, connection, cameraSettings, java.io.File(app.filesDir, "camera-settings"), scope)
+
+    /** Keeps in mind whether the camera has route guidance on: as read after connecting, and as changed in Settings. */
+    fun followRouteGuidance() {
+        scope.launch {
+            merge(settingsKeeper.read, cameraSettings).filterNotNull().collect { d ->
+                prefs.setRouteGuidance(d.values[dtt.a800s.camera.nav.NavStatus.SETTING] == "ON")
+            }
+        }
+    }
 
     /** UI-13: the camera's voice, kept in the app's language unless the owner picked one. */
     val voices: VoiceSource = CarriedVoices(app.assets)

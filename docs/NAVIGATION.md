@@ -19,6 +19,14 @@ stages is in the last section.
 | Phone to camera over the camera's Wi-Fi: about 9 MB/s | owner's measurements |
 | The camera's fonts are pre-rendered at build time for the characters each style needs | shell/build.rs |
 
+## Optional
+
+Route guidance is the owner's choice (24 Dec 2026): the camera setting `route_guidance`, off by
+default. Off, camweb refuses a route (409 `guidance_off`) and drops the one being driven, so the
+follower never starts: no thread, no pack open, no GPS lease, no speech; one `stat` of the route
+file every 5 s is all that is left. The app has no Navigation tile then. The compass and the map
+screen, and sending maps, work either way.
+
 ## Who does what
 
 One Rust crate, **`nav/`**, with no dependencies: the pack format and reader, the map renderer,

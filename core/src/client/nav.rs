@@ -147,6 +147,9 @@ pub struct NavStatus {
     /// A map being sent or checked.
     #[serde(default)]
     pub upload: Option<NavUpload>,
+    /// The owner has route guidance on (setting `route_guidance`); off, the camera takes no route.
+    #[serde(default)]
+    pub guidance_on: bool,
     /// The route the camera holds.
     #[serde(default)]
     pub route: Option<NavRoute>,

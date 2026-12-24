@@ -23,5 +23,6 @@
  "Turn right": "Vire à direita",
  "Turn sharply left": "Curva fechada à esquerda",
  "Turn sharply right": "Curva fechada à direita",
- "{0} is on the camera.": "{0} já está na câmera."
+ "{0} is on the camera.": "{0} já está na câmera.",
+ "Route guidance is off.": "A orientação de rota está desativada."
 }

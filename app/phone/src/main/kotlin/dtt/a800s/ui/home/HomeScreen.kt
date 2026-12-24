@@ -142,7 +142,7 @@ class HomeNav(
     val trips: () -> Unit,
     /** Performance (shown when the camera says it has it). */
     val performance: () -> Unit,
-    /** Navigation (shown when the camera says it has it). */
+    /** Navigation (shown while the camera has route guidance on). */
     val navigate: () -> Unit,
     val health: () -> Unit,
     val settings: () -> Unit,
@@ -708,7 +708,7 @@ private fun UpdateCard(title: String, detail: String, onClick: () -> Unit, insta
 @Composable
 private fun Sections(ui: HomeUi, nav: HomeNav) {
     val perf = Feature.PERFORMANCE in ui.features
-    val guides = Feature.NAV in ui.features
+    val guides = ui.guidance && Feature.NAV in ui.features
     // The second row: Performance, Navigation, both or neither.
     val more = perf || guides
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

@@ -23,5 +23,6 @@
  "Turn right": "Поверните направо",
  "Turn sharply left": "Резко налево",
  "Turn sharply right": "Резко направо",
- "{0} is on the camera.": "Карта «{0}» теперь в регистраторе."
+ "{0} is on the camera.": "Карта «{0}» теперь в регистраторе.",
+ "Route guidance is off.": "Ведение по маршруту выключено."
 }

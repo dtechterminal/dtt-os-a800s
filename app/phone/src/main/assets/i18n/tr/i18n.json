@@ -159,5 +159,7 @@
  "Warn when too fast": "Hız aşımında uyar",
  "When the space for event clips is full": "Olay kliplerinin alanı dolunca",
  "When the space for parking clips is full": "Park kliplerinin alanı dolunca",
- "With space of their own, driving never overwrites parking clips.": "Kendi alanları olduğunda, sürüş kayıtları park kliplerinin üzerine hiçbir zaman yazılmaz."
+ "With space of their own, driving never overwrites parking clips.": "Kendi alanları olduğunda, sürüş kayıtları park kliplerinin üzerine hiçbir zaman yazılmaz.",
+ "Route guidance": "Rota yönlendirmesi",
+ "The camera follows a route you send from the app: turns on its screen, and spoken through its speaker.": "Kamera, uygulamadan gönderdiğiniz rotayı izler: dönüşleri ekranında gösterir ve hoparlöründen söyler."
 }

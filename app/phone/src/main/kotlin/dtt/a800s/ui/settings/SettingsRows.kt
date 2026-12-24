@@ -95,7 +95,7 @@ private fun iconFor(spec: SettingSpec): ImageVector {
         "voice" in l || "volume" in l || "prompt" in l || "warn" in l -> DttIcons.Speaker
         "park" in l -> BoardIcons.Parking
         "wi-fi" in l || "wifi" in l -> BoardIcons.Wifi
-        "gps" in l || "place" in l -> BoardIcons.Navigate
+        "gps" in l || "place" in l || "route" in l -> BoardIcons.Navigate
         "date" in l || "time" in l -> BoardIcons.Clock
         "timing" in l -> BoardIcons.Timer
         "picture" in l || "sharp" in l || "colour" in l -> BoardIcons.Photo

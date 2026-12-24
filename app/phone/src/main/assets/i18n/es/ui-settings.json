@@ -295,5 +295,7 @@
  "{0}: {1} of {2}": "{0}: {1} de {2}",
  "{1} camera, from netbus.in||{1} cameras, from netbus.in": "{1} radar, de netbus.in||{1} radares, de netbus.in",
  "{1} camera, {2}||{1} cameras, {2}": "{1} radar, {2}||{1} radares, {2}",
- "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.": "© Colaboradores de OpenStreetMap, disponible con la licencia Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. Las listas por país son una base de datos creada a partir de esos datos, con la misma licencia."
+ "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.": "© Colaboradores de OpenStreetMap, disponible con la licencia Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. Las listas por país son una base de datos creada a partir de esos datos, con la misma licencia.",
+ "For the camera's map screen and for routes": "Para la pantalla de mapa de la cámara y para las rutas",
+ "Route guidance and offline maps": "Guía de ruta y mapas sin conexión"
 }

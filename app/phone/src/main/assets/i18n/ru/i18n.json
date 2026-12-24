@@ -159,5 +159,7 @@
  "Warn when too fast": "Предупреждать о превышении",
  "When the space for event clips is full": "Когда место для роликов событий заполнено",
  "When the space for parking clips is full": "Когда место для роликов парковки заполнено",
- "With space of their own, driving never overwrites parking clips.": "Если у роликов парковки есть своё место, запись в поездке никогда их не перезапишет."
+ "With space of their own, driving never overwrites parking clips.": "Если у роликов парковки есть своё место, запись в поездке никогда их не перезапишет.",
+ "Route guidance": "Ведение по маршруту",
+ "The camera follows a route you send from the app: turns on its screen, and spoken through its speaker.": "Регистратор ведёт по маршруту, отправленному из приложения: показывает повороты на экране и озвучивает их."
 }

@@ -180,11 +180,13 @@ class NavTest {
         var packs = listOf(NavPack(ID_A, "Iceland", "", 17, 0, null))
         var position: NavPosition? = NavPosition(CHURCH_LAT, CHURCH_LON, 0.0, null)
         var route: ByteArray? = null
+        var on = true
 
-        private fun nav() = NavStatus(packs = packs, maxBytes = 1000, usedBytes = 17, card = true, moving = false, position = position, route = route?.let { NavRouteHeld(ID_A, 3, 240) })
+        private fun nav() = NavStatus(guidanceOn = on, packs = packs, maxBytes = 1000, usedBytes = 17, card = true, moving = false, position = position, route = route?.let { NavRouteHeld(ID_A, 3, 240) })
         override suspend fun navStatus() = nav()
 
         override suspend fun navSetRoute(route: ByteArray): NavStatus {
+            if (!on) throw CameraApiException(ErrorCodes.GUIDANCE_OFF, "route guidance is switched off", 409)
             if (packs.isEmpty()) throw CameraApiException(ErrorCodes.PACK_MISSING, "the camera does not have the pack of this route", 409)
             this.route = route
             return nav()
@@ -223,6 +225,22 @@ class NavTest {
             open.onEach { it.viewModelScope.cancel() }.clear()
             Dispatchers.resetMain()
         }
+    }
+
+    @Test
+    fun switchedOffTheScreenKnowsAndTheCameraTakesNoRoute() = onScreen { s ->
+        assertEquals(true, s.vm.ui.value.status?.guidanceOn)
+        s.vm.setQuery("har")
+        advanceTimeBy(1_000)
+        s.vm.pick(assertNotNull(s.vm.ui.value.results).single())
+        advanceTimeBy(1_000)
+        s.camera.on = false
+        s.vm.start()
+        advanceTimeBy(1_000)
+        assertNull(s.camera.route)
+        assertEquals("Route guidance is off.", s.vm.ui.value.message)
+        advanceTimeBy(10_000)
+        assertEquals(false, s.vm.ui.value.status?.guidanceOn)
     }
 
     @Test

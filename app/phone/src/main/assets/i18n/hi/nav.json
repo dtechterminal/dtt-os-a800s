@@ -23,5 +23,6 @@
  "Turn right": "दाएं मुड़ें",
  "Turn sharply left": "तीखा बाएं मुड़ें",
  "Turn sharply right": "तीखा दाएं मुड़ें",
- "{0} is on the camera.": "{0} अब कैमरे पर है।"
+ "{0} is on the camera.": "{0} अब कैमरे पर है।",
+ "Route guidance is off.": "रास्ता बताना बंद है।"
 }

@@ -69,5 +69,7 @@
  "{0} · on the camera": "{0} · kamerada",
  "{0} · {1} left": "{0} · {1} kaldı",
  "The camera has the route and starts guiding when it has a GPS fix.": "Rota kamerada. GPS konumu alınınca kamera yol göstermeye başlar.",
- "The camera cannot read the map for this route, so it does not guide. Check the card, or send the map again.": "Kamera bu rotanın haritasını okuyamıyor, bu yüzden yol göstermiyor. Kartı kontrol edin veya haritayı yeniden gönderin."
+ "The camera cannot read the map for this route, so it does not guide. Check the card, or send the map again.": "Kamera bu rotanın haritasını okuyamıyor, bu yüzden yol göstermiyor. Kartı kontrol edin veya haritayı yeniden gönderin.",
+ "Open settings": "Ayarları aç",
+ "Route guidance is off. Switch it on to send routes to the camera.": "Rota yönlendirmesi kapalı. Kameraya rota göndermek için açın."
 }

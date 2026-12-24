@@ -159,5 +159,7 @@
  "Warn when too fast": "स्पीड ज़्यादा होने पर चेतावनी",
  "When the space for event clips is full": "इवेंट क्लिप की जगह भर जाने पर",
  "When the space for parking clips is full": "पार्किंग क्लिप की जगह भर जाने पर",
- "With space of their own, driving never overwrites parking clips.": "अपनी अलग जगह होने पर, गाड़ी चलाते समय की रिकॉर्डिंग पार्किंग क्लिप को कभी ओवरराइट नहीं करती।"
+ "With space of their own, driving never overwrites parking clips.": "अपनी अलग जगह होने पर, गाड़ी चलाते समय की रिकॉर्डिंग पार्किंग क्लिप को कभी ओवरराइट नहीं करती।",
+ "Route guidance": "रास्ता बताना",
+ "The camera follows a route you send from the app: turns on its screen, and spoken through its speaker.": "कैमरा ऐप से भेजे गए रास्ते पर चलता है: मोड़ उसकी स्क्रीन पर दिखते हैं और स्पीकर से बोले जाते हैं।"
 }

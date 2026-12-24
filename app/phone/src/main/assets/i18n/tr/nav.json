@@ -23,5 +23,6 @@
  "Turn right": "Sağa dönün",
  "Turn sharply left": "Keskin sola dönün",
  "Turn sharply right": "Keskin sağa dönün",
- "{0} is on the camera.": "{0} artık kamerada."
+ "{0} is on the camera.": "{0} artık kamerada.",
+ "Route guidance is off.": "Rota yönlendirmesi kapalı."
 }

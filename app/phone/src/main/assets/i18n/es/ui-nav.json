@@ -69,5 +69,7 @@
  "{0} · on the camera": "{0} · en la cámara",
  "{0} · {1} left": "Quedan {0} · {1}",
  "The camera has the route and starts guiding when it has a GPS fix.": "La cámara tiene la ruta y empezará a guiar cuando tenga señal GPS.",
- "The camera cannot read the map for this route, so it does not guide. Check the card, or send the map again.": "La cámara no puede leer el mapa de esta ruta, así que no guía. Revisa la tarjeta o envía el mapa otra vez."
+ "The camera cannot read the map for this route, so it does not guide. Check the card, or send the map again.": "La cámara no puede leer el mapa de esta ruta, así que no guía. Revisa la tarjeta o envía el mapa otra vez.",
+ "Open settings": "Abrir ajustes",
+ "Route guidance is off. Switch it on to send routes to the camera.": "La guía de ruta está desactivada. Actívala para enviar rutas a la cámara."
 }
