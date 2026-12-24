@@ -69,15 +69,21 @@ data class ViewerUi(
     val offline: OfflineNote? = null,
     /** Playing (or fetching to play) one camera of the clip; null: the thumbnails show. */
     val playback: PlaybackUi? = null,
+    /** The clips of the same kind (video or photo) recorded before and after this one; null: none known. */
+    val previous: Clip? = null,
+    val next: Clip? = null,
 ) {
     /** Cameras that can play, front first. */
     val playable: List<CameraSide> get() = clip?.let(ClipPlayback::sides).orEmpty()
     val locked: Boolean get() = clip?.protected == true
-    /** km/h [positionMs] into the clip, from the GPS log; null: no fix with a speed at that time. */
+    /**
+     * km/h [positionMs] into the clip, from the GPS log, which has a fix a second: between two of
+     * them in proportion, so the number moves with the video. Null: no fix with a speed at that time.
+     */
     fun speedAt(positionMs: Long): Double? {
         val from = startS ?: return null
         val p = place?.takeIf { !it.parked } ?: return null
-        return TrackGeo.at(p.segment, from + positionMs / 1000, SPEED_GAP_S)?.speed
+        return TrackGeo.speedAlong(p.segment, from + positionMs / 1000.0, SPEED_GAP_S)
     }
 
     /** Latitude and longitude [positionMs] into the clip, on its part of the trip; null when it has none (parked). */
@@ -175,7 +181,7 @@ class ViewerViewModel(
     /** Fetches files to play; null: Play is not offered (tests that don't play). */
     private val player: PlayCache? = null,
     /** Opened at this point of the clip (a Performance result's `clip_from_s`): plays the front from there. */
-    private val atS: Double? = null,
+    private var atS: Double? = null,
     private val clock: () -> Instant = Instant::now,
     /** The phone's kept pictures and clip list; null: the pictures come from the camera (tests). */
     private val library: LibraryStore? = null,
@@ -191,6 +197,12 @@ class ViewerViewModel(
     /** [confirmed], and the pictures are there as far as the camera has them. */
     private var loaded = false
     private var loading: Job? = null
+    private var showing: Job? = null
+    /** The camera's list from the newest clip on, as far as [find] read it; [seenAll]: to its end. */
+    private var seen: List<Clip> = emptyList()
+    private var seenAll = false
+    /** The list the phone kept, for what [seen] does not reach. */
+    private var kept: List<Clip> = emptyList()
     private var placing: Job? = null
     /** The time [placing] looks for or found: from, to (Unix seconds), parked. */
     private var placed: Triple<Long, Long, Boolean>? = null
@@ -207,11 +219,14 @@ class ViewerViewModel(
         // What the phone kept of the clip, at once and also without the camera; the camera's answer replaces it.
         library?.let { l ->
             viewModelScope.launch {
-                val kept = l.clips.load(session.paired.value?.cameraId)?.clips?.firstOrNull { it.id == clipId } ?: return@launch
+                kept = l.clips.load(session.paired.value?.cameraId)?.clips.orEmpty()
+                besides()
+                val here = kept.firstOrNull { it.id == clipId } ?: return@launch
                 if (confirmed || _ui.value.gone) return@launch
-                _ui.update { it.copy(clip = kept, startS = startOf(kept).epochSecond) }
+                _ui.update { it.copy(clip = here, startS = startOf(here).epochSecond) }
+                besides()
                 try {
-                    pictures(kept)
+                    pictures(here)
                 } catch (e: CameraApiException) {
                     AppLog.w("DttLibrary", "viewer pictures: ${e.message}")
                 }
@@ -263,13 +278,18 @@ class ViewerViewModel(
 
     /** Finds the clip in the camera's list; false: it is gone. */
     private suspend fun find(): Boolean {
-        var found: Clip?
+        var found: Clip? = null
         var cursor: String? = null
+        val read = ArrayList<Clip>()
         do {
             val page = repo.files(FileQuery(limit = 200, cursor = cursor))
-            found = page.items.firstOrNull { it.id == clipId }
+            read += page.items
+            found = found ?: page.items.firstOrNull { it.id == clipId }
             cursor = page.nextCursor
-        } while (found == null && cursor != null)
+            // The last of a page: the clip before it is on the next.
+        } while (cursor != null && (found == null || found.id == read.last().id))
+        seen = read
+        seenAll = cursor == null
         if (found == null) {
             _ui.update { it.copy(clip = null, gone = true, retrying = false, message = tr("This clip is no longer on the camera")) }
             return false
@@ -277,6 +297,7 @@ class ViewerViewModel(
         val clip = library?.clips?.withKnownLength(session.paired.value?.cameraId, found) ?: found
         confirmed = true
         _ui.update { it.copy(clip = clip, startS = startOf(clip).epochSecond, retrying = false) }
+        besides()
         if (atS != null && _ui.value.playback == null) play(CameraSide.FRONT)
         return true
     }
@@ -289,7 +310,57 @@ class ViewerViewModel(
         }
         val f = of(CameraSide.FRONT)
         val r = of(CameraSide.REAR)
-        _ui.update { it.copy(front = f ?: it.front, rear = r ?: it.rear) }
+        _ui.update { if (it.clip?.id == c.id) it.copy(front = f ?: it.front, rear = r ?: it.rear) else it }
+    }
+
+    /** Looks up the clips recorded just before and just after the one shown. */
+    private fun besides() {
+        val c = _ui.value.clip ?: return
+        val last = seen.lastOrNull()
+        val all = if (last == null) kept else if (seenAll) seen else seen + kept.filter { IN_TIME.compare(it, last) < 0 }
+        val video = ClipPlayback.sides(c).isNotEmpty()
+        val same = all.filter { it.id != c.id && ClipPlayback.sides(it).isNotEmpty() == video }
+        _ui.update { u ->
+            u.copy(
+                previous = same.filter { IN_TIME.compare(it, c) < 0 }.maxWithOrNull(IN_TIME),
+                next = same.filter { IN_TIME.compare(it, c) > 0 }.minWithOrNull(IN_TIME),
+            )
+        }
+    }
+
+    /** Shows the clip recorded after this one ([later]) or before it. While one plays, that one plays too, from the same camera. */
+    fun step(later: Boolean) {
+        val to = (if (later) _ui.value.next else _ui.value.previous) ?: return
+        val side = _ui.value.playback?.side
+        playJob?.cancel()
+        playJob = null
+        loading?.cancel()
+        showing?.cancel()
+        placing?.cancel()
+        placed = null
+        atS = null
+        played.value = 0
+        clipId = to.id
+        val clip = library?.clips?.withKnownLength(session.paired.value?.cameraId, to) ?: to
+        // One the camera has just listed needs no new listing, unless it grows or its neighbour is not in that list.
+        confirmed = clip.files.none { it.growing } && seen.any { it.id == to.id } && (seenAll || seen.last().id != to.id)
+        loaded = false
+        _ui.update {
+            ViewerUi(clip = clip, features = it.features, busy = it.busy, progress = it.progress, startS = startOf(clip).epochSecond, offline = it.offline)
+        }
+        besides()
+        if (side != null) ClipPlayback.sides(clip).let { s -> if (side in s) side else s.firstOrNull() }?.let { play(it) }
+        showing = viewModelScope.launch {
+            try {
+                pictures(clip)
+            } catch (e: CameraApiException) {
+                AppLog.w("DttLibrary", "viewer pictures: ${e.message}")
+            }
+        }
+        if (session.connection.value is ConnectionState.Connected) {
+            locate(clip)
+            load()
+        }
     }
 
     /**
@@ -484,7 +555,10 @@ class ViewerViewModel(
                 val r = repo.notAnEvent(listOf(c.id))
                 val newId = r.moved[c.id]
                 _outcomes.tryEmit(if (newId != null) HapticEvent.Success else HapticEvent.Error)
-                if (newId != null) {
+                if (newId != null && clipId != c.id) {
+                    // Another clip is shown by now.
+                    _ui.update { it.copy(message = tr("Moved back to normal clips; it can be overwritten")) }
+                } else if (newId != null) {
                     clipId = newId
                     _ui.update { it.copy(message = tr("Moved back to normal clips; it can be overwritten")) }
                     confirmed = false
@@ -525,6 +599,8 @@ class ViewerViewModel(
     fun messageShown() = _ui.update { it.copy(message = null) }
 
     companion object {
+        private val IN_TIME = compareBy<Clip>({ it.localTime }, { it.id })
+
         /** Between two tries for a camera that does not answer; the last one repeats. */
         private val RETRY_MS = longArrayOf(500, 1_000, 2_000, 5_000)
 

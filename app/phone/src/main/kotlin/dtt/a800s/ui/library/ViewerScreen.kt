@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
@@ -136,7 +137,7 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
     val statusTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
     val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
     val impact = c?.let { impactOffset(it, ui.place) }
-    // What the player shows, ms into the clip; only the map reads it, outside composition.
+    // What the player shows, ms into the clip; only the map (outside composition) and the speed read it.
     val played = remember { mutableLongStateOf(0L) }
     val screen = LocalConfiguration.current
     // The whole picture at the screen's width; where that leaves too little below (landscape), lower.
@@ -149,7 +150,7 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
     BackHandler(enabled = full) { wantsFull = false }
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            Pictures(ui, c, pictureHeight, statusTop, full, { wantsFull = it }, if (full) ({ wantsFull = false }) else onBack, onPack = vm::incidentPack, onPlay = { side -> vm.play(side) }, onFullQuality = { side, ms -> vm.play(side, fullQuality = true, fromMs = ms) }, onPlayerError = { vm.stopPlayback(it) }, onPosition = { played.longValue = it }, onWaiting = vm::playerWaiting, onPlayed = vm::playerAt, impactS = impact)
+            Pictures(ui, c, pictureHeight, statusTop, full, { wantsFull = it }, if (full) ({ wantsFull = false }) else onBack, onPack = vm::incidentPack, onPlay = { side -> vm.play(side) }, onFullQuality = { side, ms -> vm.play(side, fullQuality = true, fromMs = ms) }, onPlayerError = { vm.stopPlayback(it) }, onPosition = { played.longValue = it }, onWaiting = vm::playerWaiting, onPlayed = vm::playerAt, onStep = vm::step, impactS = impact)
             if (full) return@Column
             // The player has its own seek bar in this place; it does not show the impact.
             if (ui.playback?.playing != true || impact != null) c?.durationS?.let { Timeline(it, impact) }
@@ -159,7 +160,7 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
             ) {
                 if (c != null) {
                     Heading(c, ui)
-                    Figures(c, ui.place, impact != null)
+                    Figures(c, ui, { played.longValue }, impact != null)
                 } else {
                     val note = ui.offline
                     if (note != null) OfflineCard(note, extra = tr("The clip opens once the camera is back."))
@@ -229,6 +230,7 @@ private fun Pictures(
     onPosition: (Long) -> Unit,
     onWaiting: (Boolean) -> Unit,
     onPlayed: (Long) -> Unit,
+    onStep: (later: Boolean) -> Unit,
     impactS: Long?,
 ) {
     val pb = ui.playback
@@ -241,13 +243,14 @@ private fun Pictures(
                     pb.side == CameraSide.FRONT -> if (pb.lowRes) tr("Front camera video, preview quality") else tr("Front camera video")
                     else -> if (pb.lowRes) tr("Rear camera video, preview quality") else tr("Rear camera video")
                 }
-                // One player for the preview and the full quality, but never for both cameras.
-                key(pb.side) {
+                // One player for the preview and the full quality, but never for both cameras or two clips.
+                key(ui.startS, pb.side) {
                     ClipVideo(
                         pb.file, pb.startMs, height, which, onPlayerError,
                         full = full, onFull = onFull, controls = controls, onPosition = onPosition, onPlayed = onPlayed,
                         stream = pb.stream, picture = if (pb.side == CameraSide.FRONT) ui.front else ui.rear, downloaded = pb.downloaded, onWaiting = onWaiting,
                         marks = listOfNotNull(impactS?.times(1_000)),
+                        onPrevious = { onStep(false) }.takeIf { ui.previous != null }, onNext = { onStep(true) }.takeIf { ui.next != null },
                     ) { ms ->
                         // The camera burns its stamp into the full files only; the preview copy is clean.
                         if (pb.lowRes && c != null) {
@@ -258,7 +261,7 @@ private fun Pictures(
                     }
                 }
             } else {
-                Box((if (full) Modifier.fillMaxSize() else Modifier.fillMaxWidth().height(height)).background(Color.Black)) { FirstFrames(ui, c, onPlay) }
+                Box((if (full) Modifier.fillMaxSize() else Modifier.fillMaxWidth().height(height)).background(Color.Black)) { FirstFrames(ui, c, onPlay, onStep) }
             }
         }
         if (full && pb?.playing == true && !controls.value) return@Box
@@ -279,7 +282,7 @@ private fun Pictures(
 
 /** Both cameras' first frames, with Play or how far the fetch is. */
 @Composable
-private fun BoxScope.FirstFrames(ui: ViewerUi, c: Clip?, onPlay: (CameraSide) -> Unit) {
+private fun BoxScope.FirstFrames(ui: ViewerUi, c: Clip?, onPlay: (CameraSide) -> Unit, onStep: (later: Boolean) -> Unit) {
     val fixed = LocalFixedColors.current
     val pb = ui.playback
     val haptics = rememberHaptics()
@@ -301,13 +304,23 @@ private fun BoxScope.FirstFrames(ui: ViewerUi, c: Clip?, onPlay: (CameraSide) ->
                 pb.lowRes -> tr("Getting the front preview from the camera…")
                 else -> tr("Getting the full-quality front from the camera…")
             }
-            FetchingNote(what + pct)
+            FetchingNote(what + pct, Modifier.padding(horizontal = 60.dp))
         }
         CameraSide.FRONT in ui.playable -> PictureIconButton(
             BoardIcons.Play, tr("Play the front camera"), { onPlay(CameraSide.FRONT) }, Modifier.align(Alignment.Center), iconSize = 28.dp,
         )
         CameraSide.REAR in ui.playable -> PictureIconButton(
             BoardIcons.Play, tr("Play the rear camera"), { onPlay(CameraSide.REAR) }, Modifier.align(Alignment.Center), iconSize = 28.dp,
+        )
+    }
+    // Time runs to the right in every language, as in the player.
+    val video = ui.playable.isNotEmpty()
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        if (ui.previous != null) PictureIconButton(
+            BoardIcons.SkipPrevious, if (video) tr("Previous clip") else tr("Previous photo"), { onStep(false) }, Modifier.align(Alignment.CenterStart).padding(start = 8.dp),
+        )
+        if (ui.next != null) PictureIconButton(
+            BoardIcons.SkipNext, if (video) tr("Next clip") else tr("Next photo"), { onStep(true) }, Modifier.align(Alignment.CenterEnd).padding(end = 8.dp),
         )
     }
     c?.gPeak?.let { g ->
@@ -466,13 +479,24 @@ private fun lockBadge(c: Clip): String? = when {
     else -> null
 }
 
-/** Speed (at the impact, else mid-clip) and peak g, with a hairline between; only what is known. */
+/**
+ * Speed and peak g, with a hairline between; only what is known. While the clip plays the speed is
+ * the one at [playedMs]; before, the one at the impact, else mid-clip.
+ */
 @Composable
-private fun Figures(c: Clip, p: TrackGeo.ClipPlace?, atImpact: Boolean) {
+private fun Figures(c: Clip, ui: ViewerUi, playedMs: () -> Long, atImpact: Boolean) {
     val locale = I18n.locale
+    val p = ui.place
+    val live = ui.playback?.playing == true
+    // Composed again only when the shown number changes, not at each step of the player.
+    val now by remember(ui, live) { derivedStateOf { if (live) ui.speedAt(playedMs())?.roundToInt() else null } }
     data class Fig(val value: String, val unit: String?, val label: String)
     val figs = buildList {
-        p?.point?.speed?.takeIf { !p.parked }?.let { add(Fig("${it.roundToInt()}", "km/h", if (atImpact) tr("speed at impact") else tr("speed"))) }
+        p?.point?.speed?.takeIf { !p.parked }?.let { still ->
+            // No fix at this moment of the video: a dash, so the figures below don't jump.
+            val value = if (live) now?.toString() ?: "–" else "${still.roundToInt()}"
+            add(Fig(value, "km/h", if (atImpact && !live) tr("speed at impact") else tr("speed")))
+        }
         c.gPeak?.let { add(Fig(String.format(locale, "%.1f", it), "g", tr("peak force"))) }
     }
     if (figs.isEmpty()) return
@@ -524,7 +548,8 @@ private fun ClipFacts(c: Clip, noPlace: Boolean, modifier: Modifier) {
 
 /**
  * The route map with the clip's place marked; its part of the trip drawn on top. While the clip
- * plays, the mark is where the car was at [playedMs], and an impact keeps its own. Tap opens the trip.
+ * plays, the map follows the car: it moves under a mark that stays in the middle, where the car was
+ * at [playedMs]; an impact keeps its own mark. Tap opens the trip.
  */
 @Composable
 private fun ClipMap(c: Clip, ui: ViewerUi, p: TrackGeo.ClipPlace, playedMs: () -> Long, onTrip: (Long) -> Unit, modifier: Modifier) {
@@ -558,6 +583,7 @@ private fun ClipMap(c: Clip, ui: ViewerUi, p: TrackGeo.ClipPlace, playedMs: () -
         interactive = false,
         fitPadding = PaddingValues(28.dp),
         moving = { if (moves) ui.placeAt(playedMs()) else null },
+        follow = moves,
     )
 }
 

@@ -1,7 +1,7 @@
 # speedcamgen
 
 Makes the speed-camera lists the app downloads for every country except India (India has a better
-one, netbus.in). `.github/workflows/speedcams.yml` runs it once a week and puts the result on the
+one, netbus.in) and the countries that ban camera warnings (below). `.github/workflows/speedcams.yml` runs it once a week and puts the result on the
 branch `speedcam-data`; the app reads `index.json` and the `<CC>.json` of the countries its owner
 picked from there as plain files.
 
@@ -28,6 +28,23 @@ file: ~90 GB, too much for a weekly run now.
 Turning it on is the owner's step: the repository variable `SPEEDCAM_LISTS` = `on`, then "Run
 workflow" once. Schedules run from the default branch only, and GitHub stops them in a public
 repository after 60 days without a commit.
+
+## Countries without a list
+
+`BANNED` in `src/main.rs`: no list is made where the law forbids drivers a device or an app that
+warns of speed cameras. As read on 24 Dec 2026:
+
+| | |
+|---|---|
+| Germany | Road traffic regulations (StVO) § 23 (1c) |
+| France, with Guadeloupe, French Guiana, Martinique, Réunion and Mayotte | Only "danger zones" may be shown, not cameras |
+| Switzerland, Liechtenstein | Warning devices are banned, navigation with camera warnings too |
+| North Macedonia, Turkey | On Organic Maps' list of countries that prohibit camera warnings |
+| Bosnia and Herzegovina, Serbia | Any means of detecting or reporting speed checks |
+
+This is not legal advice and may be incomplete: rules change, and other countries have rules of
+their own. The app tells its user to check them. A country added to `BANNED` disappears from the
+published lists with the next run.
 
 ## What is in a list
 
