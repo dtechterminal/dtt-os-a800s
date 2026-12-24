@@ -34,12 +34,14 @@ import dtt.a800s.i18n.trError
 import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.pair.PendingAssociationUi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -140,7 +142,7 @@ class SettingsViewModel(
     init {
         viewModelScope.launch { docs.collect { d -> _ui.update { it.copy(doc = d?.let { now -> it.keepPending(now) }) } } }
         viewModelScope.launch {
-            session.connection.collect { c ->
+            session.connection.collectLatest { c ->
                 _ui.update { it.copy(connected = c is ConnectionState.Connected, offline = Offline.note(c)) }
                 if (c is ConnectionState.Connected) load()
             }
@@ -152,11 +154,16 @@ class SettingsViewModel(
         }
     }
 
-    private suspend fun load() {
+    /** Reads the settings; a busy camera that does not answer in time is asked again before the user hears of it. */
+    private suspend fun load(again: Boolean = true) {
         try {
             val d = repo.settings()
             show { it.copy(doc = it.keepPending(d)) }
         } catch (e: CameraApiException) {
+            if (again && e.code == ErrorCodes.NOT_CONNECTED) {
+                delay(READ_AGAIN_MS)
+                return load(again = false)
+            }
             _ui.update { it.copy(message = tr("Couldn't read camera settings ({0})", e.code)) }
         }
     }
@@ -410,6 +417,9 @@ class SettingsViewModel(
     companion object {
         /** How long the camera closing the connection may come after a reset's lost answer. */
         const val REVOKED_WAIT_MS = 5_000L
+
+        /** How long after an unanswered read of the settings the next one comes. */
+        const val READ_AGAIN_MS = 1_500L
 
         private fun sentText(a: CameraAction): String = when (a) {
             CameraAction.REBOOT -> tr("Sent: reboot")

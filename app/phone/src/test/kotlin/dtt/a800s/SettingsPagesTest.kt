@@ -1,6 +1,9 @@
 package dtt.a800s
 
 import dtt.a800s.camera.ApplyMode
+import dtt.a800s.camera.CameraApiException
+import dtt.a800s.camera.CameraRepository
+import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.SettingSpec
 import dtt.a800s.camera.SettingType
@@ -111,5 +114,28 @@ class SettingsPagesTest {
         advanceTimeBy(100)
         assertNotEquals(before, first.ui.value.doc?.values?.get(FakeSettingIds.SPEED_STAMP))
         assertEquals(other, first.ui.value.doc?.values?.get(FakeSettingIds.SPEED_STAMP))
+    }
+
+    /** Seen on the camera, 24 Dec 2026: one unanswered read left an error over settings that were there. */
+    @Test
+    fun aReadTheCameraDidNotAnswerIsTriedAgainBeforeItIsAnError() = runTest {
+        val rig = TestRig(this)
+        rig.pairDirectly()
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        var fail = 1
+        val busy = object : CameraRepository by rig.fake {
+            override suspend fun settings(): SettingsDoc =
+                if (fail-- > 0) throw CameraApiException(ErrorCodes.NOT_CONNECTED, "no answer") else rig.fake.settings()
+        }
+        rig.manager.want(Want.UI)
+        advanceTimeBy(200)
+        val page = SettingsViewModel(busy, rig.manager, rig.prefs, rig.store, rig.link)
+        advanceTimeBy(5_000)
+        assertEquals(null, page.ui.value.message)
+        assertTrue(page.ui.value.doc != null)
+        fail = 2
+        val second = SettingsViewModel(busy, rig.manager, rig.prefs, rig.store, rig.link)
+        advanceTimeBy(5_000)
+        assertTrue(second.ui.value.message != null, "twice is an error")
     }
 }
