@@ -54,9 +54,16 @@ data class NavStatus(
     val moving: Boolean? = null,
     val position: NavPosition? = null,
     val upload: NavUpload? = null,
+    /** Route guidance is switched on (the camera's setting [SETTING]); off, it takes no route. */
+    val guidanceOn: Boolean = false,
     val route: NavRouteHeld? = null,
     val guidance: NavGuidance? = null,
 ) {
+    companion object {
+        /** The camera's switch for route guidance, `ON` or `OFF`. */
+        const val SETTING = "route_guidance"
+    }
+
     /** Room for a pack of [bytes] that would replace the pack [id] if the camera has it. */
     fun roomFor(id: String, bytes: Long): Boolean {
         val same = packs.firstOrNull { it.id == id }?.bytes ?: 0

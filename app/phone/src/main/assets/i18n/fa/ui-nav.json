@@ -69,5 +69,7 @@
  "{0} · on the camera": "{0} · روی دوربین",
  "{0} · {1} left": "{0} · {1} مانده",
  "The camera has the route and starts guiding when it has a GPS fix.": "مسیر به دوربین رسیده است و با پیدا شدن موقعیت GPS راهنمایی شروع می‌شود.",
- "The camera cannot read the map for this route, so it does not guide. Check the card, or send the map again.": "دوربین نمی‌تواند نقشهٔ این مسیر را بخواند، برای همین راهنمایی نمی‌کند. کارت را بررسی کنید یا نقشه را دوباره بفرستید."
+ "The camera cannot read the map for this route, so it does not guide. Check the card, or send the map again.": "دوربین نمی‌تواند نقشهٔ این مسیر را بخواند، برای همین راهنمایی نمی‌کند. کارت را بررسی کنید یا نقشه را دوباره بفرستید.",
+ "Open settings": "باز کردن تنظیمات",
+ "Route guidance is off. Switch it on to send routes to the camera.": "راهنمایی مسیر خاموش است. برای فرستادن مسیر به دوربین آن را روشن کنید."
 }

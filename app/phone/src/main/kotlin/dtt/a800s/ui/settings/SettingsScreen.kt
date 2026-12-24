@@ -46,7 +46,7 @@ class SettingsNav(
     val back: () -> Unit, val page: (SettingsPage) -> Unit, val system: () -> Unit, val update: () -> Unit, val health: () -> Unit,
     val phones: () -> Unit, val voice: () -> Unit, val licences: () -> Unit,
     val speedcamCountries: () -> Unit,
-    val cardSpace: () -> Unit, val startPicture: () -> Unit,
+    val cardSpace: () -> Unit, val startPicture: () -> Unit, val maps: () -> Unit,
 )
 
 /** Settings: the camera, then one row for each page ([SettingsPage]). What is set is on the pages ([SettingsPageScreen]). */
@@ -98,6 +98,7 @@ private fun iconOf(p: SettingsPage): ImageVector = when (p) {
     SettingsPage.SOUND -> DttIcons.Speaker
     SettingsPage.SCREEN -> BoardIcons.Monitor
     SettingsPage.SPEEDCAMS -> BoardIcons.Gauge
+    SettingsPage.NAVIGATION -> BoardIcons.Navigate
     SettingsPage.MORE -> BoardIcons.Tiles
     SettingsPage.CONNECTING -> BoardIcons.Link
     SettingsPage.PRIVACY -> BoardIcons.Shield

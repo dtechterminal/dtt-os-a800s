@@ -23,5 +23,6 @@
  "Turn right": "به راست بپیچید",
  "Turn sharply left": "تند به چپ بپیچید",
  "Turn sharply right": "تند به راست بپیچید",
- "{0} is on the camera.": "نقشهٔ {0} روی دوربین است."
+ "{0} is on the camera.": "نقشهٔ {0} روی دوربین است.",
+ "Route guidance is off.": "راهنمایی مسیر خاموش است."
 }

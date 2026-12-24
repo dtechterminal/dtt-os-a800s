@@ -40,6 +40,8 @@ data class HomeUi(
     val cameraName: String = "A800S",
     val state: CameraState? = null,
     val features: Set<Feature> = emptySet(),
+    /** Route guidance is switched on, so Navigation has its tile. */
+    val guidance: Boolean = false,
     val recentEvents: List<Clip> = emptyList(),
     /** Camera or app update to show (README "Updates"). */
     val update: HomeUpdateCard? = null,
@@ -58,6 +60,7 @@ class HomeViewModel(
     val thumbs: ThumbnailCache? = null,
     /** Waits until the Library's lists and pictures are in; false: the link went first ([dtt.a800s.ui.library.LibraryStore.quiet]). */
     private val quiet: suspend () -> Boolean = { true },
+    routeGuidance: StateFlow<Boolean> = MutableStateFlow(false),
 ) : ViewModel() {
 
     val picture = PictureController(session, repo, viewModelScope, nowMs).also { it.start() }
@@ -74,9 +77,9 @@ class HomeViewModel(
 
     val ui: StateFlow<HomeUi> = combine(
         combine(session.connection, session.state, session.features) { c, s, f -> Triple(c, s, f) },
-        session.paired, extras, updateCard,
-    ) { (c, s, f), p, x, u ->
-        x.copy(connection = c, state = s, features = f, cameraName = p?.name ?: "A800S", update = u)
+        session.paired, extras, updateCard, routeGuidance,
+    ) { (c, s, f), p, x, u, g ->
+        x.copy(connection = c, state = s, features = f, guidance = g, cameraName = p?.name ?: "A800S", update = u)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, HomeUi())
 
     /** "Install now" on the Home card: the user's tap installs the camera update. */

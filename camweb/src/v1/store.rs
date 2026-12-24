@@ -252,6 +252,9 @@ pub struct Prefs {
     /// Browser sessions also on home Wi-Fi (API.md §4.6, Q2).
     #[serde(default)]
     pub web_on_home_wifi: bool,
+    /// The camera follows a route the phone sends (API.md §20.4). Off until the owner wants it.
+    #[serde(default)]
+    pub route_guidance: bool,
     /// Hotspot passphrase (mock mode only; `netd` owns it on the camera).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hotspot_passphrase: Option<String>,

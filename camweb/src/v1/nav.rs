@@ -316,6 +316,32 @@ fn guidance(v1: &V1) -> Option<Value> {
     Some(out)
 }
 
+/// The switch for route guidance: `ON` or `OFF`, off by default. Maps and the compass are not
+/// under it. While it is off no route is taken, so the follower has nothing to do.
+pub const SETTING: &str = "route_guidance";
+
+/// The setting's schema entry (API.md §10.1).
+pub fn schema() -> Value {
+    json!({
+        "id": SETTING, "group": "Navigation", "label": "Route guidance",
+        "help": "The camera follows a route you send from the app: turns on its screen, and spoken through its speaker.",
+        "type": "enum", "options": [{"value": "ON", "label": "On"}, {"value": "OFF", "label": "Off"}],
+        "apply": "live",
+    })
+}
+
+/// Whether the owner has guidance on.
+pub fn guidance_on(v1: &V1) -> bool {
+    v1.lock().prefs.route_guidance
+}
+
+/// Switches guidance. Off ends the route being driven.
+pub fn set_guidance(v1: &V1, on: bool) -> io::Result<()> {
+    v1.lock().prefs.route_guidance = on;
+    v1.save_prefs();
+    if on { Ok(()) } else { remove_route(v1) }
+}
+
 fn document(v1: &V1) -> Value {
     let all = entries(v1);
     let mut packs: Vec<&PackInfo> = Vec::new();
@@ -360,6 +386,7 @@ fn document(v1: &V1) -> Value {
             "course_deg": f.course,
         })),
         "upload": upload,
+        "guidance_on": guidance_on(v1),
         // The follower's `nav` section (docs/NAVIGATION.md "Camera processes"), to the paired
         // phone only; never logged. Null while nothing follows a route.
         "guidance": route.as_ref().and_then(|_| guidance(v1)),
@@ -809,6 +836,10 @@ fn bad_route(reason: &'static str) -> ApiError {
 
 /// Checks a route against the pack it names and stores it.
 fn store_route(v1: &V1, bytes: &[u8]) -> Result<Value, ApiError> {
+    let off = || ApiError::new(409, "guidance_off", "route guidance is switched off");
+    if !guidance_on(v1) {
+        return Err(off());
+    }
     let (pack_id, route) = dtt_nav::session::decode(bytes).ok_or_else(|| bad_route("format"))?;
     let id = dtt_core::encoding::hex(&pack_id);
     let all = entries(v1);
@@ -827,6 +858,11 @@ fn store_route(v1: &V1, bytes: &[u8]) -> Result<Value, ApiError> {
     dtt_nav::route::check(&mut pack, &route, &dtt_nav::route::Opts::default())
         .map_err(|_| bad_route("impossible"))?;
     write_route(&v1.cfg.nav.route_file, bytes).map_err(|e| internal(format!("route: {e}")))?;
+    // Switched off while the route was being checked.
+    if !guidance_on(v1) {
+        remove_route(v1).map_err(|e| internal(format!("route: {e}")))?;
+        return Err(off());
+    }
     log("nav: a route was stored");
     Ok(document(v1))
 }

@@ -72,6 +72,14 @@ class SettingsPagesTest {
     }
 
     @Test
+    fun navigationHasItsPageOnlyWithACameraThatHasIt() {
+        val nav = ui("Navigation" to "route_guidance", features = setOf(Feature.NAV))
+        assertEquals(listOf(SettingsPage.NAVIGATION), SettingsPages.ofCamera(nav))
+        assertEquals(listOf("Navigation" to listOf("route_guidance")), on(SettingsPage.NAVIGATION, nav))
+        assertFalse(SettingsPage.NAVIGATION in SettingsPages.ofCamera(SettingsUi()))
+    }
+
+    @Test
     fun aGroupTheAppDoesNotKnowIsStillShown() {
         val new = ui("Recording" to "x", "Dashboard lamp" to "lamp", "Device" to "TimeZone")
         assertTrue(SettingsPage.MORE in SettingsPages.ofCamera(new))

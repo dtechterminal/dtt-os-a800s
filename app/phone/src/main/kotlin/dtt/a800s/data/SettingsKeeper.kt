@@ -58,6 +58,9 @@ class SettingsKeeper(
     private val lock = Mutex()
     private val _offer = MutableStateFlow<Offer?>(null)
     val offer: StateFlow<Offer?> = _offer.asStateFlow()
+    private val _read = MutableStateFlow<SettingsDoc?>(null)
+    /** The camera's settings as this last read them: after each connection, and after a change. */
+    val read: StateFlow<SettingsDoc?> = _read.asStateFlow()
 
     fun start() {
         scope.launch {
@@ -81,7 +84,7 @@ class SettingsKeeper(
     /** One look: updates the copy, or makes the [offer] when the copy is from before a reset. */
     suspend fun look() = lock.withLock {
         val id = session.paired.value?.cameraId ?: return@withLock
-        val now = repo.settings()
+        val now = fetch()
         val kept = withContext(io) { load() }
         if (kept == null || kept.cameraId == id) {
             _offer.value = null
@@ -98,21 +101,23 @@ class SettingsKeeper(
         }
     }
 
+    private suspend fun fetch(): SettingsDoc = repo.settings().also { _read.value = it }
+
     /** Brings the settings back. Throws when the camera can't be reached; the offer then stays. */
     suspend fun restore(): Restored = lock.withLock {
         val id = session.paired.value?.cameraId
         val kept = withContext(io) { load() }
         if (id == null || kept == null) return@withLock Restored(0, false, emptyList())
-        var now = repo.settings()
+        var now = fetch()
         val wanted = kept.missingFrom(now)
         // Together when the camera takes it: some values are judged as a set (the shares of the card).
         if (wanted.isNotEmpty() && !sent(wanted)) wanted.forEach { (k, v) -> sent(mapOf(k to v)) }
-        now = repo.settings()
+        now = fetch()
         // One value can move others, or be refused until another is in place: once more, one at a time.
         val left = kept.missingFrom(now)
         if (left.isNotEmpty()) {
             left.forEach { (k, v) -> sent(mapOf(k to v)) }
-            now = repo.settings()
+            now = fetch()
         }
         val refused = kept.missingFrom(now).keys
         val picture = pictureToRestore(kept)?.let { repo.setStartPicture(it); true } ?: false
@@ -133,7 +138,7 @@ class SettingsKeeper(
     /** The camera's settings as they are now are the ones to keep. */
     suspend fun startFresh() = lock.withLock {
         val id = session.paired.value?.cameraId ?: return@withLock
-        val now = repo.settings()
+        val now = fetch()
         withContext(io) { pictureFile.delete() }
         keep(id, now, null)
         _offer.value = null

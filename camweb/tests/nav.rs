@@ -56,6 +56,14 @@ fn town_route(pack: &[u8]) -> (Vec<u8>, route::Route) {
     (session::encode(&p.header.id, &r), r)
 }
 
+/// Switches route guidance, as the app's settings page does.
+fn guidance(c: &ApiClient, on: &str) {
+    let mut v = serde_json::Map::new();
+    v.insert("route_guidance".into(), on.into());
+    let applied = c.patch_settings(&v).expect("switched");
+    assert_eq!(applied["route_guidance"], "live");
+}
+
 fn maps(ts: &TestServer) -> PathBuf {
     ts.state.v1.dev.sd_root().join(".dtt-maps")
 }
@@ -379,6 +387,7 @@ fn the_card_is_not_written_while_the_car_moves() {
     assert!(!maps(&ts).join("upload.part").exists());
     assert!(maps(&ts).join("town.dttmap").exists());
     // A route is not a card write.
+    guidance(c, "ON");
     let (bytes, _) = town_route(&pack);
     assert_eq!(
         c.nav_set_route(&bytes)
@@ -415,6 +424,7 @@ fn a_route_is_checked_against_its_map() {
     let (bytes, r) = town_route(&pack);
     let file = ts.dir.path().join("data").join("nav").join("route.bin");
 
+    guidance(c, "ON");
     assert_eq!(
         code(c.nav_set_route(&bytes).expect_err("no map")),
         (409, "pack_missing".into())
@@ -540,4 +550,51 @@ fn only_paired_devices() {
         assert_eq!(r.status, 401, "{method} {path}");
     }
     assert!(!maps(&ts).exists());
+}
+
+/// Off by default, whatever the phone sends; off again ends the drive; a factory reset is off.
+#[test]
+fn guidance_is_a_switch_that_starts_off() {
+    let ts = server(Opts::default());
+    let phone = ts.pair("Pixel");
+    let c = &phone.client;
+    let pack = fixture::town_pack();
+    let (bytes, _) = town_route(&pack);
+    let file = ts.dir.path().join("data").join("nav").join("route.bin");
+    let prefs = || std::fs::read_to_string(ts.dir.path().join("data").join("camweb.json"));
+
+    let s = c.settings().expect("settings");
+    assert_eq!(s.values["route_guidance"], "OFF");
+    // Maps are not under the switch: the map screen works without guidance.
+    assert!(send(c, ts.dir.path(), &pack).installed);
+    assert!(!c.nav_status().expect("status").guidance_on);
+    assert_eq!(
+        code(c.nav_set_route(&bytes).expect_err("off")),
+        (409, "guidance_off".into())
+    );
+    assert!(!file.exists());
+
+    let mut v = serde_json::Map::new();
+    v.insert("route_guidance".into(), "maybe".into());
+    assert_eq!(
+        code(c.patch_settings(&v).expect_err("no such value")).0,
+        400
+    );
+
+    guidance(c, "ON");
+    assert!(c.nav_status().expect("status").guidance_on);
+    assert!(prefs().unwrap().contains("\"route_guidance\": true"));
+    assert!(c.nav_set_route(&bytes).expect("route").route.is_some());
+    assert!(file.exists());
+
+    guidance(c, "OFF");
+    assert!(!file.exists());
+    let st = c.nav_status().expect("status");
+    assert_eq!((st.route, st.packs.len()), (None, 1));
+
+    guidance(c, "ON");
+    c.nav_set_route(&bytes).expect("route");
+    camweb::v1::control::factory_reset(&ts.state.v1, "");
+    assert!(!file.exists());
+    assert!(!camweb::v1::nav::guidance_on(&ts.state.v1));
 }

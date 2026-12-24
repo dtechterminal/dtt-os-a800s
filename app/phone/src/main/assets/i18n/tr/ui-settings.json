@@ -295,5 +295,7 @@
  "{0}: {1} of {2}": "{0}: {1} / {2}",
  "{1} camera, from netbus.in||{1} cameras, from netbus.in": "{1} kamera, kaynak: netbus.in||{1} kamera, kaynak: netbus.in",
  "{1} camera, {2}||{1} cameras, {2}": "{1} kamera, {2}||{1} kamera, {2}",
- "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.": "© OpenStreetMap katkıda bulunanları, Open Database Licence (ODbL) 1.0 kapsamında kullanıma sunulmuştur, openstreetmap.org/copyright. Ülkelere göre listeler, bundan oluşturulan ve aynı lisansla sunulan bir veritabanıdır."
+ "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.": "© OpenStreetMap katkıda bulunanları, Open Database Licence (ODbL) 1.0 kapsamında kullanıma sunulmuştur, openstreetmap.org/copyright. Ülkelere göre listeler, bundan oluşturulan ve aynı lisansla sunulan bir veritabanıdır.",
+ "For the camera's map screen and for routes": "Kameranın harita ekranı ve rotalar için",
+ "Route guidance and offline maps": "Rota yönlendirmesi ve çevrimdışı haritalar"
 }

@@ -69,5 +69,7 @@
  "{0} · on the camera": "{0} · w kamerze",
  "{0} · {1} left": "Pozostało {0} · {1}",
  "The camera has the route and starts guiding when it has a GPS fix.": "Kamera ma trasę i zacznie prowadzić, gdy złapie sygnał GPS.",
- "The camera cannot read the map for this route, so it does not guide. Check the card, or send the map again.": "Kamera nie może odczytać mapy dla tej trasy, więc nie prowadzi. Sprawdź kartę albo wyślij mapę jeszcze raz."
+ "The camera cannot read the map for this route, so it does not guide. Check the card, or send the map again.": "Kamera nie może odczytać mapy dla tej trasy, więc nie prowadzi. Sprawdź kartę albo wyślij mapę jeszcze raz.",
+ "Open settings": "Otwórz ustawienia",
+ "Route guidance is off. Switch it on to send routes to the camera.": "Prowadzenie po trasie jest wyłączone. Włącz je, aby wysyłać trasy do kamery."
 }

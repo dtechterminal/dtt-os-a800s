@@ -295,5 +295,7 @@
  "{0}: {1} of {2}": "{0}: {2} में से {1}",
  "{1} camera, from netbus.in||{1} cameras, from netbus.in": "{1} कैमरा, netbus.in से||{1} कैमरे, netbus.in से",
  "{1} camera, {2}||{1} cameras, {2}": "{1} कैमरा, {2}||{1} कैमरे, {2}",
- "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.": "© OpenStreetMap के योगदानकर्ता, Open Database Licence (ODbL) 1.0 के तहत उपलब्ध, openstreetmap.org/copyright. देशों के हिसाब से सूचियां इसी से बना डेटाबेस हैं, उसी लाइसेंस के तहत।"
+ "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.": "© OpenStreetMap के योगदानकर्ता, Open Database Licence (ODbL) 1.0 के तहत उपलब्ध, openstreetmap.org/copyright. देशों के हिसाब से सूचियां इसी से बना डेटाबेस हैं, उसी लाइसेंस के तहत।",
+ "For the camera's map screen and for routes": "कैमरे की नक्शा स्क्रीन और रास्तों के लिए",
+ "Route guidance and offline maps": "रास्ता बताना और ऑफ़लाइन नक्शे"
 }

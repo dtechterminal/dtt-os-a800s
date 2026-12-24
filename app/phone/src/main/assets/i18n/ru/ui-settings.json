@@ -295,5 +295,7 @@
  "{0}: {1} of {2}": "{0}: {1} из {2}",
  "{1} camera, from netbus.in||{1} cameras, from netbus.in": "{1} камера, с сайта netbus.in||{1} камеры, с сайта netbus.in||{1} камер, с сайта netbus.in",
  "{1} camera, {2}||{1} cameras, {2}": "{1} камера, {2}||{1} камеры, {2}||{1} камер, {2}",
- "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.": "© Участники OpenStreetMap, доступно по лицензии Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. Списки по странам — база данных, созданная на их основе, под той же лицензией."
+ "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.": "© Участники OpenStreetMap, доступно по лицензии Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. Списки по странам — база данных, созданная на их основе, под той же лицензией.",
+ "For the camera's map screen and for routes": "Для экрана карты в регистраторе и для маршрутов",
+ "Route guidance and offline maps": "Ведение по маршруту и офлайн-карты"
 }

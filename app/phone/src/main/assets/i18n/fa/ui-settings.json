@@ -295,5 +295,7 @@
  "{1} camera, {2}||{1} cameras, {2}": "{1} دوربین، {2}||{1} دوربین، {2}",
  "{1} camera||{1} cameras": "{1} دوربین||{1} دوربین",
  "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright": "© مشارکت‌کنندگان OpenStreetMap، منتشرشده با مجوز Open Database Licence (ODbL) 1.0، openstreetmap.org/copyright",
- "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.": "© مشارکت‌کنندگان OpenStreetMap، منتشرشده با مجوز Open Database Licence (ODbL) 1.0، openstreetmap.org/copyright. فهرست‌های هر کشور پایگاه داده‌ای است که از آن ساخته شده و همان مجوز را دارد."
+ "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.": "© مشارکت‌کنندگان OpenStreetMap، منتشرشده با مجوز Open Database Licence (ODbL) 1.0، openstreetmap.org/copyright. فهرست‌های هر کشور پایگاه داده‌ای است که از آن ساخته شده و همان مجوز را دارد.",
+ "For the camera's map screen and for routes": "برای صفحهٔ نقشهٔ دوربین و برای مسیرها",
+ "Route guidance and offline maps": "راهنمایی مسیر و نقشهٔ آفلاین"
 }

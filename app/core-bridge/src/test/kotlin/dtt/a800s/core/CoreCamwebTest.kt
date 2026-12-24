@@ -445,6 +445,11 @@ class CoreCamwebTest {
             val route = plan.route
             assertEquals(info.id, route.pack)
             assertTrue(route.meters > 1500 && route.seconds > 60 && route.line.size >= 2 && route.steps.isNotEmpty(), "${route.meters} m, ${route.seconds} s")
+            // Off until the owner switches it on.
+            assertEquals(false, empty.guidanceOn)
+            assertEquals(ErrorCodes.GUIDANCE_OFF, assertFailsWith<CameraApiException> { repo.navSetRoute(route.bytes) }.code)
+            repo.updateSettings(mapOf(dtt.a800s.camera.nav.NavStatus.SETTING to "ON"))
+            assertEquals(true, repo.navStatus().guidanceOn)
             // Without the map the camera does not take the route.
             assertEquals(ErrorCodes.PACK_MISSING, assertFailsWith<CameraApiException> { repo.navSetRoute(route.bytes) }.code)
 

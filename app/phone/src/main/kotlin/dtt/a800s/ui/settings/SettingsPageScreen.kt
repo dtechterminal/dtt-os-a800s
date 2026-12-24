@@ -92,6 +92,9 @@ fun SettingsPageScreen(page: SettingsPage, vm: SettingsViewModel, speedcams: Spe
         SettingsPage.SCREEN -> if (Feature.START_PICTURE in ui.features) {
             after += Item.Nav(BoardIcons.Photo, tr("Start picture"), tr("Your own picture while the camera starts"), nav.startPicture)
         }
+        SettingsPage.NAVIGATION -> if (Feature.NAV in ui.features) {
+            after += Item.Nav(BoardIcons.Download, tr("Maps"), tr("For the camera's map screen and for routes"), nav.maps)
+        }
         SettingsPage.VIDEO -> if (SettingsPages.on(SettingsPage.VIDEO_ADVANCED, ui.groups).isNotEmpty()) {
             afterTitle = tr("Fine tuning")
             after += Item.Nav(BoardIcons.Tiles, SettingsPage.VIDEO_ADVANCED.title, SettingsPage.VIDEO_ADVANCED.about) { nav.page(SettingsPage.VIDEO_ADVANCED) }

@@ -16,6 +16,7 @@ fun cameraText(english: String): String =
         "Web UI" -> tr("Web UI")
         "Camera screen" -> tr("Camera screen")
         "Speed cameras" -> tr("Speed cameras")
+        "Navigation" -> tr("Navigation")
         "Events" -> tr("Events")
         "Privacy" -> tr("Privacy")
         "Sound" -> tr("Sound")
@@ -53,6 +54,9 @@ fun cameraText(english: String): String =
         "7 days" -> tr("7 days")
         "30 days" -> tr("30 days")
         "90 days" -> tr("90 days")
+        // camweb/src/v1/nav.rs.
+        "Route guidance" -> tr("Route guidance")
+        "The camera follows a route you send from the app: turns on its screen, and spoken through its speaker." -> tr("The camera follows a route you send from the app: turns on its screen, and spoken through its speaker.")
         // camweb/src/settings.rs and v1/control.rs: the stock recorder's.
         "Video resolution" -> tr("Video resolution")
         "Video codec" -> tr("Video codec")

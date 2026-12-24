@@ -65,10 +65,11 @@ private fun point(lat: Double, lon: Double) = GpsLines.Line.Point(0, lat, lon, n
 
 /**
  * Navigation: where to, the route on the app's map, and the camera guiding along it. [asked] is a
- * place another app handed over; it is taken once.
+ * place another app handed over; it is taken once. [onSwitch] opens the settings page with the
+ * switch for route guidance.
  */
 @Composable
-fun NavScreen(vm: NavViewModel, asked: MutableStateFlow<GeoLink?>, onBack: () -> Unit, onMaps: () -> Unit) {
+fun NavScreen(vm: NavViewModel, asked: MutableStateFlow<GeoLink?>, onBack: () -> Unit, onSwitch: () -> Unit, onMaps: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val link by asked.collectAsStateWithLifecycle()
     LaunchedEffect(link) {
@@ -130,6 +131,10 @@ fun NavScreen(vm: NavViewModel, asked: MutableStateFlow<GeoLink?>, onBack: () ->
             when {
                 ui.unsupported && ui.offline == null -> Txt(tr("This camera's software has no navigation. Update the camera."), style = BoardText.body, color = muted)
                 active -> Driving(ui, vm)
+                ui.status?.guidanceOn == false -> {
+                    Txt(tr("Route guidance is off. Switch it on to send routes to the camera."), style = BoardText.body, color = muted)
+                    BigButton(tr("Open settings"), onSwitch)
+                }
                 ui.mapsRead && ui.maps.isEmpty() -> {
                     Txt(tr("Navigation works without internet, from a map file on this phone and on the camera. There is no map on this phone yet."), style = BoardText.body, color = muted)
                     BigButton(tr("Get a map"), onMaps)

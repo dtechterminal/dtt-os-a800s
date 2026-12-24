@@ -8,7 +8,7 @@ import kotlinx.serialization.Serializable
 /** The pages Settings opens, each about one thing. */
 @Serializable
 enum class SettingsPage {
-    RECORDING, VIDEO, VIDEO_ADVANCED, SOUND, SCREEN, SPEEDCAMS, MORE, CONNECTING, PRIVACY, APP, ERASE;
+    RECORDING, VIDEO, VIDEO_ADVANCED, SOUND, SCREEN, SPEEDCAMS, NAVIGATION, MORE, CONNECTING, PRIVACY, APP, ERASE;
 
     val title: String
         get() = when (this) {
@@ -18,6 +18,7 @@ enum class SettingsPage {
             SOUND -> tr("Sound")
             SCREEN -> tr("Camera screen")
             SPEEDCAMS -> tr("Speed cameras")
+            NAVIGATION -> tr("Navigation")
             MORE -> tr("More camera settings")
             CONNECTING -> tr("Connecting##settings")
             PRIVACY -> tr("Privacy and access")
@@ -34,6 +35,7 @@ enum class SettingsPage {
             SOUND -> tr("The camera's speaker")
             SCREEN -> tr("What it shows while you drive")
             SPEEDCAMS -> tr("Alerts, their voice, and the camera list")
+            NAVIGATION -> tr("Route guidance and offline maps")
             MORE -> tr("Everything else this camera offers")
             CONNECTING -> tr("Your car, the quick tile, and home Wi-Fi")
             PRIVACY -> tr("GPS logs, maps, and paired phones")
@@ -59,6 +61,7 @@ object SettingsPages {
         "sound" to SettingsPage.SOUND, "voice" to SettingsPage.SOUND,
         "camera screen" to SettingsPage.SCREEN,
         "speed cameras" to SettingsPage.SPEEDCAMS,
+        "navigation" to SettingsPage.NAVIGATION,
         "connections" to SettingsPage.CONNECTING, "web ui" to SettingsPage.CONNECTING,
         "privacy" to SettingsPage.PRIVACY,
     )
@@ -93,9 +96,10 @@ object SettingsPages {
 
     /** The camera's pages with something on them. Before the camera's settings are known: those every camera has. */
     fun ofCamera(ui: SettingsUi): List<SettingsPage> =
-        listOf(SettingsPage.RECORDING, SettingsPage.VIDEO, SettingsPage.SOUND, SettingsPage.SCREEN, SettingsPage.SPEEDCAMS, SettingsPage.MORE).filter { p ->
+        listOf(SettingsPage.RECORDING, SettingsPage.VIDEO, SettingsPage.SOUND, SettingsPage.SCREEN, SettingsPage.SPEEDCAMS, SettingsPage.NAVIGATION, SettingsPage.MORE).filter { p ->
             when {
                 p == SettingsPage.SPEEDCAMS -> Feature.SPEEDCAMS in ui.features
+                p == SettingsPage.NAVIGATION -> Feature.NAV in ui.features
                 p == SettingsPage.SOUND && Feature.VOICE in ui.features -> true
                 p == SettingsPage.SCREEN && Feature.START_PICTURE in ui.features -> true
                 ui.doc == null -> p != SettingsPage.MORE

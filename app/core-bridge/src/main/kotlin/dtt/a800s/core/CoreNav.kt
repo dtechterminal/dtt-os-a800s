@@ -38,6 +38,7 @@ internal object CoreNav {
             }
             NavUpload(it.id, it.size.toLong(), it.receivedBytes.toLong(), state, it.error)
         },
+        guidanceOn = s.guidanceOn,
         route = s.route?.let { NavRouteHeld(it.pack, it.edges.toInt(), ((it.ms.toLong() + 999) / 1000).toInt()) },
         guidance = s.guidance?.let {
             val state = when (it.state) {

@@ -159,5 +159,7 @@
  "When the space for parking clips is full": "وقتی فضای کلیپ‌های پارک پر شود",
  "While a Performance test is armed or timing, for 10 s after its result, and during lap timing: speed, timer, result and laps on the front video.": "وقتی تست عملکرد آماده یا در حال زمان‌گیری است، تا 10 ثانیه پس از نتیجه، و هنگام زمان‌گیری دورها: سرعت، زمان‌سنج، نتیجه و دورها روی ویدیوی جلو نشان داده می‌شوند.",
  "Wi-Fi on at startup": "روشن بودن Wi-Fi هنگام شروع",
- "With space of their own, driving never overwrites parking clips.": "اگر کلیپ‌های پارک فضای جدا داشته باشند، ضبط هنگام رانندگی هرگز آن‌ها را بازنویسی نمی‌کند."
+ "With space of their own, driving never overwrites parking clips.": "اگر کلیپ‌های پارک فضای جدا داشته باشند، ضبط هنگام رانندگی هرگز آن‌ها را بازنویسی نمی‌کند.",
+ "Route guidance": "راهنمایی مسیر",
+ "The camera follows a route you send from the app: turns on its screen, and spoken through its speaker.": "دوربین مسیری را که از برنامه می‌فرستید دنبال می‌کند: پیچ‌ها را روی صفحه‌اش نشان می‌دهد و از بلندگو می‌گوید."
 }

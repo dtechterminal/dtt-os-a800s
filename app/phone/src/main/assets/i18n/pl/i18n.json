@@ -159,5 +159,7 @@
  "Warn when too fast": "Ostrzegaj o zbyt szybkiej jeździe",
  "When the space for event clips is full": "Gdy miejsce na nagrania zdarzeń się zapełni",
  "When the space for parking clips is full": "Gdy miejsce na nagrania z parkingu się zapełni",
- "With space of their own, driving never overwrites parking clips.": "Gdy nagrania z parkingu mają własne miejsce, jazda nigdy ich nie nadpisuje."
+ "With space of their own, driving never overwrites parking clips.": "Gdy nagrania z parkingu mają własne miejsce, jazda nigdy ich nie nadpisuje.",
+ "Route guidance": "Prowadzenie po trasie",
+ "The camera follows a route you send from the app: turns on its screen, and spoken through its speaker.": "Kamera prowadzi po trasie wysłanej z aplikacji: pokazuje skręty na ekranie i podaje je przez głośnik."
 }

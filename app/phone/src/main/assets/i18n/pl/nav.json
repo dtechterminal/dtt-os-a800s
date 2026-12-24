@@ -23,5 +23,6 @@
  "Turn right": "Skręć w prawo",
  "Turn sharply left": "Ostro w lewo",
  "Turn sharply right": "Ostro w prawo",
- "{0} is on the camera.": "Mapa {0} jest już w kamerze."
+ "{0} is on the camera.": "Mapa {0} jest już w kamerze.",
+ "Route guidance is off.": "Prowadzenie po trasie jest wyłączone."
 }

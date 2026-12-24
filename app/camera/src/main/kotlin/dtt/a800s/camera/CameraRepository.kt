@@ -359,6 +359,7 @@ object ErrorCodes {
     /** The route's map is not on the camera. */
     const val PACK_MISSING = "pack_missing"
     const val BAD_ROUTE = "bad_route"
+    const val GUIDANCE_OFF = "guidance_off"
     const val NOT_CONNECTED = "not_connected"
     /** The phone's storage is full (from this app, not the camera). */
     const val PHONE_FULL = "phone_full"
