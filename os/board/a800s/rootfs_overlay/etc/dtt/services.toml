@@ -86,16 +86,20 @@ flush_s = 300
 urgent_s = 60
 
 # Recorder switch (supervisor/README.md "Recorder switch", docs/RECORDERD-VALIDATION.md G6):
-# this file runs cardv; `recorder=recorderd` in /data/recorder runs services-recorderd.toml
-# instead (the same services with recorderd in place of cardv, made at build time by
-# os/board/a800s/recorder-services). A boot that picks recorderd counts an attempt; recorderd
+# our recorder, recorderd, records (`by_default`): services-recorderd.toml runs instead of this
+# file (the same services with recorderd in place of cardv, made at build time by
+# os/board/a800s/recorder-services). `recorder=cardv` in /data/recorder runs this one. A boot that picks recorderd counts an attempt; recorderd
 # recording (`ready`, its first clip open) or running for its stable_s clears the count, so a
 # power cut after recording started (engine start, unplugging) is no failure. recorderd exiting
 # on its own before stable_s counts the boot again (a crash loop after recording starts). After
-# 2 boots in a row that count, cardv records again until /data/recorder.attempts is removed.
-# No /data/recorder: cardv.
+# 2 boots in a row that count, cardv records until an image of another version is installed
+# (`image`) or /data/recorder.attempts is removed. /data not mounted (`mount`): cardv, the
+# count would not last.
 [supervisor.recorder]
 file = "/data/recorder"
+by_default = true
+mount = "/data"
+image = "/etc/dtt/release.json"
 config = "/etc/dtt/services-recorderd.toml"
 attempts = "/data/recorder.attempts"
 max_attempts = 2

@@ -71,12 +71,15 @@ def main(argv):
             fail("no Buildroot tarball (buildroot/)")
         if "dtt-os/configs/dtt_a800s_defconfig" not in members:
             fail("no dtt-os/configs/dtt_a800s_defconfig (our external tree)")
-        # Our kernel module in the image (os/README.md "Our kernel modules"): Buildroot's
-        # manifest does not know it.
-        for name in ("dtt_flash_cpu.c", "Kbuild", "kernel.config", "build.sh", "inside.sh", "Dockerfile", "COPYING"):
-            m = members.get(f"dtt-os/board/a800s/modules/dtt_flash_cpu/{name}")
-            if m is None or m.size == 0:
-                fail(f"no dtt-os/board/a800s/modules/dtt_flash_cpu/{name} (source of the kernel module in the image)")
+        # Our kernel modules in the image (os/README.md "Our kernel modules"): Buildroot's
+        # manifest does not know them.
+        common = ("Kbuild", "kernel.config", "build.sh", "inside.sh", "Dockerfile", "COPYING")
+        for mod, code in (("dtt_flash_cpu", ("dtt_flash_cpu.c",)), ("dtt_vstage", ("dtt_vstage.c", "dtt_vstage.h"))):
+            for name in code + common:
+                path = f"dtt-os/board/a800s/modules/{mod}/{name}"
+                m = members.get(path)
+                if m is None or m.size == 0:
+                    fail(f"no {path} (source of the kernel module in the image)")
         missing = []
         for r in gpl:
             pkg, ver, archive = r["PACKAGE"], r["VERSION"], r["SOURCE ARCHIVE"]

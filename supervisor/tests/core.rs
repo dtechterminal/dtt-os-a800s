@@ -583,10 +583,10 @@ fn lab_mi_trace_edits_cardv_and_keeps_the_gps_mux() {
     );
 }
 
-/// Lab images take our kernel module as it is in the repository (os/README.md "Our kernel
-/// modules"): it carries the id of the source it was built from, and post-build.sh compares.
-/// No launcher or service loads `dtt_i2c_sleep`; `dtt_vstage` is loaded by dtt-recorderd when
-/// the switch file asks.
+/// The images take our kernel modules as they are in the repository (os/README.md "Our kernel
+/// modules"): each carries the id of the source it was built from, and post-build.sh compares.
+/// No launcher or service loads `dtt_i2c_sleep`, which is for lab images only; `dtt_vstage` is
+/// in every image, and dtt-recorderd loads it unless the switch file says otherwise.
 #[test]
 fn kernel_module_is_built_from_its_source() {
     let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
