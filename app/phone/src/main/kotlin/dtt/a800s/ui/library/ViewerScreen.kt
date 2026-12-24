@@ -150,7 +150,7 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
     BackHandler(enabled = full) { wantsFull = false }
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            Pictures(ui, c, pictureHeight, statusTop, full, { wantsFull = it }, if (full) ({ wantsFull = false }) else onBack, onPack = vm::incidentPack, onPlay = { side -> vm.play(side) }, onFullQuality = { side, ms -> vm.play(side, fullQuality = true, fromMs = ms) }, onPlayerError = { vm.stopPlayback(it) }, onPosition = { played.longValue = it }, onWaiting = vm::playerWaiting, onPlayed = vm::playerAt, impactS = impact)
+            Pictures(ui, c, pictureHeight, statusTop, full, { wantsFull = it }, if (full) ({ wantsFull = false }) else onBack, onPack = vm::incidentPack, onPlay = { side -> vm.play(side) }, onFullQuality = { side, ms -> vm.play(side, fullQuality = true, fromMs = ms) }, onPlayerError = { vm.stopPlayback(it) }, onPosition = { played.longValue = it }, onWaiting = vm::playerWaiting, onPlayed = vm::playerAt, onStep = vm::step, impactS = impact)
             if (full) return@Column
             // The player has its own seek bar in this place; it does not show the impact.
             if (ui.playback?.playing != true || impact != null) c?.durationS?.let { Timeline(it, impact) }
@@ -230,6 +230,7 @@ private fun Pictures(
     onPosition: (Long) -> Unit,
     onWaiting: (Boolean) -> Unit,
     onPlayed: (Long) -> Unit,
+    onStep: (later: Boolean) -> Unit,
     impactS: Long?,
 ) {
     val pb = ui.playback
@@ -242,13 +243,14 @@ private fun Pictures(
                     pb.side == CameraSide.FRONT -> if (pb.lowRes) tr("Front camera video, preview quality") else tr("Front camera video")
                     else -> if (pb.lowRes) tr("Rear camera video, preview quality") else tr("Rear camera video")
                 }
-                // One player for the preview and the full quality, but never for both cameras.
-                key(pb.side) {
+                // One player for the preview and the full quality, but never for both cameras or two clips.
+                key(ui.startS, pb.side) {
                     ClipVideo(
                         pb.file, pb.startMs, height, which, onPlayerError,
                         full = full, onFull = onFull, controls = controls, onPosition = onPosition, onPlayed = onPlayed,
                         stream = pb.stream, picture = if (pb.side == CameraSide.FRONT) ui.front else ui.rear, downloaded = pb.downloaded, onWaiting = onWaiting,
                         marks = listOfNotNull(impactS?.times(1_000)),
+                        onPrevious = { onStep(false) }.takeIf { ui.previous != null }, onNext = { onStep(true) }.takeIf { ui.next != null },
                     ) { ms ->
                         // The camera burns its stamp into the full files only; the preview copy is clean.
                         if (pb.lowRes && c != null) {
@@ -259,7 +261,7 @@ private fun Pictures(
                     }
                 }
             } else {
-                Box((if (full) Modifier.fillMaxSize() else Modifier.fillMaxWidth().height(height)).background(Color.Black)) { FirstFrames(ui, c, onPlay) }
+                Box((if (full) Modifier.fillMaxSize() else Modifier.fillMaxWidth().height(height)).background(Color.Black)) { FirstFrames(ui, c, onPlay, onStep) }
             }
         }
         if (full && pb?.playing == true && !controls.value) return@Box
@@ -280,7 +282,7 @@ private fun Pictures(
 
 /** Both cameras' first frames, with Play or how far the fetch is. */
 @Composable
-private fun BoxScope.FirstFrames(ui: ViewerUi, c: Clip?, onPlay: (CameraSide) -> Unit) {
+private fun BoxScope.FirstFrames(ui: ViewerUi, c: Clip?, onPlay: (CameraSide) -> Unit, onStep: (later: Boolean) -> Unit) {
     val fixed = LocalFixedColors.current
     val pb = ui.playback
     val haptics = rememberHaptics()
@@ -302,13 +304,23 @@ private fun BoxScope.FirstFrames(ui: ViewerUi, c: Clip?, onPlay: (CameraSide) ->
                 pb.lowRes -> tr("Getting the front preview from the camera…")
                 else -> tr("Getting the full-quality front from the camera…")
             }
-            FetchingNote(what + pct)
+            FetchingNote(what + pct, Modifier.padding(horizontal = 60.dp))
         }
         CameraSide.FRONT in ui.playable -> PictureIconButton(
             BoardIcons.Play, tr("Play the front camera"), { onPlay(CameraSide.FRONT) }, Modifier.align(Alignment.Center), iconSize = 28.dp,
         )
         CameraSide.REAR in ui.playable -> PictureIconButton(
             BoardIcons.Play, tr("Play the rear camera"), { onPlay(CameraSide.REAR) }, Modifier.align(Alignment.Center), iconSize = 28.dp,
+        )
+    }
+    // Time runs to the right in every language, as in the player.
+    val video = ui.playable.isNotEmpty()
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        if (ui.previous != null) PictureIconButton(
+            BoardIcons.SkipPrevious, if (video) tr("Previous clip") else tr("Previous photo"), { onStep(false) }, Modifier.align(Alignment.CenterStart).padding(start = 8.dp),
+        )
+        if (ui.next != null) PictureIconButton(
+            BoardIcons.SkipNext, if (video) tr("Next clip") else tr("Next photo"), { onStep(true) }, Modifier.align(Alignment.CenterEnd).padding(end = 8.dp),
         )
     }
     c?.gPeak?.let { g ->
