@@ -71,5 +71,14 @@
  "The camera has the route and starts guiding when it has a GPS fix.": "रास्ता कैमरे पर है। GPS मिलते ही कैमरा रास्ता बताना शुरू करेगा।",
  "The camera cannot read the map for this route, so it does not guide. Check the card, or send the map again.": "कैमरा इस रास्ते का नक्शा नहीं पढ़ पा रहा, इसलिए रास्ता नहीं बता रहा। कार्ड जांचें या नक्शा फिर से भेजें।",
  "Open settings": "सेटिंग खोलें",
- "Route guidance is off. Switch it on to send routes to the camera.": "रास्ता बताना बंद है। कैमरे को रास्ते भेजने के लिए इसे चालू करें।"
+ "Route guidance is off. Switch it on to send routes to the camera.": "रास्ता बताना बंद है। कैमरे को रास्ते भेजने के लिए इसे चालू करें।",
+ "Downloading navigation…": "नेविगेशन डाउनलोड हो रहा है…",
+ "Install navigation": "नेविगेशन इंस्टॉल करें",
+ "Its map screen and route guidance go. The maps on the memory card stay; remove them under Maps first if you want the space.": "कैमरे की नक्शे वाली स्क्रीन और रास्ता बताना हट जाएगा। SD कार्ड के नक्शे बने रहेंगे; जगह चाहिए तो उन्हें पहले नक्शे वाले पेज से हटाएँ।",
+ "Navigation is extra software for the camera: a map on its screen, and turns shown and spoken on the way. The download is less than 1 MB.": "नेविगेशन कैमरे के लिए अलग सॉफ़्टवेयर है: उसकी स्क्रीन पर नक्शा, और रास्ते में मोड़ दिखाना और बोलकर बताना। डाउनलोड 1 MB से कम है।",
+ "Navigation is installed on the camera.": "कैमरे में नेविगेशन इंस्टॉल है।",
+ "Remove navigation from the camera?": "कैमरे से नेविगेशन हटाएँ?",
+ "Removing navigation from the camera…": "कैमरे से नेविगेशन हटाया जा रहा है…",
+ "Sending navigation to the camera…": "नेविगेशन कैमरे में भेजा जा रहा है…",
+ "The camera is installing navigation. It goes on recording.": "कैमरा नेविगेशन इंस्टॉल कर रहा है। रिकॉर्डिंग चलती रहेगी।"
 }

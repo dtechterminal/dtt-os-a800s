@@ -24,5 +24,15 @@
  "Turn sharply left": "Ostro w lewo",
  "Turn sharply right": "Ostro w prawo",
  "{0} is on the camera.": "Mapa {0} jest już w kamerze.",
- "Route guidance is off.": "Prowadzenie po trasie jest wyłączone."
+ "Route guidance is off.": "Prowadzenie po trasie jest wyłączone.",
+ "Couldn't download navigation. Check the phone's internet connection.": "Nie udało się pobrać nawigacji. Sprawdź połączenie telefonu z internetem.",
+ "Downloading navigation stopped ({0}). Try again.": "Pobieranie nawigacji zatrzymało się ({0}). Spróbuj ponownie.",
+ "Navigation is not installed on the camera.": "Nawigacja nie jest zainstalowana w kamerze.",
+ "The camera did not finish installing navigation. Try again.": "Kamera nie dokończyła instalowania nawigacji. Spróbuj ponownie.",
+ "The camera has no room for navigation.": "W kamerze nie ma miejsca na nawigację.",
+ "The camera is busy. Try again in a minute.": "Kamera jest zajęta. Spróbuj ponownie za minutę.",
+ "The camera is getting an update. Install navigation when it is done.": "Kamera pobiera aktualizację. Zainstaluj nawigację, gdy się skończy.",
+ "The camera is too hot. Try again when it has cooled.": "Kamera jest za gorąca. Spróbuj ponownie, gdy ostygnie.",
+ "The camera's version changed meanwhile. Try again.": "Wersja kamery w międzyczasie się zmieniła. Spróbuj ponownie.",
+ "There is no navigation for the camera's version {0}. Update the camera first.": "Nie ma nawigacji dla wersji kamery {0}. Najpierw zaktualizuj kamerę."
 }

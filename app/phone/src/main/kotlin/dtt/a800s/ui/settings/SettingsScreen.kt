@@ -47,6 +47,7 @@ class SettingsNav(
     val phones: () -> Unit, val voice: () -> Unit, val licences: () -> Unit,
     val speedcamCountries: () -> Unit,
     val cardSpace: () -> Unit, val startPicture: () -> Unit, val maps: () -> Unit,
+    val addon: dtt.a800s.nav.NavAddon,
 )
 
 /** Settings: the camera, then one row for each page ([SettingsPage]). What is set is on the pages ([SettingsPageScreen]). */

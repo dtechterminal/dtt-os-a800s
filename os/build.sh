@@ -67,6 +67,11 @@ if [ "${DTT_SKIP_CARGO:-0}" != 1 ]; then
 		--features camera)
 	rm -f "$BINS"/dtt-supervisor "$BINS"/cardv-wrapper "$BINS"/dtt-updater "$BINS"/camweb "$BINS"/netd "$BINS"/shell
 	cp "${CARGO_TARGET_DIR:-$REPO/target}/$TARGET/release/dtt" "$BINS/dtt"
+	# navd, the navigation add-on (navd/README.md): os/out/navd, not in the image. The release
+	# signs it as a package of its own, which the app puts on the camera on request.
+	(cd "$REPO" && CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld \
+		cargo build --release --locked --target "$TARGET" -p dtt-navd --bin navd)
+	cp "${CARGO_TARGET_DIR:-$REPO/target}/$TARGET/release/navd" "$OS_DIR/out/navd"
 	# recorderd for the recorder switch (os/README.md "Recorder switch"): not an applet, it is a
 	# dynamic glibc 2.30 binary that dlopens the camera's SigmaStar libraries (recorderd/build.sh).
 	rm -f "$BINS/recorderd"

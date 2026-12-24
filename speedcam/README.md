@@ -239,16 +239,20 @@ too fast and three falling tones for the rest reminder.
 
 ## Guidance
 
+The engine is navd's, the navigation add-on (navd/README.md): speedcamd asks it over its socket and
+stays the one that speaks. Without the add-on camweb stores no route, so nothing here runs.
+
 speedcamd also follows the route the phone sent and says the turns (`src/guide.rs`;
 docs/NAVIGATION.md "Camera processes"), because it owns the speaker: one process, one queue.
 
 - **No route: nothing.** One `stat` of `/tmp/nav/route.bin` at the 5 s file check. No thread, no
   pack, no open file, no GPS connection of its own.
 - **A route** (the file appeared or changed): a worker thread ("nav", 256 KiB of stack) reads
-  the route, opens the pack with its id in `/mnt/mmc/.dtt-maps` (32 pages of 8 KiB kept), and
-  follows with the fixes the daemon already gets. The main thread hands each fix over without
+  the route and hands it to navd, which opens the pack with its id in `/mnt/mmc/.dtt-maps` (32
+  pages of 8 KiB kept) and follows with the fixes the daemon already gets. The main thread hands each fix over without
   waiting (one it has no time for is dropped) and gets back the `nav` section and the clip ids.
-  Every read of the card is on the worker, so a slow or pulled card cannot delay a camera alert.
+  The worker waits for navd, and navd for the card, so a slow or pulled card cannot delay a
+  camera alert. navd gone: up to 10 tries, 1 s apart, then the section says `lost`.
   The GPS connection and the voice pack are held while a route is followed, as for alerts.
 - **Who speaks first.** Camera callouts are never held back by guidance. A turn is said when the
   speaker is free and no callout is due before the sentence would end (the early warning's zone

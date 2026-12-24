@@ -360,6 +360,7 @@ class CoreCameraRepository(
     override suspend fun navSetRoute(route: ByteArray): dtt.a800s.camera.nav.NavStatus = call { CoreNav.status(it.navSetRoute(route)) }
 
     override suspend fun navClearRoute(): dtt.a800s.camera.nav.NavStatus = call { CoreNav.status(it.navClearRoute()) }
+    override suspend fun navRemoveAddon(): dtt.a800s.camera.nav.NavStatus = call { CoreNav.status(it.navRemoveAddon()) }
 
     // ---- speed cameras (feature speedcams) ----
 
@@ -728,7 +729,7 @@ class CoreCameraRepository(
                 return producer.isActive
             }
         }
-        val out = call { it.uploadUpdateFile(staged.absolutePath, listener) }
+        val out = call { if (pkg.addon) it.uploadAddonFile(staged.absolutePath, listener) else it.uploadUpdateFile(staged.absolutePath, listener) }
         ensureActive()
         if (out.cancelled) throw CameraApiException("cancelled", tr("The upload was stopped"))
         if (!out.sha256.equals(pkg.sha256, ignoreCase = true)) {

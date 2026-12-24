@@ -170,6 +170,8 @@ pub struct Opts {
     pub nav_max_bytes: Option<u64>,
     /// `camweb mapstore`'s socket: the maps are written through it, as on the camera.
     pub nav_store: Option<PathBuf>,
+    /// The navigation add-on's program, installed or not (`None`: always there).
+    pub navd_file: Option<PathBuf>,
 }
 
 impl Default for Opts {
@@ -188,6 +190,7 @@ impl Default for Opts {
             nav_gps: None,
             nav_max_bytes: None,
             nav_store: None,
+            navd_file: None,
         }
     }
 }
@@ -232,6 +235,8 @@ pub fn test_server_opts(o: Opts) -> TestServer {
     if let Some(l) = o.screen {
         cfg.screen = l;
     }
+    cfg.nav.navd_here(Path::new(&sd));
+    cfg.nav.navd_file = o.navd_file;
     cfg.nav.gps_socket = o.nav_gps;
     cfg.nav.max_bytes = o.nav_max_bytes;
     if let Some(socket) = o.nav_store {

@@ -169,7 +169,9 @@ not answer.
 ## Map and compass
 
 `navui.rs` (screens) and `mapview.rs` (the picture); design and costs in
-[docs/NAVIGATION.md](../docs/NAVIGATION.md).
+[docs/NAVIGATION.md](../docs/NAVIGATION.md). The map is drawn by navd, an add-on (navd/README.md): the
+shell looks for its program (`--navd-file`) when it polls the supervisor, and without it there is no map
+screen and no hint for the key.
 
 - Open: hold MENU on the stopped live view. BACK returns to the
   live view. While driving the screen stays and its key labels go, like the other pages.

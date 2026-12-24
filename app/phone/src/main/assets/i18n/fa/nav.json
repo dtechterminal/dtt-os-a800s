@@ -24,5 +24,15 @@
  "Turn sharply left": "تند به چپ بپیچید",
  "Turn sharply right": "تند به راست بپیچید",
  "{0} is on the camera.": "نقشهٔ {0} روی دوربین است.",
- "Route guidance is off.": "راهنمایی مسیر خاموش است."
+ "Route guidance is off.": "راهنمایی مسیر خاموش است.",
+ "Couldn't download navigation. Check the phone's internet connection.": "دانلود مسیریابی انجام نشد. اتصال اینترنت گوشی را بررسی کنید.",
+ "Downloading navigation stopped ({0}). Try again.": "دانلود مسیریابی متوقف شد ({0}). دوباره تلاش کنید.",
+ "Navigation is not installed on the camera.": "مسیریابی روی دوربین نصب نیست.",
+ "The camera did not finish installing navigation. Try again.": "دوربین نصب مسیریابی را تمام نکرد. دوباره تلاش کنید.",
+ "The camera has no room for navigation.": "دوربین برای مسیریابی جا ندارد.",
+ "The camera is busy. Try again in a minute.": "دوربین مشغول است. یک دقیقه دیگر دوباره تلاش کنید.",
+ "The camera is getting an update. Install navigation when it is done.": "دوربین در حال دریافت به‌روزرسانی است. پس از پایان آن مسیریابی را نصب کنید.",
+ "The camera is too hot. Try again when it has cooled.": "دوربین بیش از حد داغ است. پس از خنک شدن دوباره تلاش کنید.",
+ "The camera's version changed meanwhile. Try again.": "نسخهٔ دوربین در این فاصله تغییر کرد. دوباره تلاش کنید.",
+ "There is no navigation for the camera's version {0}. Update the camera first.": "برای نسخهٔ {0} دوربین مسیریابی وجود ندارد. ابتدا دوربین را به‌روزرسانی کنید."
 }

@@ -221,7 +221,13 @@ pub fn build_state(cfg: &cli::Config) -> Result<Arc<AppState>, String> {
         logx::log(&format!("live view from recorderd at {live_socket}"));
         LiveManager::from_recorderd(dev.clone(), max_viewers, live_socket.into())
     };
-    let state = Arc::new(AppState::new(dev, mock, live, v1_config(cfg)?)?);
+    #[cfg_attr(not(feature = "mock-navd"), allow(unused_mut))]
+    let mut v1_cfg = v1_config(cfg)?;
+    #[cfg(feature = "mock-navd")]
+    if cfg.mock {
+        v1_cfg.nav.navd_here(dev.sd_root());
+    }
+    let state = Arc::new(AppState::new(dev, mock, live, v1_cfg)?);
     v1::mockrec::init(&state.v1);
     logx::log(&format!(
         "data in {}, camera_id {}",

@@ -44,6 +44,7 @@ class DttApp : Application() {
         container.updateNotifications.createChannel()
         container.updates.onNeedsNetwork = { net, allowMobile -> UpdateWorker.scheduleDownload(this, net, allowMobile) }
         container.updates.start()
+        container.navAddon.start()
         UpdateWorker.schedule(this, container.updates.record.value.lastCheckMs, System.currentTimeMillis())
         container.scope.launch { container.tidyAssociations() }
         // The chosen car (UI-6): forget it if its association was removed, else keep observing it.

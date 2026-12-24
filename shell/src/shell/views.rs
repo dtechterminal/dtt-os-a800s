@@ -428,7 +428,7 @@ impl Shell {
                         key(tr("PHOTO"), self.photo_key_note()),
                         key(tr("SAVE"), Some(tr("this moment"))),
                         key(tr("MIC"), mic),
-                        key(tr("MENU"), Some(tr("hold: map"))),
+                        key(tr("MENU"), self.navigation.then(|| tr("hold: map"))),
                     ],
                     note: self.no_live_note(),
                 };

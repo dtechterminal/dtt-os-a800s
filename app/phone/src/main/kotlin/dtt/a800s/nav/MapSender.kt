@@ -88,6 +88,7 @@ object NavText {
         ErrorCodes.PACK_MISSING -> tr("The camera does not have the map of this route. Send the map to the camera first.")
         ErrorCodes.BAD_ROUTE -> tr("The camera did not accept the route. Its map may be another version: send the map again.")
         ErrorCodes.GUIDANCE_OFF -> tr("Route guidance is off.")
+        ErrorCodes.ADDON_MISSING -> tr("Navigation is not installed on the camera.")
         "cancelled" -> tr("Sending was stopped. It goes on from there the next time.")
         ErrorCodes.CAMERA_UNAVAILABLE -> tr("The connection to the camera was lost.")
         else -> tr("The camera answered: {0}", e.message ?: e.code)

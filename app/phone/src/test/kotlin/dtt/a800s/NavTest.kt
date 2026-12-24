@@ -2,9 +2,13 @@ package dtt.a800s
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dtt.a800s.camera.ApplyMode
 import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.ErrorCodes
+import dtt.a800s.camera.Feature
+import dtt.a800s.camera.TransferProgress
+import dtt.a800s.camera.UpdatePackage
 import dtt.a800s.camera.logic.GeoLink
 import dtt.a800s.camera.nav.MapPackInfo
 import dtt.a800s.camera.nav.MapPacks
@@ -20,14 +24,19 @@ import dtt.a800s.nav.MapIndexEntry
 import dtt.a800s.nav.MapIndexError
 import dtt.a800s.nav.MapLibrary
 import dtt.a800s.nav.MapTaken
+import dtt.a800s.nav.NavAddon
 import dtt.a800s.nav.PlacesStore
 import dtt.a800s.speedcam.HttpAnswer
 import dtt.a800s.speedcam.NetbusHttp
 import dtt.a800s.speedcam.Validators
 import dtt.a800s.ui.nav.NavViewModel
+import dtt.a800s.update.HttpReply
+import dtt.a800s.update.RangeResponse
+import dtt.a800s.update.UpdateHttp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -315,5 +324,133 @@ class NavTest {
         s.vm.setQuery("64.1503, -21.9326")
         advanceTimeBy(1_000)
         assertEquals("position", s.vm.ui.value.results?.first()?.kind)
+    }
+
+    // ---- navigation as an add-on ----
+
+    private val addonBytes = "navd, pretend".toByteArray()
+
+    /** GitHub with one release, [version], and its add-on. */
+    private inner class Releases(val version: String = "1.2.0") : UpdateHttp {
+        var offline = false
+        val asked = mutableListOf<String>()
+        private val base = "https://github.example/v$version"
+
+        override suspend fun get(url: String, headers: Map<String, String>): HttpReply {
+            asked += url
+            if (offline) throw IOException("no internet")
+            return when (url) {
+                "https://api.github.com/repos/o/r/releases/tags/v$version" -> HttpReply(200, """{"tag_name":"v$version","assets":[
+                    {"name":"release.json","size":1,"browser_download_url":"$base/release.json"},
+                    {"name":"nav.dttpkg","size":${addonBytes.size},"browser_download_url":"$base/nav.dttpkg"}]}""")
+                "$base/release.json" -> HttpReply(200, """{"format":1,"tag":"v$version","version":"$version","app":[],"addons":[
+                    {"name":"other","version":"$version","counter":10200,"asset":"nav.dttpkg","sha256":"${"0".repeat(64)}","size":5,"release_key_id":"b5b793aaa3814bcc"},
+                    {"name":"navd","version":"$version","counter":10200,"asset":"nav.dttpkg","sha256":"${sha(addonBytes)}","size":${addonBytes.size},"release_key_id":"b5b793aaa3814bcc"}]}""")
+                else -> HttpReply(404, null)
+            }
+        }
+
+        override suspend fun open(url: String, from: Long, ifRange: String?) = object : RangeResponse {
+            override val status = 200
+            override val etag: String? = null
+            override val rangeStart: Long? = null
+            override val body = addonBytes.inputStream()
+            override fun close() = Unit
+        }
+    }
+
+    /** A camera without navigation until its add-on is sent and installed. */
+    private class PlainCamera(private val inner: CameraRepository, var version: String = "1.2.0") : CameraRepository by inner {
+        var there = false
+        var guidance = false
+        var refuse: String? = null
+        val sent = mutableListOf<UpdatePackage>()
+
+        override suspend fun navStatus() = NavStatus(addon = there, guidanceOn = guidance)
+        override suspend fun updateStatus() = inner.updateStatus().copy(currentVersion = version, armed = false)
+        override fun uploadUpdate(pkg: UpdatePackage) = flow {
+            refuse?.let { throw CameraApiException(it, it, 409) }
+            sent += pkg
+            emit(TransferProgress(pkg.sizeBytes, pkg.sizeBytes, done = true))
+        }
+        override suspend fun installUpdate(sha256: String) { if (sent.last().sha256 == sha256) there = true }
+        override suspend fun navRemoveAddon(): NavStatus { there = false; guidance = false; return navStatus() }
+        override suspend fun updateSettings(values: Map<String, String>): Map<String, ApplyMode> {
+            values["route_guidance"]?.let { guidance = it == "ON" }
+            return emptyMap()
+        }
+    }
+
+    private fun addon(body: suspend TestScope.(NavAddon, PlainCamera, Releases) -> Unit) = runTest {
+        val rig = TestRig(this)
+        rig.pairDirectly()
+        rig.manager.want(Want.UI)
+        advanceTimeBy(1_000)
+        val camera = PlainCamera(rig.fake)
+        val github = Releases()
+        val dir = Files.createTempDirectory("addon").toFile()
+        body(NavAddon(github, "o/r", dir, camera, rig.manager, backgroundScope, io = StandardTestDispatcher(testScheduler)), camera, github)
+        rig.manager.release(Want.UI)
+    }
+
+    @Test
+    fun navigationIsInstalledFromTheCamerasOwnReleaseAndRemoved() = addon { a, camera, github ->
+        a.install()
+        advanceTimeBy(5_000)
+        assertNull(a.state.value.message)
+        assertEquals(true, a.state.value.installed)
+        assertTrue(camera.there && camera.guidance)
+        val p = camera.sent.single()
+        assertTrue(p.addon, "sent as an add-on: this camera cannot install updates over Wi-Fi")
+        assertTrue(addonBytes.contentEquals(p.bytes().readBytes()))
+        assertTrue(github.asked.first().endsWith("/releases/tags/v1.2.0"))
+        // Again: nothing to send.
+        a.install()
+        advanceTimeBy(5_000)
+        assertEquals(1, camera.sent.size)
+        a.remove()
+        advanceTimeBy(5_000)
+        assertEquals(false, a.state.value.installed)
+        assertTrue(!camera.guidance)
+    }
+
+    @Test
+    fun navigationThatCannotBeInstalledSaysWhy() = addon { a, camera, github ->
+        github.offline = true
+        a.install()
+        advanceTimeBy(5_000)
+        assertTrue(assertNotNull(a.state.value.message).contains("internet"))
+        github.offline = false
+        camera.version = "0.0.0-dev"
+        a.install()
+        advanceTimeBy(5_000)
+        assertTrue(assertNotNull(a.state.value.message).contains("0.0.0-dev"))
+        camera.version = "1.3.0"
+        a.install()
+        advanceTimeBy(5_000)
+        assertTrue(assertNotNull(a.state.value.message).contains("1.3.0"))
+        camera.version = "1.2.0"
+        camera.refuse = ErrorCodes.NO_SPACE
+        a.install()
+        advanceTimeBy(5_000)
+        assertEquals("The camera has no room for navigation.", a.state.value.message)
+        assertTrue(!camera.there && !camera.guidance && a.state.value.step == null)
+    }
+
+    @Test
+    fun afterAnUpdateOfTheCameraNavigationComesBackOnlyWhenItIsWanted() = runTest {
+        for (wanted in listOf(false, true)) {
+            val rig = TestRig(this)
+            rig.fake.features = Feature.entries.toSet()
+            rig.pairDirectly()
+            val camera = PlainCamera(rig.fake).apply { guidance = wanted }
+            val a = NavAddon(Releases(), "o/r", Files.createTempDirectory("addon").toFile(), camera, rig.manager, backgroundScope, io = StandardTestDispatcher(testScheduler))
+            a.start()
+            rig.manager.want(Want.UI)
+            advanceTimeBy(5_000)
+            assertEquals(wanted, camera.there)
+            assertEquals(wanted, a.state.value.installed)
+            rig.manager.release(Want.UI)
+        }
     }
 }

@@ -24,5 +24,15 @@
  "Turn sharply left": "तीखा बाएं मुड़ें",
  "Turn sharply right": "तीखा दाएं मुड़ें",
  "{0} is on the camera.": "{0} अब कैमरे पर है।",
- "Route guidance is off.": "रास्ता बताना बंद है।"
+ "Route guidance is off.": "रास्ता बताना बंद है।",
+ "Couldn't download navigation. Check the phone's internet connection.": "नेविगेशन डाउनलोड नहीं हो सका। फ़ोन का इंटरनेट कनेक्शन देखें।",
+ "Downloading navigation stopped ({0}). Try again.": "नेविगेशन का डाउनलोड रुक गया ({0})। फिर से कोशिश करें।",
+ "Navigation is not installed on the camera.": "कैमरे में नेविगेशन इंस्टॉल नहीं है।",
+ "The camera did not finish installing navigation. Try again.": "कैमरा नेविगेशन इंस्टॉल करना पूरा नहीं कर पाया। फिर से कोशिश करें।",
+ "The camera has no room for navigation.": "कैमरे में नेविगेशन के लिए जगह नहीं है।",
+ "The camera is busy. Try again in a minute.": "कैमरा व्यस्त है। एक मिनट बाद फिर से कोशिश करें।",
+ "The camera is getting an update. Install navigation when it is done.": "कैमरे में अपडेट जा रहा है। उसके पूरा होने पर नेविगेशन इंस्टॉल करें।",
+ "The camera is too hot. Try again when it has cooled.": "कैमरा बहुत गर्म है। ठंडा होने पर फिर से कोशिश करें।",
+ "The camera's version changed meanwhile. Try again.": "इस बीच कैमरे का वर्शन बदल गया। फिर से कोशिश करें।",
+ "There is no navigation for the camera's version {0}. Update the camera first.": "कैमरे के वर्शन {0} के लिए नेविगेशन उपलब्ध नहीं है। पहले कैमरा अपडेट करें।"
 }

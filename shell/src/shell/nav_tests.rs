@@ -99,11 +99,12 @@ fn at(s: &mut Sim, p: dtt_nav::geo::Pt, speed: f64, heading: f64) {
 }
 
 fn town_sim() -> Sim {
-    use crate::mapview::{Engine, MemOpener};
+    use crate::mapview::{Engine, RouteAt, town_navd};
     let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
-    s.shell.set_map_engine(Engine::inline(Box::new(MemOpener(
-        dtt_nav::fixture::town_pack(),
-    ))));
+    s.shell.set_map_engine(Engine::inline(
+        town_navd(&dtt_nav::fixture::town_pack()),
+        RouteAt::None,
+    ));
     s
 }
 
@@ -200,6 +201,29 @@ fn the_map_shows_follows_the_car_and_is_freed() {
     );
 }
 
+/// Without the add-on nothing of navigation shows, and removing it closes its screens.
+#[test]
+fn no_navigation_without_the_add_on() {
+    let mut s = town_sim();
+    at(&mut s, dtt_nav::fixture::junction(2, 2), 0.0, 0.0);
+    key(&mut s, Key::K1, 100);
+    s.shell.set_navigation(false);
+    s.advance(s.t + 100);
+    assert!(has(&s, "MENU") && !has(&s, "hold: map"), "{:?}", texts(&s));
+    key(&mut s, Key::K4, 900);
+    assert_eq!(*s.shell.screen(), Screen::Home);
+    s.shell.set_navigation(true);
+    s.advance(s.t + 100);
+    assert!(has(&s, "hold: map"));
+    key(&mut s, Key::K4, 900);
+    s.advance(s.t + 100);
+    assert!(picture(&s).is_some());
+    s.shell.set_navigation(false);
+    s.advance(s.t + 100);
+    assert_eq!(*s.shell.screen(), Screen::Home);
+    assert!(!s.shell.map.has_picture());
+}
+
 /// Outside every pack the screen says so, and finds the map again on the way back.
 #[test]
 fn the_map_says_when_there_is_none_here() {
@@ -227,13 +251,13 @@ fn the_map_says_when_there_is_none_here() {
 /// map, and the route's line into the picture; without the section they are gone.
 #[test]
 fn guidance_shows_over_the_map() {
-    use crate::mapview::{Engine, MemOpener, RouteAt, Routed, town_route};
+    use crate::mapview::{Engine, RouteAt, town_navd, town_route};
     let pack = dtt_nav::fixture::town_pack();
     let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
-    s.shell.set_map_engine(Engine::inline(Box::new(Routed(
-        MemOpener(pack.clone()),
+    s.shell.set_map_engine(Engine::inline(
+        town_navd(&pack),
         RouteAt::Bytes(town_route(pack)),
-    ))));
+    ));
     at(&mut s, dtt_nav::fixture::at(60.0, 200.0), 0.0, 90.0);
     key(&mut s, Key::K1, 100);
     key(&mut s, Key::K4, 900);
@@ -311,13 +335,13 @@ fn guidance_shows_over_the_map() {
 /// (the messages), once on the made-up town with a route.
 #[test]
 fn every_navigation_screen_in_every_language() {
-    use crate::mapview::{Engine, MemOpener, RouteAt, Routed, town_route};
+    use crate::mapview::{Engine, RouteAt, town_navd, town_route};
     let town = |s: &mut Sim| {
         let pack = dtt_nav::fixture::town_pack();
-        s.shell.set_map_engine(Engine::inline(Box::new(Routed(
-            MemOpener(pack.clone()),
+        s.shell.set_map_engine(Engine::inline(
+            town_navd(&pack),
             RouteAt::Bytes(town_route(pack)),
-        ))));
+        ));
     };
     let bad: Vec<String> = std::thread::scope(|t| {
         let runs: Vec<_> = Lang::ALL

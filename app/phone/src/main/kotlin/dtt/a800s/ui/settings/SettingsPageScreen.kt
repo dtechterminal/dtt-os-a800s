@@ -18,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,6 +56,7 @@ import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.haptics.HapticOutcomes
 import dtt.a800s.ui.haptics.onClick
 import dtt.a800s.ui.haptics.rememberHaptics
+import dtt.a800s.ui.nav.NavAddonPanel
 import dtt.a800s.ui.pair.AssociationUiHost
 import dtt.a800s.ui.theme.Txt
 
@@ -113,6 +115,8 @@ fun SettingsPageScreen(page: SettingsPage, vm: SettingsViewModel, speedcams: Spe
         SettingsPage.ERASE -> before += eraseRows(vm, ui, gate)
         else -> Unit
     }
+    val navigation = if (page == SettingsPage.NAVIGATION) nav.addon.state.collectAsStateWithLifecycle().value else null
+    if (page == SettingsPage.NAVIGATION) LaunchedEffect(ui.connected) { if (ui.connected) nav.addon.refresh() }
     // The pages that are the camera's own; the others work without it.
     val needsCamera = page !in setOf(SettingsPage.CONNECTING, SettingsPage.PRIVACY, SettingsPage.APP)
 
@@ -141,6 +145,11 @@ fun SettingsPageScreen(page: SettingsPage, vm: SettingsViewModel, speedcams: Spe
                 )
             }
         }
+        // Navigation is not part of the camera's software: installed here first.
+        val noNavigation = page == SettingsPage.NAVIGATION && navigation?.installed == false
+        if (page == SettingsPage.NAVIGATION && navigation != null && Feature.NAV in ui.features && offline == null) {
+            item(key = "addon") { NavAddonPanel(nav.addon, navigation, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+        }
         if (before.isNotEmpty()) item(key = "own") { Section(beforeTitle, before, BlobTone.Secondary) { r, sh, b -> PlainRow(r, sh, b, BlobTone.Secondary) } }
         if (page == SettingsPage.SPEEDCAMS && speedcams != null) {
             // The camera's own speedcam_* settings, then the list.
@@ -161,7 +170,7 @@ fun SettingsPageScreen(page: SettingsPage, vm: SettingsViewModel, speedcams: Spe
                     onVoice = speedcams::chooseVoice, onCountries = nav.speedcamCountries,
                 )
             }
-        } else {
+        } else if (!noNavigation) {
             groups.forEach { g ->
                 val tone = toneFor(g.title)
                 item(key = "group-${g.title}") {

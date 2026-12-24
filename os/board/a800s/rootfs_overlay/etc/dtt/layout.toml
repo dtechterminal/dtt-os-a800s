@@ -31,5 +31,7 @@ max_bytes = 0x8C0000
 dir = "/pkg"
 builtin_dir = "/usr/bin"
 components = ["camweb", "netd"]
+# Not in the image: installed on the owner's wish (updater/README.md "Add-ons").
+addons = ["navd"]
 health_window_s = 20
 max_bytes = 0x600000

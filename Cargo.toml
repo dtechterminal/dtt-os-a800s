@@ -29,6 +29,7 @@ members = [
     "tools/diagbundle",
     "dtt",
     "nav",
+    "navd",
     "tools/navpack",
 ]
 

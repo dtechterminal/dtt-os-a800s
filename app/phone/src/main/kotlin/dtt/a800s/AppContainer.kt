@@ -62,6 +62,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 
@@ -140,6 +141,9 @@ class AppContainer(context: Context) {
     )
     val speedcamPush = SpeedcamPush(repository, connection, speedcams, CarriedVoices(app.assets, CarriedVoices.SPEEDCAM), speedcamStore, scope, appLanguage = { VoiceSync.appLanguage(app) })
 
+    /** GitHub for updates and the navigation add-on; the simulated build asks a simulated one ([FakeReleases]). */
+    private val updateHttp = if (simulated) FakeReleases(BuildConfig.UPDATE_REPO) else OkHttpUpdateHttp("DTT-A800S-app/${BuildConfig.VERSION_NAME}")
+
     /**
      * Navigation: the map packs on this phone (searched and routed on by dtt-core), the one being
      * sent to the camera, and the owner's places, which stay in this phone's files that are never backed up.
@@ -151,6 +155,11 @@ class AppContainer(context: Context) {
         OkHttpNetbus("DTT-A800S-app/${BuildConfig.VERSION_NAME}", callTimeoutMin = 60), dtt.a800s.nav.MapLibrary.base(BuildConfig.UPDATE_REPO),
     )
     val mapSender = dtt.a800s.nav.MapSender(repository, connection, scope)
+    /** Navigation on the camera itself: an add-on this app installs on wish. */
+    val navAddon: dtt.a800s.nav.NavAddon = dtt.a800s.nav.NavAddon(
+        updateHttp, BuildConfig.UPDATE_REPO, java.io.File(app.filesDir, "nav-addon"), repository, connection, scope,
+        updateUnderWay = { updates.sendingToCamera },
+    )
     val places = dtt.a800s.nav.PlacesStore(java.io.File(app.noBackupFilesDir, "places.json"))
 
     /** A place another app handed over as a `geo:` link, until Navigation took it; in memory only. */
@@ -186,8 +195,8 @@ class AppContainer(context: Context) {
     val appSide = AndroidAppSide(app)
     val updateNotifications = UpdateNotifications(app)
     private val updateDir = java.io.File(app.filesDir, "updates")
-    val updates = Updates(
-        http = if (simulated) FakeReleases(BuildConfig.UPDATE_REPO) else OkHttpUpdateHttp("DTT-A800S-app/${BuildConfig.VERSION_NAME}"),
+    val updates: Updates = Updates(
+        http = updateHttp,
         store = FileUpdateStore(java.io.File(updateDir, "state.json")),
         dir = updateDir,
         appSide = appSide,
@@ -195,6 +204,7 @@ class AppContainer(context: Context) {
         session = connectionManager,
         linkProgress = linkProgress,
         clipDownloads = transfers.runner.active,
+        addonBusy = navAddon.state.map { it.step != null },
         notifier = updateNotifications,
         netInfo = { AndroidAppSide.netInfo(app) },
         scope = scope,

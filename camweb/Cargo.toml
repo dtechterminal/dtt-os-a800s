@@ -14,6 +14,12 @@ path = "src/lib.rs"
 name = "camweb"
 path = "src/main.rs"
 
+[features]
+default = ["mock-navd"]
+# Mock mode checks maps and routes with navd's code in this process. Not in the camera's build
+# (dtt/Cargo.toml), where navd is an add-on of its own.
+mock-navd = ["dtt-navd/server"]
+
 # HTTP stack: hyper 1.x (HTTP/1.1 server only) on a current-thread tokio runtime.
 # One event-loop thread plus a small blocking pool for SD-card and nvconf work
 # keeps peak RSS at about 16 MB under load in mock mode (budget: 30 MB,
@@ -26,9 +32,10 @@ dtt-core = { path = "../core", features = ["bundle"] }
 # RustCrypto crate of the sha2 family, already in the lockfile.
 md5 = { package = "md-5", version = "0.11.0" }
 perf = { path = "../perf" }
-# Map packs and routes a phone sends are checked with the reader the screen uses (no
-# dependencies of its own).
+# What a map pack is (its header); packs and routes a phone sends are checked by navd, the
+# navigation add-on, asked through its client.
 dtt-nav = { path = "../nav" }
+dtt-navd = { path = "../navd", default-features = false }
 # Gunzips the speed-camera list a phone pushes (PUT /api/v1/speedcams). Pure Rust backend
 # (miniz_oxide), no zlib.
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }

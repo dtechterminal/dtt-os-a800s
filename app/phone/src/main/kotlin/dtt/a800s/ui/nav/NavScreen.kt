@@ -35,6 +35,7 @@ import dtt.a800s.camera.logic.NavPlace
 import dtt.a800s.camera.logic.TrackGeo
 import dtt.a800s.camera.nav.NavGuidance
 import dtt.a800s.i18n.tr
+import dtt.a800s.nav.NavAddon
 import dtt.a800s.nav.NavText
 import dtt.a800s.ui.common.BigButton
 import dtt.a800s.ui.common.BlobIcon
@@ -66,11 +67,12 @@ private fun point(lat: Double, lon: Double) = GpsLines.Line.Point(0, lat, lon, n
 /**
  * Navigation: where to, the route on the app's map, and the camera guiding along it. [asked] is a
  * place another app handed over; it is taken once. [onSwitch] opens the settings page with the
- * switch for route guidance.
+ * switch for route guidance. [addon]: navigation on the camera, which it comes without.
  */
 @Composable
-fun NavScreen(vm: NavViewModel, asked: MutableStateFlow<GeoLink?>, onBack: () -> Unit, onSwitch: () -> Unit, onMaps: () -> Unit) {
+fun NavScreen(vm: NavViewModel, addon: NavAddon, asked: MutableStateFlow<GeoLink?>, onBack: () -> Unit, onSwitch: () -> Unit, onMaps: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
+    val installing by addon.state.collectAsStateWithLifecycle()
     val link by asked.collectAsStateWithLifecycle()
     LaunchedEffect(link) {
         link?.let {
@@ -131,6 +133,7 @@ fun NavScreen(vm: NavViewModel, asked: MutableStateFlow<GeoLink?>, onBack: () ->
             when {
                 ui.unsupported && ui.offline == null -> Txt(tr("This camera's software has no navigation. Update the camera."), style = BoardText.body, color = muted)
                 active -> Driving(ui, vm)
+                ui.status?.addon == false || installing.step != null -> NavAddonPanel(addon, installing.copy(installed = ui.status?.addon))
                 ui.status?.guidanceOn == false -> {
                     Txt(tr("Route guidance is off. Switch it on to send routes to the camera."), style = BoardText.body, color = muted)
                     BigButton(tr("Open settings"), onSwitch)

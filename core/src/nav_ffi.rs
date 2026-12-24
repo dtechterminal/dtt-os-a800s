@@ -62,6 +62,11 @@ impl DttClient {
     pub fn nav_clear_route(&self) -> Result<client::NavStatus, DttError> {
         Ok(self.api().nav_clear_route()?)
     }
+
+    /// See [`client::ApiClient::nav_remove_addon`].
+    pub fn nav_remove_addon(&self) -> Result<client::NavStatus, DttError> {
+        Ok(self.api().nav_remove_addon()?)
+    }
 }
 
 /// What the file at `path` is, from its checked header. Throws `InvalidInput` when it is no

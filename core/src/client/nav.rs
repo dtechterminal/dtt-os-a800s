@@ -117,6 +117,10 @@ pub struct NavPosition {
     pub course_deg: Option<f64>,
 }
 
+fn yes() -> bool {
+    true
+}
+
 /// `GET /api/v1/nav`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -147,6 +151,10 @@ pub struct NavStatus {
     /// A map being sent or checked.
     #[serde(default)]
     pub upload: Option<NavUpload>,
+    /// The navigation add-on (navd) is on the camera. Without it no map, no route and no
+    /// guidance: 409 `addon_missing`. A camera that does not say has navigation built in.
+    #[serde(default = "yes")]
+    pub addon: bool,
     /// The owner has route guidance on (setting `route_guidance`); off, the camera takes no route.
     #[serde(default)]
     pub guidance_on: bool,
@@ -327,5 +335,11 @@ impl ApiClient {
     /// `DELETE /api/v1/nav/route`: guidance ends.
     pub fn nav_clear_route(&self) -> Result<NavStatus, ClientError> {
         self.json_call("DELETE", &["nav", "route"], &[], None)
+    }
+
+    /// `DELETE /api/v1/nav/addon`: guidance goes off and the add-on leaves the camera. The maps
+    /// stay on its card.
+    pub fn nav_remove_addon(&self) -> Result<NavStatus, ClientError> {
+        self.json_call("DELETE", &["nav", "addon"], &[], None)
     }
 }

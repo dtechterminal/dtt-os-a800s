@@ -12,7 +12,7 @@
 //! dtt-release release-index --tag vX.Y.Z --published-at RFC3339 --public-key HEX
 //!                     --camera FILE.dttpkg
 //!                     --app flavor=F,package=P,version_code=N,version_name=V,cert_sha256=HEX,file=APK
-//!                     (twice: full and live) [--out release.json]
+//!                     (twice: full and live) [--addon NAME=FILE.dttpkg]... [--out release.json]
 //! dtt-release sdset-prepare --out DIR --set ID --version V --counter N --public-key HEX
 //!                     --slot IMG --misc NAME=FILE... [--app LABEL=FILE]...
 //! dtt-release sdset-sign   --dir DIR --public-key HEX (--key-file FILE|- | --ssh-agent [SOCKET])
@@ -321,6 +321,19 @@ fn cmd_release_index(args: &[String]) -> Result<(), String> {
     let pk = public_key(args)?;
     let camera = need(args, "--camera")?;
     let camera_bytes = read(&camera)?;
+    let mut addon_files = Vec::new();
+    for a in opts(args, "--addon") {
+        let (name, file) = a.split_once('=').ok_or("--addon NAME=FILE")?;
+        addon_files.push((name.to_string(), file.to_string(), read(file)?));
+    }
+    let mut addons = Vec::new();
+    for (name, file, bytes) in &addon_files {
+        addons.push(dtt_release::index::AddonInput {
+            name,
+            asset: file_name(file)?,
+            bytes,
+        });
+    }
     struct App {
         fields: std::collections::BTreeMap<String, String>,
         bytes: Vec<u8>,
@@ -373,6 +386,7 @@ fn cmd_release_index(args: &[String]) -> Result<(), String> {
         camera_bytes: &camera_bytes,
         public_key: &pk,
         apps: inputs,
+        addons,
     })?;
     match opt(args, "--out") {
         Some(out) => std::fs::write(&out, json).map_err(|e| format!("{out}: {e}"))?,

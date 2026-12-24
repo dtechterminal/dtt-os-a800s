@@ -149,7 +149,7 @@ mod tests {
     }
 
     /// Every program services.toml starts from /usr/bin is an applet (recorderd, a separate
-    /// glibc binary, once it is in the image).
+    /// glibc binary, once it is in the image; navd, an add-on the updater installs, never is).
     #[test]
     fn services_start_applets() {
         let toml = std::fs::read_to_string(format!(
@@ -161,7 +161,7 @@ mod tests {
             for part in l.split('"').skip(1).step_by(2) {
                 if let Some(name) = part.strip_prefix("/usr/bin/") {
                     assert!(
-                        APPLETS.contains(&name) || name == "recorderd",
+                        APPLETS.contains(&name) || ["recorderd", "navd"].contains(&name),
                         "services.toml starts /usr/bin/{name}, which is no applet"
                     );
                     seen += 1;

@@ -71,5 +71,14 @@
  "The camera has the route and starts guiding when it has a GPS fix.": "Маршрут в регистраторе. Он начнёт вести, когда поймает сигнал GPS.",
  "The camera cannot read the map for this route, so it does not guide. Check the card, or send the map again.": "Регистратор не может прочитать карту для этого маршрута и поэтому не ведёт по нему. Проверьте карту памяти или отправьте карту ещё раз.",
  "Open settings": "Открыть настройки",
- "Route guidance is off. Switch it on to send routes to the camera.": "Ведение по маршруту выключено. Включите его, чтобы отправлять маршруты в регистратор."
+ "Route guidance is off. Switch it on to send routes to the camera.": "Ведение по маршруту выключено. Включите его, чтобы отправлять маршруты в регистратор.",
+ "Downloading navigation…": "Навигация скачивается…",
+ "Install navigation": "Установить навигацию",
+ "Its map screen and route guidance go. The maps on the memory card stay; remove them under Maps first if you want the space.": "Экран карты и ведение по маршруту исчезнут. Карты на карте памяти останутся; если нужно место, сначала удалите их в разделе «Карты».",
+ "Navigation is extra software for the camera: a map on its screen, and turns shown and spoken on the way. The download is less than 1 MB.": "Навигация — это дополнительная программа для регистратора: карта на его экране и повороты, которые он показывает и называет вслух по дороге. Загрузка меньше 1 МБ.",
+ "Navigation is installed on the camera.": "Навигация установлена в регистраторе.",
+ "Remove navigation from the camera?": "Удалить навигацию из регистратора?",
+ "Removing navigation from the camera…": "Навигация удаляется из регистратора…",
+ "Sending navigation to the camera…": "Навигация отправляется в регистратор…",
+ "The camera is installing navigation. It goes on recording.": "Регистратор устанавливает навигацию. Запись продолжается."
 }

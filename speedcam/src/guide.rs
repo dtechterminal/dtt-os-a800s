@@ -3,11 +3,11 @@
 //!
 //! With no route there is nothing here but one `stat` of the route file at each file check:
 //! no thread, no pack, no GPS connection of its own. When `/tmp/nav/route.bin` appears or
-//! changes, a **worker thread** opens the pack the route names and follows the route
-//! ([`dtt_nav::session::Navigator`]). Every read of the pack (the card) happens on that
-//! thread, so a slow or pulled card never delays a speed-camera alert: the main loop hands it
-//! fixes without waiting (a fix it has no time for is dropped) and gets back the `nav` section
-//! and the clip ids to say.
+//! changes, a **worker thread** asks the navigation add-on to follow it (navd, over its
+//! socket: docs/NAVIGATION.md "An add-on"). navd reads the pack (the card) and answers each
+//! fix; the thread waits for it, so a slow or pulled card never delays a speed-camera alert:
+//! the main loop hands it fixes without waiting (a fix it has no time for is dropped) and gets
+//! back the `nav` section and the clip ids to say.
 //!
 //! The main loop owns the speaker. [`Guide::take`] decides when a prompt may be said: after
 //! what is playing, never into a camera callout that is due ([`camera_clear`]), and never
@@ -24,30 +24,26 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::time::Duration;
 
 use dtt_nav::follow::now_m;
-use dtt_nav::format::EXT;
-use dtt_nav::geo::Pt;
-use dtt_nav::reader::{CardSource, Pack, header_of};
-use dtt_nav::route::Opts as RouteOpts;
-use dtt_nav::session::{self, MAX_EDGES, Navigator, State, Tick};
+use dtt_nav::session;
+use dtt_navd::client::{Lost, Navd, Step};
 use serde_json::{Value, json};
 
 use crate::engine::{EARLY_MARGIN_S, EARLY_SPEECH_S, Fix, warn_distance_m};
 
-/// Where the route, the packs and the follower's own files are.
+/// Where the route, navd and the follower's own files are.
 #[derive(Debug, Clone)]
 pub struct Paths {
     /// The route the phone sent (camweb's `/tmp/nav/route.bin`).
     pub route: PathBuf,
-    /// The packs (`/mnt/mmc/.dtt-maps`).
-    pub maps: PathBuf,
+    /// The add-on that follows it.
+    pub navd: Navd,
     /// The follower's folder (`/tmp/nav-follow`, RAM): `route.bin`, the route being driven
     /// (the phone's, or the one found after a wrong turn) for the screen's line, and
     /// `guidance.json`, the `nav` section for camweb.
     pub live: PathBuf,
-    /// Pages of the pack (8 KiB each) kept in memory while a route is driven.
-    pub cache_pages: usize,
 }
 
 impl Paths {
@@ -55,9 +51,10 @@ impl Paths {
     pub fn camera() -> Paths {
         Paths {
             route: "/tmp/nav/route.bin".into(),
-            maps: "/mnt/mmc/.dtt-maps".into(),
+            // camweb had navd check the route before it stored it, and navd stays while the
+            // route is there, so this user needs no right to start it.
+            navd: Navd::camera(None),
             live: "/tmp/nav-follow".into(),
-            cache_pages: PAGE_CACHE,
         }
     }
 
@@ -72,8 +69,6 @@ impl Paths {
     }
 }
 
-/// Pages of the pack kept in memory while a route is driven: 256 KiB.
-pub const PAGE_CACHE: usize = 32;
 /// A prompt on its own ("You have arrived", "Route recalculated") is not said later than this.
 const ALONE_MAX_S: f64 = 12.0;
 /// From the play command to the sound, as the engine counts it.
@@ -82,8 +77,10 @@ const LATENCY_S: f64 = 0.4;
 const REST_CLEAR_S: f64 = 20.0;
 /// `guidance.json` is written at most this often, and at least every [`BEAT_S`].
 const WRITE_EVERY_S: f64 = 1.0;
-/// How often the follower looks whether its pack file is still there, seconds.
-const FILE_CHECK_S: f64 = 5.0;
+/// How often and how long navd is tried when it does not answer (the supervisor starts it
+/// again after a crash).
+const NAVD_TRIES: u32 = 10;
+const NAVD_WAIT: Duration = Duration::from_secs(1);
 const BEAT_S: f64 = 5.0;
 
 /// From the worker.
@@ -93,15 +90,11 @@ enum Out {
         /// The fix's time and speed.
         t: f64,
         speed: f64,
-        tick: Tick,
-        /// The route's number (new after a wrong turn).
-        route: u64,
-        /// The limit of the road the car is on, when the route is being followed and the
-        /// map has one.
-        limit_kmh: Option<u8>,
+        step: Step,
     },
-    /// Guidance cannot go on: the pack is gone or damaged, or the route does not fit it.
-    Lost(&'static str),
+    /// Guidance cannot go on: the pack is gone or damaged, the route does not fit it, or navd
+    /// is gone.
+    Lost(String),
 }
 
 /// Something to say that waits for the speaker.
@@ -241,8 +234,8 @@ impl Guide {
     }
 
     fn stop_worker(&mut self) {
-        // The worker ends when its channel closes; it is not waited for (it may be in a
-        // read of a card that was pulled).
+        // The worker ends when its channel closes; it is not waited for (it may be
+        // waiting for a card that was pulled).
         self.generation.fetch_add(1, Ordering::Relaxed);
         self.worker = None;
         self.rx = None;
@@ -332,35 +325,25 @@ impl Guide {
             self.answers += 1;
             match out {
                 Out::Lost(why) => {
-                    self.lost(why);
+                    self.lost(&why);
                     lost = true;
                 }
-                Out::Tick {
-                    t,
-                    speed,
-                    tick,
-                    route,
-                    limit_kmh,
-                } => {
-                    self.section = serde_json::from_str(&session::section_json(&tick, route)).ok();
-                    self.next = tick.next.as_ref().map(|n| (n.dist_m, t, speed));
-                    self.limit = limit_kmh.map(|l| (l, t));
-                    if !tick.say.is_empty() {
+                Out::Tick { t, speed, step } => {
+                    self.section = Some(step.section);
+                    self.next = step.dist_m.map(|d| (d, t, speed));
+                    self.limit = step.limit_kmh.map(|l| (l, t));
+                    if let Some(first) = step.say.first() {
                         // A newer prompt replaces one that is still waiting.
-                        let alone = tick.say[0] == "nav_arrive" || tick.say[0] == "nav_rerouted";
+                        let alone = first == "nav_arrive" || first == "nav_rerouted";
                         self.pending = Some(Prompt {
-                            ids: tick.say.clone(),
+                            dist_m: if alone { None } else { step.dist_m },
+                            ids: step.say,
                             t,
-                            dist_m: if alone {
-                                None
-                            } else {
-                                tick.next.as_ref().map(|n| n.dist_m)
-                            },
                             speed,
                         });
                     }
-                    if tick.state == State::Arrived {
-                        // Nothing more to follow: the pack is closed, the section stays
+                    if step.arrived {
+                        // Nothing more to follow: navd let the pack go, the section stays
                         // until the route is removed.
                         let keep = self.pending.take();
                         self.stop_worker();
@@ -485,7 +468,7 @@ impl ToGuide {
         // The last word (arrived, lost) is never dropped.
         let last = match &out {
             Out::Lost(_) => true,
-            Out::Tick { tick, .. } => tick.state == State::Arrived,
+            Out::Tick { step, .. } => step.arrived,
         };
         if last {
             let _ = self.tx.send((self.generation, out));
@@ -498,116 +481,72 @@ impl ToGuide {
     }
 }
 
-/// Opens the pack with `id` in `dir`: the file camweb names after the id first, then any
-/// other pack file (one copied to the card with a computer).
-fn open_pack(
-    dir: &Path,
-    id: &[u8; 16],
-    pages: usize,
-) -> Result<(Pack<CardSource>, CardSource), &'static str> {
-    let hex: String = id.iter().map(|b| format!("{b:02x}")).collect();
-    let mut paths = vec![dir.join(format!("{hex}.{EXT}"))];
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        let mut more: Vec<PathBuf> = rd
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x == EXT) && *p != paths[0])
-            .take(64)
-            .collect();
-        more.sort();
-        paths.extend(more);
-    }
-    for p in paths {
-        let Ok(mut src) = CardSource::open(&p) else {
-            continue;
-        };
-        if header_of(&mut src).is_ok_and(|h| h.id == *id) {
-            let file = src.clone();
-            let pack = Pack::open(src, pages).map_err(|_| "the map is damaged")?;
-            return Ok((pack, file));
-        }
-    }
-    Err("the route's map is not on the card")
-}
-
 fn worker(paths: &Paths, rx: Receiver<Fix>, to: &ToGuide) {
-    let begin = || -> Result<(Pack<CardSource>, CardSource, Navigator), &'static str> {
-        let len = std::fs::metadata(&paths.route)
-            .map_err(|_| "the route is gone")?
-            .len();
-        if len > 44 + 4 * MAX_EDGES as u64 {
-            return Err("the route file is not a route");
+    let publish = |bytes: &[u8]| {
+        if to.live() {
+            let _ = write_whole(&paths.live_route(), bytes);
         }
-        let bytes = std::fs::read(&paths.route).map_err(|_| "the route is gone")?;
-        let (id, route) = session::decode(&bytes).ok_or("the route file is not a route")?;
-        let (mut pack, file) = open_pack(&paths.maps, &id, paths.cache_pages)?;
-        let nav = Navigator::start(&mut pack, route, RouteOpts::default())
-            .map_err(|_| "the route does not fit the map")?;
-        Ok((pack, file, nav))
     };
-    let (mut pack, file, mut nav) = match begin() {
-        Ok(x) => x,
-        Err(why) => return to.send(Out::Lost(why)),
+    let len = std::fs::metadata(&paths.route).map_or(0, |m| m.len());
+    let read = (len <= dtt_navd::MAX_ROUTE_BYTES as u64)
+        .then(|| std::fs::read(&paths.route).ok())
+        .flatten();
+    let Some(mut route) = read else {
+        return to.send(Out::Lost("the route file is not a route".into()));
     };
-    let id = pack.header.id;
     // Numbers that differ from every other worker's, so the screen reads the line again.
     let mut number = to.generation << 16;
-    let publish = |nav: &Navigator| {
-        if to.live() {
-            let _ = write_whole(&paths.live_route(), &session::encode(&id, nav.route()));
+    let mut failures = 0;
+    'navd: while to.live() {
+        if failures >= NAVD_TRIES {
+            return to.send(Out::Lost("the navigation add-on does not answer".into()));
         }
-    };
-    publish(&nav);
-    let mut limit: Option<(u32, Option<u8>)> = None;
-    let mut looked = f64::NEG_INFINITY;
-    while let Ok(mut f) = rx.recv() {
-        // Behind (a slow card): only the newest fix matters.
-        while let Ok(newer) = rx.try_recv() {
-            f = newer;
+        if failures > 0 {
+            std::thread::sleep(NAVD_WAIT);
         }
-        // The route itself is in memory, so a card that was pulled or a pack that was removed
-        // would only show at the next wrong turn. Look every few seconds whether the file is
-        // still the one that was opened (a name lookup the kernel answers from memory).
-        if f.t - looked >= FILE_CHECK_S {
-            looked = f.t;
-            if file.check().is_err() {
-                return to.send(Out::Lost("the map is gone"));
+        let Ok(mut navd) = paths.navd.connect() else {
+            failures += 1;
+            continue;
+        };
+        match navd.follow(&route, number) {
+            Ok(()) => publish(&route),
+            Err(Lost::Map(why)) => return to.send(Out::Lost(why)),
+            Err(Lost::Navd(_)) => {
+                failures += 1;
+                continue;
             }
         }
-        let course = f.course_deg.filter(|c| c.is_finite() && f.speed_mps >= 2.0);
-        let tick = match nav.fix(&mut pack, Pt::from_deg(f.lat, f.lon), course, f.speed_mps) {
-            Ok(t) => t,
-            Err(_) => return to.send(Out::Lost("the map cannot be read")),
-        };
-        if tick.rerouted {
-            number += 1;
-            publish(&nav);
-        }
-        // The limit of the road being driven: only while on the route, where the road is
-        // known for sure. One edge read when the car enters a new edge.
-        let limit_kmh = if tick.state == State::On && tick.on.is_some() {
-            let e = nav.edge();
-            if limit.is_none_or(|(at, _)| at != e) {
-                // Also how a pulled card shows while the car keeps to the route.
-                let Ok(ed) = pack.edge(e) else {
-                    return to.send(Out::Lost("the map cannot be read"));
-                };
-                limit = Some((e, (ed.limit_kmh > 0).then_some(ed.limit_kmh)));
+        while let Ok(mut f) = rx.recv() {
+            // Behind (a slow card): only the newest fix matters.
+            while let Ok(newer) = rx.try_recv() {
+                f = newer;
             }
-            limit.and_then(|(_, l)| l)
-        } else {
-            None
-        };
-        let arrived = tick.state == State::Arrived;
-        to.send(Out::Tick {
-            t: f.t,
-            speed: f.speed_mps,
-            tick,
-            route: number,
-            limit_kmh,
-        });
-        if arrived || !to.live() {
-            return;
+            let step = match navd.fix(f.t, (f.lat, f.lon), f.course_deg, f.speed_mps) {
+                Ok(s) => s,
+                Err(Lost::Map(why)) => return to.send(Out::Lost(why)),
+                Err(Lost::Navd(_)) => {
+                    // Started again by the supervisor: on from here, along the same route.
+                    failures += 1;
+                    number += 1;
+                    continue 'navd;
+                }
+            };
+            failures = 0;
+            if let Some(new) = &step.route {
+                route.clone_from(new);
+                number += 1;
+                publish(&route);
+            }
+            let arrived = step.arrived;
+            to.send(Out::Tick {
+                t: f.t,
+                speed: f.speed_mps,
+                step,
+            });
+            if arrived || !to.live() {
+                return;
+            }
         }
+        return;
     }
 }

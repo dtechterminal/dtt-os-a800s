@@ -1851,6 +1851,17 @@ impl ApiClient {
         size: Option<u64>,
         chunk: &[u8],
     ) -> Result<u64, ClientError> {
+        self.upload_package_chunk(sha256, offset, size, chunk, false)
+    }
+
+    fn upload_package_chunk(
+        &self,
+        sha256: &str,
+        offset: u64,
+        size: Option<u64>,
+        chunk: &[u8],
+        addon: bool,
+    ) -> Result<u64, ClientError> {
         if !is_lower_hex(sha256, 64) {
             return Err(ClientError::InvalidInput(
                 "sha256 must be 64 lowercase hex".into(),
@@ -1862,6 +1873,9 @@ impl ApiClient {
         let mut q = vec![("offset", offset.to_string())];
         if let Some(s) = size {
             q.push(("size", s.to_string()));
+        }
+        if addon {
+            q.push(("addon", "1".into()));
         }
         let mut r = Req::new("PUT", api_path(&["update", "package", sha256]));
         r.query = query_of(&q);
@@ -1893,12 +1907,32 @@ impl ApiClient {
         self.upload_update_file_within(path, UPDATE_BUSY_WAIT, progress)
     }
 
+    /// [`Self::upload_update_file`] for an add-on's package (`?addon=1`), which a camera takes
+    /// even when it cannot install updates over Wi-Fi.
+    pub fn upload_addon_file(
+        &self,
+        path: &Path,
+        progress: &mut dyn FnMut(&TransferProgress) -> bool,
+    ) -> Result<UpdateUploadOutcome, ClientError> {
+        self.upload_package_file(path, UPDATE_BUSY_WAIT, true, progress)
+    }
+
     /// [`Self::upload_update_file`] with another limit for a `busy` camera (tests).
     #[doc(hidden)]
     pub fn upload_update_file_within(
         &self,
         path: &Path,
         busy_wait: Duration,
+        progress: &mut dyn FnMut(&TransferProgress) -> bool,
+    ) -> Result<UpdateUploadOutcome, ClientError> {
+        self.upload_package_file(path, busy_wait, false, progress)
+    }
+
+    fn upload_package_file(
+        &self,
+        path: &Path,
+        busy_wait: Duration,
+        addon: bool,
         progress: &mut dyn FnMut(&TransferProgress) -> bool,
     ) -> Result<UpdateUploadOutcome, ClientError> {
         let mut file = File::open(path)?;
@@ -1942,7 +1976,7 @@ impl ApiClient {
             file.seek(SeekFrom::Start(offset))?;
             file.read_exact(&mut chunk[..n])?;
             let first = (offset == 0).then_some(size);
-            match self.upload_update_chunk(&sha, offset, first, &chunk[..n]) {
+            match self.upload_package_chunk(&sha, offset, first, &chunk[..n], addon) {
                 Ok(received) => {
                     offset = received;
                     busy_since = None;

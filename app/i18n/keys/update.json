@@ -39,6 +39,7 @@
  "Latest release not usable by this app ({0})": "UpdateCards.kt",
  "Latest release {0}": "UpdateCards.kt",
  "Left out of the release: {0}": "Updates.kt",
+ "Navigation is going to the camera": "Updates.kt",
  "New versions of this app and of the camera's software, and when the camera's update is ready to install.": "UpdateNotifications.kt",
  "No releases yet": "UpdateCards.kt",
  "Not checked yet": "UpdateCards.kt",

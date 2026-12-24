@@ -286,6 +286,16 @@ dtt-release sdset-verify --dir set/ --public-key <hex>   # what the site checks:
 
 These are the options for the offline alternative. With signing in CI (D22) the key is a file: the GitHub secret, plus the owner's offline backup of the same seed (`~/a800s-dtt-build/release-keys/`, never in the repository). A leaked key is handled by a rotation (RELEASING.md): a release signed with the old key whose updater trusts both keys, then a release that trusts only the new one.
 
+## Add-ons
+
+A program that is not in the image but belongs to a release: `navd`, navigation (navd/README.md). `layout.toml` `[pkg] addons` lists the names. An add-on's package is an ordinary signed package with that one component, scope `service`, and three rules of its own:
+
+- it is taken only while the camera runs exactly its release: the manifest's `version` and `counter` equal the image's `release.json`, else `wrong_release`. So the anti-rollback rule holds without a counter of its own, and a program never meets a firmware it was not built with;
+- it changes neither the counter nor the floor, and is no update: `status.current` stays;
+- it comes alone: a package that mixes an add-on with anything else is `bad_manifest`.
+
+It is written to `/pkg/<slot>/bin/<name>` like a service override and watched for the health window; one that does not stay up is removed. It needs no `arm`. A slot update starts the other slot clean and an SD install clears slot A, so both drop it, and the phone installs the new release's. `{"op":"remove_addon","name":"navd"}` stops and removes it; `status` lists the installed ones in `addons`.
+
 ## Failure codes
 
 `bad_hash`, `bad_signature`, `rollback`, `wrong_product`, `no_space` (API.md §11), plus proposed additions:
@@ -297,6 +307,7 @@ These are the options for the offline alternative. With signing in CI (D22) the 
 | `refused` | the boot-chain guard refused a write, or a package path outside staging |
 | `busy` | a trial boot is pending |
 | `unhealthy` | a service-scope update did not come up; the previous binary was restored |
+| `wrong_release` | an add-on for another release than the one that runs |
 | `not_armed` | a slot update before the boot script is in the environment |
 | `io` | flash, file or environment I/O |
 | `rolled_back` | (`status.code` only) the last trial boot fell back |
@@ -319,7 +330,7 @@ If `/data` is lost during a trial (no marker, but `dtt_try` set), the updater do
 ```
 → {"op":"status"}
 ← {"ok":true,"current":{"version":"1.2.0","counter":42},"floor":40,"armed":true,
-   "running_slot":"a","confirmed_slot":"a","trial":null,"pending":null,"code":null}
+   "running_slot":"a","confirmed_slot":"a","trial":null,"pending":null,"addons":{"navd":"1.2.0"},"code":null}
 → {"op":"verify","path":"/run/dtt-update/<sha256>.pkg"}
 ← {"ok":true,"state":"verified","version":"1.2.1"}
 → {"op":"install","path":"/run/dtt-update/<sha256>.pkg"}
@@ -329,6 +340,8 @@ If `/data` is lost during a trial (no marker, but `dtt_try` set), the updater do
 ← {"ok":true,"state":"restarting","trial_slot":"b"}        slot: reboot follows
 → {"op":"confirm"}
 ← {"ok":true,"confirmed":false}
+→ {"op":"remove_addon","name":"navd"}
+← {"ok":true}
 failure: {"ok":false,"code":"rollback","error":"counter 41 is not above the installed 42"}
 ```
 

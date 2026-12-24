@@ -219,6 +219,7 @@ dependencies = [
  "base64",
  "dtt-core",
  "dtt-nav",
+ "dtt-navd",
  "flate2",
  "hyper",
  "hyper-util",
@@ -704,6 +705,15 @@ dependencies = [
 [[package]]
 name = "dtt-nav"
 version = "0.1.0"
+
+[[package]]
+name = "dtt-navd"
+version = "0.1.0"
+dependencies = [
+ "dtt-nav",
+ "libc",
+ "serde_json",
+]
 
 [[package]]
 name = "dtt-navpack"
@@ -1723,6 +1733,7 @@ dependencies = [
  "ab_glyph",
  "ab_glyph_rasterizer",
  "dtt-nav",
+ "dtt-navd",
  "flate2",
  "libc",
  "png",
@@ -1810,6 +1821,7 @@ version = "0.1.0"
 dependencies = [
  "dtt-core",
  "dtt-nav",
+ "dtt-navd",
  "libc",
  "perf",
  "serde_json",
