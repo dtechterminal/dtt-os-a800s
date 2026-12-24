@@ -186,10 +186,10 @@ fi
 echo "recorderd: [$(up) s] recording into $SD${QUOTA:+ (quota $QUOTA MB)}"
 # card_io=direct|cached in the switch file: how the main video files get to the card
 # (--card-io; recorderd/README.md "Direct card writing"). cached: through the page cache, what
-# recorderd does without the key. direct: the chip's copy engine and O_DIRECT, which needs our
-# kernel module dtt_vstage, in lab images only (os/README.md "Our kernel modules"); it is
-# loaded here, before recorderd, while memory is in one piece. Without it recorderd is told
-# nothing and writes as ever. Any other value is said. A recorderd from before the option
+# recorderd does when it is told nothing. direct, what this script asks for without the key: the
+# chip's copy engine and O_DIRECT, which needs our kernel module dtt_vstage (os/README.md "Our
+# kernel modules"); it is loaded here, before recorderd, while memory is in one piece. Without
+# it recorderd is told nothing. Any other value is said. A recorderd from before the option
 # ignores it.
 STAGE_KO=/usr/lib/dtt_vstage.ko
 STAGE_DEV=/dev/dtt_vstage
@@ -198,8 +198,9 @@ CARD_IO=
 if [ -f "$SWITCH" ]; then
 	CARD_IO=$(tr -d ' \t\r' <"$SWITCH" | sed -n 's/^card_io=//p' | tail -n 1)
 fi
+CARD_IO=${CARD_IO:-direct}
 case $CARD_IO in
-'' | cached) ;;
+cached) ;;
 direct)
 	if [ ! -f "$STAGE_KO" ]; then
 		echo "recorderd: card_io=direct needs dtt_vstage, which this image does not have; recorderd's own choice"
@@ -275,8 +276,9 @@ esac
 #   engine_batch_ms=0..100     how long the engine lets inputs collect
 #   mic_idle=0|1               the microphone unread while sound recording is off
 #   feed_batch_ms=0..100       how long frames may wait in the encoder's ring
-# Honoured in every image: a default can be undone here. A list with anything else in it is
-# said and none of it is passed on: recorderd's own choice. The keys and values are those of
+# Without the key: TUNE_DEFAULT, what the owner's camera drove with. The key replaces the whole
+# list, in every image, so tune=ae=off takes all of them back. A list with anything else in it
+# is said and none of it is passed on: recorderd's own choice. The keys and values are those of
 # recorderd/src/tune.rs, whose test compares the two. A recorderd from before the option
 # ignores it.
 tune_ok() {
@@ -299,18 +301,18 @@ tune_ok() {
 		seen=$seen${item%%=*},
 	done
 }
+TUNE_DEFAULT=ae=rest,engine_batch_ms=100,mic_idle=1,feed_batch_ms=100
 TUNE=
 if [ -f "$SWITCH" ]; then
 	# Blanks go first, as for venc_layout=.
 	TUNE=$(tr -d ' \t\r' <"$SWITCH" | sed -n 's/^tune=//p' | tail -n 1)
 fi
-if [ -n "$TUNE" ]; then
-	if tune_ok "$TUNE"; then
-		echo "recorderd: tune=$TUNE: the switches of the CPU work"
-	else
-		echo "recorderd: tune= in $SWITCH is not a list of known switches; recorderd's own choice"
-		TUNE=
-	fi
+TUNE=${TUNE:-$TUNE_DEFAULT}
+if tune_ok "$TUNE"; then
+	echo "recorderd: tune=$TUNE: the switches of the CPU work"
+else
+	echo "recorderd: tune= in $SWITCH is not a list of known switches; recorderd's own choice"
+	TUNE=
 fi
 # writer_mb=N in the switch file: how many MiB of video may wait in recorderd's card writer
 # queue before whole GOPs are dropped from the files (--writer-mb), a whole number from 16 to

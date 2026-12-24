@@ -113,6 +113,13 @@ boot:
    camweb's first start here: camweb must still start (20 s fallback), restart,
    and the updater and perfd must start on request, with cardv left stopped.
 
+7b. (Without `DTT_EMU_UPDATE`.) The recorder of the image as shipped, power-ons 4 to 6. Every
+   other boot has `dtt_emu.recorder=cardv` on its command line: preinit then turns the image's
+   `by_default = true` (supervisor/README.md "Recorder switch") off in RAM, because recorderd
+   ends at once without the camera's hardware and reboots the board. Here it stays on: two
+   starts in a row must run recorderd and end in a reboot, and the third must have cardv as
+   its recorder, with `2` and the image's version in `/data/recorder.attempts`.
+
 With `DTT_EMU_NAVD=<os/out/navd>` in the environment, `verify` also puts that program where the
 updater puts the navigation add-on, and starts it: it must run as `navd`, on `/tmp/navd.sock` 0660
 navd:dtt-nav, which camweb and speedcam can write to and netd cannot.

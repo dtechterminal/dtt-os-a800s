@@ -2,7 +2,7 @@
 
 Our own kernel module for the stock 4.9.84 kernel of the A800S, GPL-2.0 ([COPYING](COPYING)). It lets recorderd move the main video with the chip's copy engine and write it to the card with `O_DIRECT` behind the end of a file (recorderd/README.md "Direct card writing").
 
-In lab images only. `dtt-recorderd` loads it before recorderd when `/data/recorder` has `card_io=direct`. It stays loaded until the reboot.
+In every image. `dtt-recorderd` loads it before recorderd unless `/data/recorder` has `card_io=cached`. It stays loaded until the reboot. A release's `sources.tar` must have its source (os/README.md "Our kernel modules").
 
 ## What it does
 

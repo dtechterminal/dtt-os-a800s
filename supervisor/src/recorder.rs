@@ -1,7 +1,7 @@
 //! The recorder switch (supervisor/README.md "Recorder switch", docs/RECORDERD-VALIDATION.md
-//! G6): which services file runs this boot. cardv's (the file named by `--config`) unless the
-//! switch file on /data selects recorderd and recorderd has not failed to settle in
-//! `max_attempts` boots in a row.
+//! G6): which services file runs this boot. recorderd's, by the switch file on /data or, where
+//! the file does not say, by `by_default`, unless recorderd has failed to settle in
+//! `max_attempts` boots in a row; else cardv's (the file named by `--config`).
 //!
 //! Each boot that picks recorderd counts one attempt in the `attempts` file before any service
 //! starts. The file is removed as soon as recorderd reports recording (its `ready` file, the
@@ -10,9 +10,10 @@
 //! its `stable_s` (a crash; its service reboots the camera, `reboot_on_exit`), the count is
 //! written back first, so a crash loop after recording starts still ends on cardv. A recorderd
 //! that crashes, hangs the board or loses power before it records is tried `max_attempts` times,
-//! then cardv records until someone removes the attempts file. Anything unexpected (switch
-//! unreadable, the other file missing or invalid, the count cannot be written) means cardv: the
-//! camera must record.
+//! then cardv records until someone removes the attempts file or another image is installed
+//! (the count carries the image's version, `image`). Anything unexpected (switch unreadable,
+//! /data not mounted, the other file missing or invalid, the count cannot be written) means
+//! cardv: the camera must record.
 
 use std::path::{Path, PathBuf};
 
@@ -23,13 +24,24 @@ use crate::config::Config;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Switch {
-    /// `key=value` lines on /data; `recorder=recorderd` selects `config`. Absent (a fresh
-    /// camera, or /data not mounted): cardv.
+    /// `key=value` lines on /data; `recorder=recorderd` selects `config`, any other value
+    /// cardv. No file, or no `recorder` in it (a fresh camera): `by_default`.
     pub file: PathBuf,
+    /// recorderd records where `file` does not say.
+    #[serde(default)]
+    pub by_default: bool,
+    /// The file system `attempts` must be on (/data). Not mounted, the count would go to RAM
+    /// and a crash loop would never end: cardv.
+    #[serde(default)]
+    pub mount: Option<PathBuf>,
+    /// The image's identity (`/etc/dtt/release.json`): a count another version left is over.
+    #[serde(default)]
+    pub image: Option<PathBuf>,
     /// The services file that runs recorderd in place of cardv (made at build time by
     /// os/board/a800s/recorder-services).
     pub config: PathBuf,
-    /// Boots in a row that picked recorderd and did not see it settle (a number).
+    /// Boots in a row that picked recorderd and did not see it settle: a number, and the
+    /// version of the image that counted.
     pub attempts: PathBuf,
     #[serde(default = "default_max_attempts")]
     pub max_attempts: u32,
@@ -68,13 +80,28 @@ pub fn value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
         .map(|(_, v)| v.trim())
 }
 
-/// The decision from the switch file's and the attempts file's contents (`None`: absent).
-pub fn choose(switch: Option<&str>, attempts: Option<&str>, max_attempts: u32) -> Choice {
-    if switch.and_then(|t| value(t, "recorder")) != Some("recorderd") {
-        return Choice::Stock(None);
+/// The decision from the switch file's and the attempts file's contents (`None`: absent), what
+/// to do without a `recorder=` line, and this image's version (`None`: not known).
+pub fn choose(
+    switch: Option<&str>,
+    by_default: bool,
+    attempts: Option<&str>,
+    version: Option<&str>,
+    max_attempts: u32,
+) -> Choice {
+    match switch.and_then(|t| value(t, "recorder")) {
+        Some("recorderd") => {}
+        None if by_default => {}
+        _ => return Choice::Stock(None),
     }
     // A count that does not parse is treated as used up: cardv is the safe side.
-    let n = attempts.map_or(Some(0), |t| t.trim().parse::<u32>().ok());
+    let n = attempts.map_or(Some(0), |t| {
+        let mut words = t.split_whitespace();
+        let n = words.next()?.parse::<u32>().ok()?;
+        // Another image counted: this one has not been tried.
+        let other = version.is_some_and(|v| words.next() != Some(v));
+        Some(if other { 0 } else { n })
+    });
     match n {
         Some(n) if n < max_attempts => Choice::Recorderd(n + 1),
         Some(n) => Choice::Stock(Some(format!(
@@ -94,8 +121,10 @@ pub struct Watch {
     pub stable_ms: u64,
     /// The service's "recording" file ([`Switch::ready`]).
     pub ready: Option<PathBuf>,
-    /// This boot's attempt number, as written to `attempts` at start.
+    /// This boot's attempt number.
     pub attempt: u32,
+    /// The line written to `attempts` at start.
+    line: String,
     /// The service has been seen running.
     seen: bool,
     /// `attempts` was removed this boot.
@@ -111,11 +140,24 @@ pub fn select(primary: Config) -> (Config, Option<Watch>) {
     let Some(sw) = primary.supervisor.recorder.clone() else {
         return (primary, None);
     };
-    let read = |p: &Path| std::fs::read_to_string(p).ok();
-    let switch = read(&sw.file);
+    let read = |p: &Path| match std::fs::read_to_string(p) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}", p.display())),
+    };
+    let (switch, attempts) = match read(&sw.file).and_then(|s| Ok((s, read(&sw.attempts)?))) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("dtt-supervisor: recorder switch: {e}; cardv records");
+            return (primary, None);
+        }
+    };
+    let version = sw.image.as_deref().and_then(version);
     let attempt = match choose(
         switch.as_deref(),
-        read(&sw.attempts).as_deref(),
+        sw.by_default,
+        attempts.as_deref(),
+        version.as_deref(),
         sw.max_attempts,
     ) {
         Choice::Stock(None) => return (primary, None),
@@ -128,6 +170,13 @@ pub fn select(primary: Config) -> (Config, Option<Watch>) {
         }
         Choice::Recorderd(n) => n,
     };
+    if let Some(m) = sw.mount.as_deref().filter(|m| !mounted(m)) {
+        eprintln!(
+            "dtt-supervisor: recorder switch: {} is not mounted; cardv records",
+            m.display()
+        );
+        return (primary, None);
+    }
     let alt = match Config::load(&sw.config) {
         Ok(c) => c,
         Err(e) => {
@@ -144,7 +193,11 @@ pub fn select(primary: Config) -> (Config, Option<Watch>) {
         return (primary, None);
     };
     let stable_ms = spec.stable_s * 1000;
-    if let Err(e) = write_synced(&sw.attempts, &format!("{attempt}\n")) {
+    let line = match &version {
+        Some(v) => format!("{attempt} {v}\n"),
+        None => format!("{attempt}\n"),
+    };
+    if let Err(e) = write_synced(&sw.attempts, &line) {
         // Without the count a crash loop would never end: stay on cardv.
         eprintln!(
             "dtt-supervisor: recorder switch: cannot write {}: {e}; cardv records",
@@ -157,8 +210,23 @@ pub fn select(primary: Config) -> (Config, Option<Watch>) {
         sw.config.display(),
         sw.max_attempts
     );
-    let watch = Watch::new(sw.attempts, sw.service, stable_ms, sw.ready, attempt);
+    let watch = Watch::new(sw.attempts, sw.service, stable_ms, sw.ready, attempt, line);
     (alt, Some(watch))
+}
+
+/// The version in a `release.json`, as one word.
+fn version(path: &Path) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let v = v.get("version")?.as_str()?;
+    (!v.is_empty() && !v.contains(char::is_whitespace)).then(|| v.to_owned())
+}
+
+/// Whether something is mounted at `dir`: another file system than its parent's.
+fn mounted(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let dev = |p: &Path| std::fs::metadata(p).ok().map(|m| m.dev());
+    dir.parent()
+        .is_some_and(|up| dev(dir).is_some() && dev(dir) != dev(up))
 }
 
 /// Writes `text` to `path` through a temporary file, synced before and after the rename, so a
@@ -183,6 +251,7 @@ impl Watch {
         stable_ms: u64,
         ready: Option<PathBuf>,
         attempt: u32,
+        line: String,
     ) -> Watch {
         Watch {
             attempts,
@@ -190,6 +259,7 @@ impl Watch {
             stable_ms,
             ready,
             attempt,
+            line,
             seen: false,
             cleared: false,
         }
@@ -230,7 +300,7 @@ impl Watch {
                 // Exited on its own before it settled (its service reboots the camera). The count
                 // this boot wrote is still there unless it recorded first: then write it back.
                 if self.cleared {
-                    match write_synced(&self.attempts, &format!("{}\n", self.attempt)) {
+                    match write_synced(&self.attempts, &self.line) {
                         Ok(()) => eprintln!(
                             "dtt-supervisor: recorder switch: {} exited before it settled, attempt {} counts",
                             self.service, self.attempt
