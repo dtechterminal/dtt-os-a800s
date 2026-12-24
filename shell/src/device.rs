@@ -769,10 +769,16 @@ pub struct Config {
     pub supervisor: PathBuf,
     /// speedcamd's feed (`speedcam` section: the camera-ahead badge).
     pub speedcam: PathBuf,
+    /// The navigation add-on's program (docs/NAVIGATION.md "An add-on"): there or not.
+    pub navd_file: PathBuf,
     /// Settings file.
     pub settings: PathBuf,
     /// The zone file camweb keeps (CONTRACTS "Camera clock"; read every 2 s).
     pub zone_file: PathBuf,
+    /// The owner's start picture ([`crate::startpic`]), which camweb keeps.
+    pub start_picture: PathBuf,
+    /// The language pack ([`crate::pack`]), which camweb keeps.
+    pub language_pack: PathBuf,
     /// The shell's own socket (the app's display settings through camweb).
     pub socket: PathBuf,
     /// Frame buffer format.
@@ -792,8 +798,11 @@ impl Default for Config {
             perfd: "/tmp/perfd.sock".into(),
             supervisor: "/run/dtt/supervisor.sock".into(),
             speedcam: "/tmp/speedcam.sock".into(),
+            navd_file: dtt_navd::client::installed_file("/pkg".as_ref()),
             settings: "/data/shell.json".into(),
             zone_file: "/data/camweb/utc_offset_s".into(),
+            start_picture: "/data/camweb/start-picture.bin".into(),
+            language_pack: "/data/camweb/language.dttlang".into(),
             socket: "/tmp/shell.sock".into(),
             format: PixelFormat::Argb4444,
         }
@@ -873,6 +882,11 @@ pub fn run(cfg: Config) -> io::Result<()> {
         perfd: cfg.perfd.clone(),
         supervisor: cfg.supervisor.clone(),
     };
+    crate::i18n::keep_in(&cfg.language_pack);
+    match crate::i18n::reload(settings.language) {
+        Err(why) if why != crate::i18n::NO_FILE => eprintln!("shell: language pack: {why}"),
+        _ => {}
+    }
     let mut shell = Shell::new(
         Box::new(display),
         Box::new(ctl),
@@ -895,9 +909,23 @@ pub fn run(cfg: Config) -> io::Result<()> {
     let mut df_stamp = None;
     let mut df_check = Instant::now();
     let mut sup_check = Instant::now();
+    // The map drawer: a thread that sleeps until the map screen asks for a picture, and then
+    // asks navd.
+    match crate::mapview::Engine::threaded(
+        crate::mapview::Navd::camera(Some(cfg.supervisor.clone())),
+        // The route being driven (speedcamd, `speedcam::guide`): the phone's, or the one found
+        // after a wrong turn.
+        crate::mapview::RouteAt::File("/tmp/nav-follow/route.bin".into()),
+    ) {
+        Ok(e) => shell.set_map_engine(e),
+        Err(e) => eprintln!("shell: map thread: {e}"),
+    }
     shell.set_utc_offset(read_zone(&cfg.zone_file));
     let mut zone_check = Instant::now() + ZONE_POLL;
-    shell.show_boot(now(start));
+    // The boot screen's time runs from before the read: a picture never makes it longer.
+    let begun = now(start);
+    shell.set_start_picture(crate::startpic::StartPicture::read(&cfg.start_picture));
+    shell.show_boot(begun);
     shell.on_timer(now(start));
     let mut evbuf = vec![0u8; EVENT_SIZE * 32];
     loop {
@@ -1010,6 +1038,7 @@ pub fn run(cfg: Config) -> io::Result<()> {
         }
         if Instant::now() >= sup_check {
             sup_check = Instant::now() + SUPERVISOR_POLL;
+            shell.set_navigation(cfg.navd_file.is_file());
             // No supervisor (the simulator, a bench run): nothing changes.
             if let Ok(st) = request(&cfg.supervisor, r#"{"op":"status"}"#) {
                 shell.on_supervisor(&st, boot_uptime_s(), t);

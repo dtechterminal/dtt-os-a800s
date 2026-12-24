@@ -1,0 +1,21 @@
+{
+ "A permission changed": "कोई अनुमति बदली गई",
+ "A process it needs ended": "इसके लिए ज़रूरी प्रोसेस बंद हो गई",
+ "Crashed": "क्रैश हुआ",
+ "Crashed (native code)": "क्रैश हुआ (नेटिव कोड)",
+ "Ended by the system": "सिस्टम ने बंद किया",
+ "Ended while frozen": "फ़्रीज़ रहते हुए बंद हुआ",
+ "Failed to start": "शुरू नहीं हो सका",
+ "Not responding (ANR)": "जवाब नहीं दे रहा था (ANR)",
+ "Over Android's memory limit for the app": "ऐप के लिए Android की मेमोरी सीमा से ज़्यादा",
+ "Reason {0}": "वजह {0}",
+ "Stopped by a signal": "सिग्नल से रोका गया",
+ "Stopped by you (Force stop)": "आपने बंद किया (ज़बरदस्ती रोकें)",
+ "Stopped by you (task manager)": "आपने बंद किया (टास्क मैनेजर)",
+ "The app closed itself": "ऐप खुद बंद हुआ",
+ "The app was disabled": "ऐप बंद (डिसेबल) किया गया",
+ "The app was updated": "ऐप अपडेट हुआ",
+ "The phone ran low on memory": "फ़ोन में मेमोरी कम पड़ गई",
+ "The system saw unusual resource use": "सिस्टम को संसाधनों का असामान्य इस्तेमाल दिखा",
+ "Used too much of the phone's resources": "फ़ोन के संसाधनों का बहुत ज़्यादा इस्तेमाल किया"
+}

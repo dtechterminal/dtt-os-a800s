@@ -583,6 +583,70 @@ fn service_scope_restart_and_rollback_on_crash() {
     assert!(!cam.dir.join("pkg/a/bin/netd").exists());
 }
 
+/// An add-on goes with exactly the release that runs, on a camera that is not armed too, and
+/// leaves the counters alone; it can be put in again, removed, and one that crashes is gone.
+#[test]
+fn an_addon_belongs_to_the_running_release() {
+    let key = test_key(1);
+    // As an SD install with the stock boot set-up leaves it: not armed.
+    let mut cam = Cam::new("addon", &key);
+    let bin = cam.dir.join("pkg/a/bin/navd");
+    let part = || service_part("navd", image(30, 40_000));
+    for (version, counter) in [("0.9.0", 9), ("1.1.0", 11), ("1.0.1", 10)] {
+        let (m, p) = manifest_for(&key, version, counter, 0, &[part()]);
+        assert_eq!(
+            inst(&mut cam, &key, &m, &p).unwrap_err().code,
+            Code::WrongRelease,
+            "{version}"
+        );
+    }
+    // Not beside a component of the firmware, and not under a name nobody knows.
+    let camweb = || service_part("camweb", image(31, 1000));
+    for parts in [
+        vec![part(), camweb()],
+        vec![service_part("other", image(32, 100))],
+    ] {
+        let (m, p) = manifest_for(&key, "1.0.0", 10, 0, &parts);
+        let e = inst(&mut cam, &key, &m, &p).unwrap_err();
+        assert!(matches!(e.code, Code::BadManifest | Code::Rollback), "{e}");
+    }
+    assert!(!bin.exists());
+    assert!(cam.updater().addons().unwrap().is_empty());
+
+    let (m, p) = manifest_for(&key, "1.0.0", 10, 10, &[part()]);
+    for _ in 0..2 {
+        assert_eq!(
+            inst(&mut cam, &key, &m, &p).unwrap(),
+            Outcome::Restarted(vec!["navd".into()])
+        );
+    }
+    assert_eq!(std::fs::read(&bin).unwrap(), image(30, 40_000));
+    let (counter, floor, _, st) = cam.updater().counters().unwrap();
+    assert_eq!((counter, floor, st.version.as_str()), (10, 0, ""));
+    assert_eq!(
+        cam.updater().addons().unwrap(),
+        [("navd".to_string(), "1.0.0".to_string())]
+    );
+
+    cam.updater().remove_addon("navd").unwrap();
+    cam.updater().remove_addon("navd").unwrap();
+    assert!(!bin.exists() && cam.updater().addons().unwrap().is_empty());
+    assert_eq!(cam.services.stops, ["navd", "navd"]);
+    assert!(cam.updater().remove_addon("camweb").is_err());
+    assert!(cam.updater().remove_addon("../a").is_err());
+
+    // One that does not stay up: nothing of it is left, and nothing is started again.
+    cam.services.crashing = vec!["navd".into()];
+    let started = cam.services.restarts.len();
+    assert_eq!(
+        inst(&mut cam, &key, &m, &p).unwrap_err().code,
+        Code::Unhealthy
+    );
+    assert!(!bin.exists());
+    assert_eq!(cam.services.restarts.len(), started + 1);
+    assert_eq!(cam.services.stops.len(), 3);
+}
+
 #[test]
 fn slot_delta_from_the_running_image() {
     let key = test_key(1);

@@ -65,10 +65,21 @@ import dtt.a800s.ui.perf.PerformanceViewModel
 import dtt.a800s.ui.pair.PairingViewModel
 import dtt.a800s.ui.settings.CameraVoiceScreen
 import dtt.a800s.ui.settings.CameraVoiceViewModel
+import dtt.a800s.ui.settings.CardSpaceScreen
+import dtt.a800s.ui.settings.CardSpaceViewModel
 import dtt.a800s.ui.settings.LicencesScreen
+import dtt.a800s.ui.settings.SpeedcamCountriesScreen
+import dtt.a800s.ui.settings.SpeedcamCountriesViewModel
+import dtt.a800s.ui.settings.RestoreOffer
+import dtt.a800s.ui.settings.StartPictureScreen
+import dtt.a800s.ui.settings.StartPictureViewModel
 import dtt.a800s.ui.settings.SpeedcamsViewModel
 import dtt.a800s.ui.settings.PairedPhonesScreen
 import dtt.a800s.ui.settings.PairedPhonesViewModel
+import dtt.a800s.ui.nav.MapPacksScreen
+import dtt.a800s.ui.nav.MapPacksViewModel
+import dtt.a800s.ui.nav.NavScreen
+import dtt.a800s.ui.nav.NavViewModel
 import dtt.a800s.ui.settings.SettingsNav
 import dtt.a800s.ui.settings.SettingsPage
 import dtt.a800s.ui.settings.SettingsPageScreen
@@ -111,6 +122,11 @@ object Routes {
     @Serializable data object PairedPhones : NavKey
     @Serializable data object CameraVoice : NavKey
     @Serializable data object Licences : NavKey
+    @Serializable data object SpeedcamCountries : NavKey
+    @Serializable data object CardSpace : NavKey
+    @Serializable data object StartPicture : NavKey
+    @Serializable data object Navigate : NavKey
+    @Serializable data object MapPacks : NavKey
     @Serializable data object Performance : NavKey
     @Serializable data object PerfTests : NavKey
     @Serializable data object PerfLaps : NavKey
@@ -158,6 +174,17 @@ fun AppNav(
         if (backStack.lastOrNull() != Routes.Update) backStack.add(Routes.Update)
     }
 
+    // A place from another app: Navigation on top; the screen takes the place itself.
+    val navAsked by c.navAsked.collectAsStateWithLifecycle()
+    LaunchedEffect(navAsked, connection is ConnectionState.NotPaired) {
+        if (navAsked == null) return@LaunchedEffect
+        if (connection is ConnectionState.NotPaired) c.navAsked.value = null
+        else if (backStack.lastOrNull() != Routes.Navigate) {
+            backStack.removeAll { it == Routes.Navigate }
+            backStack.add(Routes.Navigate)
+        }
+    }
+
     // Forgetting the camera returns to pairing from anywhere.
     LaunchedEffect(connection is ConnectionState.NotPaired) {
         // The next camera's settings are its own.
@@ -197,15 +224,17 @@ fun AppNav(
     fun back() { haptics.perform(HapticEvent.Press); pop() }
 
     fun settingsVm() =
-        SettingsViewModel(c.repository, session, c.prefs, c.pairingStore, c.link, c.carPresence, c.pairNote, c.library::forget, c.cameraSettings)
+        SettingsViewModel(c.repository, session, c.prefs, c.pairingStore, c.link, c.carPresence, c.pairNote, c.library::forget, c.cameraSettings, c.screenLanguages)
     val settingsNav = SettingsNav(
         back = ::back, page = { go(Routes.SettingsPart(it)) }, system = { go(Routes.System) }, update = { go(Routes.Update) }, health = { go(Routes.Health) },
         phones = { go(Routes.PairedPhones) }, voice = { go(Routes.CameraVoice) }, licences = { go(Routes.Licences) },
+        speedcamCountries = { go(Routes.SpeedcamCountries) },
+        cardSpace = { go(Routes.CardSpace) }, startPicture = { go(Routes.StartPicture) }, maps = { go(Routes.MapPacks) }, addon = c.navAddon,
     )
 
     val screens = entryProvider<NavKey> {
         entry<Routes.Home> {
-            val vm = viewModel { HomeViewModel(session, c.repository.holdingWifiForLive(c.liveWifi, "home picture"), c.updates, c.trips, SystemClock::elapsedRealtime, thumbs = c.library.thumbs, quiet = c.library::quiet) }
+            val vm = viewModel { HomeViewModel(session, c.repository.holdingWifiForLive(c.liveWifi, "home picture"), c.updates, c.trips, SystemClock::elapsedRealtime, thumbs = c.library.thumbs, quiet = c.library::quiet, routeGuidance = c.prefs.routeGuidance) }
             HomeScreen(
                 vm,
                 HomeNav(
@@ -214,6 +243,7 @@ fun AppNav(
                     viewer = { go(Routes.Viewer(it)) },
                     trips = { go(Routes.Trips) },
                     performance = { go(Routes.Performance) },
+                    navigate = { go(Routes.Navigate) },
                     health = { go(Routes.Health) },
                     settings = { go(Routes.Settings) },
                     update = { go(Routes.Update) },
@@ -244,6 +274,10 @@ fun AppNav(
             TripScreen(viewModel { TripViewModel(k.startS, c.trips, session) }, ::back)
         }
         entry<Routes.Health> { HealthScreen(session, ::back) }
+        entry<Routes.Navigate> {
+            NavScreen(viewModel { NavViewModel(c.repository, session, c.maps, c.mapPacks, c.places) }, c.navAddon, c.navAsked, ::back, onSwitch = { go(Routes.SettingsPart(SettingsPage.NAVIGATION)) }) { go(Routes.MapPacks) }
+        }
+        entry<Routes.MapPacks> { MapPacksScreen(viewModel { MapPacksViewModel(c.repository, session, c.maps, c.mapSender) }, c.navAddon, ::back) }
         entry<Routes.Performance> {
             PerformanceScreen(
                 viewModel { PerformanceViewModel(session, c.repository, c.perf) },
@@ -270,9 +304,16 @@ fun AppNav(
             val cams = if (k.page == SettingsPage.SPEEDCAMS) viewModel { SpeedcamsViewModel(c.speedcams, c.speedcamPush) } else null
             SettingsPageScreen(k.page, viewModel { settingsVm() }, cams, settingsNav)
         }
-        entry<Routes.Licences> { LicencesScreen(c.speedcams, ::back) }
+        entry<Routes.Licences> { LicencesScreen(c.speedcams.netbus, ::back) }
+        entry<Routes.SpeedcamCountries> { SpeedcamCountriesScreen(viewModel { SpeedcamCountriesViewModel(c.speedcams) }, ::back) }
         entry<Routes.CameraVoice> {
             CameraVoiceScreen(viewModel { CameraVoiceViewModel(c.voice, c.voices, c.prefs, session) }, ::back)
+        }
+        entry<Routes.CardSpace> {
+            CardSpaceScreen(viewModel { settingsVm() }, viewModel { CardSpaceViewModel(c.repository, session) }, ::back)
+        }
+        entry<Routes.StartPicture> {
+            StartPictureScreen(viewModel { StartPictureViewModel(c.repository, session, c.settingsKeeper) }, ::back)
         }
         entry<Routes.PairedPhones> {
             PairedPhonesScreen(viewModel { PairedPhonesViewModel(c.repository, session, c.pairingStore) }, ::back)
@@ -326,6 +367,7 @@ fun AppNav(
     CompositionLocalProvider(LocalOfflineActions provides offline) {
         // The background: what shows beside the screens while they are smaller.
         ScreenStack(entries, motion, Modifier.background(MaterialTheme.colorScheme.surfaceContainerLowest))
+        if (backStack.lastOrNull() != Routes.Pair) RestoreOffer(c.settingsKeeper)
     }
 }
 

@@ -18,6 +18,8 @@ import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Offline
 import dtt.a800s.connection.OfflineNote
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trOf
 import dtt.a800s.transfer.ClipTransfers
 import dtt.a800s.transfer.Destination
 import dtt.a800s.transfer.TransferItem
@@ -269,7 +271,7 @@ class ViewerViewModel(
             cursor = page.nextCursor
         } while (found == null && cursor != null)
         if (found == null) {
-            _ui.update { it.copy(clip = null, gone = true, retrying = false, message = "This clip is no longer on the camera") }
+            _ui.update { it.copy(clip = null, gone = true, retrying = false, message = tr("This clip is no longer on the camera")) }
             return false
         }
         val clip = library?.clips?.withKnownLength(session.paired.value?.cameraId, found) ?: found
@@ -418,7 +420,7 @@ class ViewerViewModel(
         val request = t.newRequest(TransferItem.of(c, cameraZone(), side), if (thenShare) Destination.PHONE else destination)
         if (request.items.isEmpty()) return
         if (t.path(thenShare) == TransferPath.BACKGROUND_SERVICE && t.startInBackground(request)) {
-            _ui.update { it.copy(busy = "Saving in the background", progress = 0f, message = TransferWords.IN_BACKGROUND) }
+            _ui.update { it.copy(busy = tr("Saving in the background"), progress = 0f, message = TransferWords.IN_BACKGROUND) }
             viewModelScope.launch {
                 t.status.takeWhile { s -> s == null || s.requestId < request.id || (s.requestId == request.id && s is TransferStatus.Running) }
                     .collect { s -> if (s is TransferStatus.Running && s.requestId == request.id) show(s) }
@@ -444,7 +446,7 @@ class ViewerViewModel(
 
     private fun finish(s: TransferStatus?, thenShare: Boolean) {
         val message = when (s) {
-            is TransferStatus.Done -> if (s.destination == Destination.GALLERY) "Saved to the gallery" else "Saved to the phone"
+            is TransferStatus.Done -> if (s.destination == Destination.GALLERY) tr("Saved to the gallery") else tr("Saved to the phone")
             is TransferStatus.Failed -> TransferWords.failed(s.code)
             is TransferStatus.Cancelled -> TransferWords.CANCELLED
             else -> null
@@ -459,17 +461,17 @@ class ViewerViewModel(
         val c = _ui.value.clip ?: return
         val dir = files ?: return
         viewModelScope.launch {
-            _ui.update { it.copy(busy = "Building the Incident pack", progress = null) }
+            _ui.update { it.copy(busy = tr("Building the Incident pack"), progress = null) }
             val file = File(dir.packs, packName(c.id))
             try {
                 val pack = repo.buildIncidentPack(listOf(c.id), dir.sink(file))
                 _ui.update { it.copy(busy = null, pack = pack) }
                 _outcomes.tryEmit(if (pack.allVerified) HapticEvent.Success else HapticEvent.Error)
                 if (pack.allVerified) _share.tryEmit(listOf(file) to "application/zip")
-                else _ui.update { it.copy(message = "Verification failed: the pack was not shared") }
+                else _ui.update { it.copy(message = tr("Verification failed: the pack was not shared")) }
             } catch (e: CameraApiException) {
                 AppLog.w("DttLibrary", "incident pack: ${e.message}")
-                _ui.update { it.copy(busy = null, message = "Incident pack failed (${e.code})") }
+                _ui.update { it.copy(busy = null, message = tr("Incident pack failed ({0})", e.code)) }
                 _outcomes.tryEmit(HapticEvent.Error)
             }
         }
@@ -484,16 +486,16 @@ class ViewerViewModel(
                 _outcomes.tryEmit(if (newId != null) HapticEvent.Success else HapticEvent.Error)
                 if (newId != null) {
                     clipId = newId
-                    _ui.update { it.copy(message = "Moved back to normal clips; it can be overwritten") }
+                    _ui.update { it.copy(message = tr("Moved back to normal clips; it can be overwritten")) }
                     confirmed = false
                     loaded = false
                     load()
                 } else {
-                    _ui.update { it.copy(message = r.failed[c.id]?.message ?: "Couldn't unlock") }
+                    _ui.update { it.copy(message = r.failed[c.id]?.message?.let(::trOf) ?: tr("Couldn't unlock")) }
                 }
             } catch (e: CameraApiException) {
                 AppLog.w("DttLibrary", "unlock: ${e.message}")
-                _ui.update { it.copy(message = "Couldn't unlock (${e.code})") }
+                _ui.update { it.copy(message = tr("Couldn't unlock ({0})", e.code)) }
                 _outcomes.tryEmit(HapticEvent.Error)
             }
         }
@@ -505,11 +507,16 @@ class ViewerViewModel(
             try {
                 val at = startOf(c).plusSeconds(((c.durationS ?: 60.0) / 2).toLong())
                 repo.markMoment(at = at)
-                _ui.update { it.copy(message = "Locking this clip, front and rear") }
+                _ui.update { it.copy(message = tr("Locking this clip, front and rear")) }
                 _outcomes.tryEmit(HapticEvent.Success)
             } catch (e: CameraApiException) {
+                if (e.code == ErrorCodes.EVENT_SPACE_FULL) {
+                    _ui.update { it.copy(message = tr("Not kept: no space left for event clips")) }
+                    _outcomes.tryEmit(HapticEvent.Error)
+                    return@launch
+                }
                 AppLog.w("DttLibrary", "lock: ${e.message}")
-                _ui.update { it.copy(message = "Couldn't lock (${e.code})") }
+                _ui.update { it.copy(message = tr("Couldn't lock ({0})", e.code)) }
                 _outcomes.tryEmit(HapticEvent.Error)
             }
         }

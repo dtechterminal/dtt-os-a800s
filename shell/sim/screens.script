@@ -19,6 +19,12 @@ at 8300 snap 04-saved
 # A speed camera ahead (speedcamd's feed): the badge, bottom left of Live view.
 at 10200 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":{"distance_m":350,"type":"speed_fixed","limit_kmh":60}}}
 at 10500 snap 04a-moving-live-speedcam
+# Too fast for it: red, with the limit as a sign.
+at 10550 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":{"distance_m":200,"type":"speed_fixed","limit_kmh":60,"over":true}}}
+at 10650 snap 04b-moving-live-too-fast
+# The rest reminder, for a minute, when no camera is ahead.
+at 10700 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":null,"rest_min":120}}
+at 10750 snap 04c-moving-live-break
 at 10800 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":null}}
 
 # Heat steps: the amber HOT banner over the screen, then the clock while live view is off; amber dots when lowered.

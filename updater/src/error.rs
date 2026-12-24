@@ -26,6 +26,8 @@ pub enum Code {
     /// A slot install needs our boot script in the environment first
     /// (`dtt-updater arm`, done once by the first install).
     NotArmed,
+    /// An add-on for another firmware release than the one running.
+    WrongRelease,
     /// Flash, file or environment I/O failed.
     Io,
 }
@@ -44,6 +46,7 @@ impl Code {
             Code::Busy => "busy",
             Code::Unhealthy => "unhealthy",
             Code::NotArmed => "not_armed",
+            Code::WrongRelease => "wrong_release",
             Code::Io => "io",
         }
     }

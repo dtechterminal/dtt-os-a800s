@@ -11,6 +11,7 @@ import dtt.a800s.DttApp
 import dtt.a800s.MainActivity
 import dtt.a800s.R
 import dtt.a800s.camera.RecordingState
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.common.Format
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,20 +50,20 @@ class ConnectTileService : TileService() {
         when (c) {
             is ConnectionState.Connected -> {
                 tile.state = Tile.STATE_ACTIVE
-                val rec = if (st?.recording?.state == RecordingState.RECORDING) getString(R.string.recording) else getString(R.string.not_recording)
+                val rec = if (st?.recording?.state == RecordingState.RECORDING) tr("Recording") else tr("Not recording")
                 tile.subtitle = rec + (st?.thermal?.shownC?.let { " · " + Format.degrees(it) } ?: "")
             }
             is ConnectionState.Connecting -> {
                 tile.state = Tile.STATE_ACTIVE
-                tile.subtitle = getString(R.string.connecting)
+                tile.subtitle = tr("Connecting…")
             }
             ConnectionState.NotPaired -> {
                 tile.state = Tile.STATE_INACTIVE
-                tile.subtitle = getString(R.string.tap_to_pair)
+                tile.subtitle = tr("Tap to pair")
             }
             is ConnectionState.Disconnected -> {
                 tile.state = Tile.STATE_INACTIVE
-                tile.subtitle = getString(R.string.tap_to_connect)
+                tile.subtitle = tr("Tap to connect")
             }
         }
         tile.updateTile()

@@ -10,6 +10,11 @@
 //! - **Put the 70mai software back:** the owner's own stock `FW_DR2800.bin`,
 //!   unchanged, plus `FORCEUPD.txt` (PLAN §8), after [`identify_stock`].
 //!
+//! The image boots with 70mai's own boot command ([`BootEnv::Stock`]) and the media
+//! heap of [`MEDIA_HEAP`]: the set-up the test camera runs. `tools/install` (the
+//! `dtt-install` program) and the site build with this one function, so neither can
+//! make an image with the A/B boot script, which has not run on a camera.
+//!
 //! Only stock images listed in [`KNOWN_STOCK`] are used; anything else is
 //! refused with a message that says why.
 
@@ -25,6 +30,11 @@ pub const FORCE_FILE: &str = "FORCEUPD.txt";
 /// Partitions no image from this crate may name. `check_script` already allows
 /// only [`image::ALLOWED_TARGETS`]; this is a second, explicit refusal.
 pub const NEVER_WRITTEN: [&str; 5] = ["IPL", "IPL_CUST", "UBOOT", "CIS", "KEY_CUST"];
+
+/// The boot environment [`build_install`] writes, as `dtt-fwpack pack --boot-env` names it.
+pub const BOOT_ENV: &str = "stock";
+/// The media heap [`build_install`] sets, as `dtt-fwpack pack --mma-heap` takes it.
+pub const MEDIA_HEAP: &str = "0x10000000";
 
 /// A stock image this crate is tested with.
 pub struct Known {
@@ -139,6 +149,46 @@ pub fn check_ours(img: &[u8]) -> Result<Parsed, String> {
     Ok(p)
 }
 
+/// [`check_ours`], and the image leaves the boot set-up the test camera runs:
+/// [`BOOT_ENV`] and [`MEDIA_HEAP`]. Every image made for an owner passes this.
+pub fn check_install(img: &[u8]) -> Result<Parsed, String> {
+    let p = check_ours(img)?;
+    let (env, _) = bootenv::check(&p.script, img)?;
+    if env.mode().name() != BOOT_ENV || env.heap() != Some(bootenv::parse_heap(MEDIA_HEAP)?) {
+        return Err(format!(
+            "refused: the image does not have the tested boot set-up \
+             (--boot-env {BOOT_ENV} --mma-heap {MEDIA_HEAP})"
+        ));
+    }
+    Ok(p)
+}
+
+/// UTC now as `YYYYMMDDhhmmss`, a fresh PackTime. Not for wasm (no clock there; the
+/// page passes its own).
+pub fn packtime_now() -> String {
+    let s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    // Civil date from days since 1970-01-01, no time crate needed.
+    let (days, rem) = (s.div_euclid(86400), s.rem_euclid(86400));
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}{m:02}{d:02}{:02}{:02}{:02}",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
 /// What [`build_install`] made.
 pub struct Install {
     pub image: Vec<u8>,
@@ -152,7 +202,7 @@ pub struct Install {
 /// Builds the install image from the owner's stock image, our slot image and
 /// our MISC pictures (names of stock MISC files, e.g. `boot0_480x854.jpg`), with
 /// `packtime` (14 digits, different from the camera's; use a fresh one). The same steps as
-/// `dtt-fwpack vendor` + `misc` + `pack --misc`, in memory; `progress` gets the
+/// `dtt-fwpack vendor` + `misc` + `pack --misc --boot-env stock --mma-heap 0x10000000`, in memory; `progress` gets the
 /// vendor image's (bytes compressed, bytes in all). Does not check
 /// [`KNOWN_STOCK`]: callers that take files from people call [`identify_stock`] first.
 pub fn build_install(
@@ -165,8 +215,12 @@ pub fn build_install(
     let p = image::open_stock(stock)?;
     let kernel = image::payload(stock, &p, "kernel.es")?;
     let (misc, _) = lfs::replace(image::payload(stock, &p, "misc.es")?, misc_files)?;
-    let boot = BootEnv::Ab {
-        dtt_args: bootenv::dtt_args(bootenv::stock_bootargs(&p.script)?)?,
+    let heap = bootenv::parse_heap(MEDIA_HEAP)?;
+    let boot = BootEnv::Stock {
+        bootargs: Some(bootenv::heap_bootargs(
+            bootenv::stock_bootargs(&p.script)?,
+            heap,
+        )?),
     };
     let v = vendor::build(stock, &p, None, progress)?;
     let inputs = Inputs {
@@ -179,7 +233,7 @@ pub fn build_install(
     };
     let img = image::pack(&inputs)?;
     image::verify_packed(&img, &inputs)?;
-    check_ours(&img)?;
+    check_install(&img)?;
     Ok(Install {
         vendor_bytes: v.sqfs.len(),
         misc_bytes: misc.len(),
@@ -226,9 +280,52 @@ mod tests {
         )
         .unwrap();
         check_ours(&out.image).unwrap();
+        check_install(&out.image).unwrap();
         let e = identify_stock(&out.image).unwrap_err();
         assert!(e.contains("DTT OS image"), "{e}");
         // and a stock image (which writes the boot chain) is never "ours"
         assert!(check_ours(&s).is_err());
+    }
+
+    /// The A/B boot script and 70mai's media heap are ours too, but not for an owner's card.
+    #[test]
+    fn only_the_tested_boot_setup_is_installed() {
+        let s = crate::synth::stock();
+        let p = image::open_stock(&s).unwrap();
+        let v = vendor::build(&s, &p, None, &mut |_, _| {}).unwrap();
+        let args = bootenv::stock_bootargs(&p.script).unwrap();
+        let pack = |boot: &BootEnv| {
+            image::pack(&Inputs {
+                kernel: image::payload(&s, &p, "kernel.es").unwrap(),
+                slot: &crate::synth::slot(),
+                vendor: &v.sqfs,
+                misc: None,
+                packtime: "20261219120000",
+                boot,
+            })
+            .unwrap()
+        };
+        let heap = |n| bootenv::heap_bootargs(args, n).unwrap();
+        for boot in [
+            BootEnv::Ab {
+                dtt_args: bootenv::dtt_args(args).unwrap(),
+            },
+            BootEnv::Ab {
+                dtt_args: bootenv::dtt_args(&heap(0x1000_0000)).unwrap(),
+            },
+            bootenv::STOCK,
+            BootEnv::Stock {
+                bootargs: Some(heap(bootenv::STOCK_HEAP)),
+            },
+        ] {
+            let img = pack(&boot);
+            check_ours(&img).unwrap();
+            let e = check_install(&img).unwrap_err();
+            assert!(e.contains("tested boot set-up"), "{e}");
+        }
+        check_install(&pack(&BootEnv::Stock {
+            bootargs: Some(heap(0x1000_0000)),
+        }))
+        .unwrap();
     }
 }

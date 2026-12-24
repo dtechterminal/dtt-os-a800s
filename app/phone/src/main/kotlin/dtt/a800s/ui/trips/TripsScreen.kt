@@ -17,7 +17,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -28,6 +27,11 @@ import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Offline
 import dtt.a800s.connection.OfflineNote
+import dtt.a800s.i18n.I18n
+import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trKey
+import dtt.a800s.i18n.trOf
+import dtt.a800s.i18n.trn
 import dtt.a800s.ui.common.Badge
 import dtt.a800s.ui.common.BlobIcon
 import dtt.a800s.ui.common.BlobShapes
@@ -40,6 +44,7 @@ import dtt.a800s.ui.common.ConnectingNote
 import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.common.OfflineCard
 import dtt.a800s.ui.common.Segmented
+import dtt.a800s.ui.common.fromStart
 import dtt.a800s.ui.common.groupShape
 import dtt.a800s.ui.map.MapContent
 import dtt.a800s.ui.map.MapMarker
@@ -57,7 +62,11 @@ import java.time.Instant
 import java.time.ZoneId
 import kotlin.math.roundToInt
 
-enum class TripPeriod(val label: String, val days: Long) { WEEK("Week", 7), MONTH("Month", 30), YEAR("Year", 365) }
+enum class TripPeriod(private val key: String, val days: Long) {
+    WEEK(trKey("Week"), 7), MONTH(trKey("Month"), 30), YEAR(trKey("Year"), 365);
+
+    val label: String get() = trOf(key)
+}
 
 data class TripsUi(
     val period: TripPeriod = TripPeriod.WEEK,
@@ -108,7 +117,7 @@ class TripsViewModel(
             apply()
             _ui.update { it.copy(loading = false, error = null, earlier = false) }
         } catch (e: CameraApiException) {
-            _ui.update { it.copy(loading = false, error = "Couldn't read GPS logs (${e.code})") }
+            _ui.update { it.copy(loading = false, error = tr("Couldn't read GPS logs ({0})", e.code)) }
         }
     }
 
@@ -137,11 +146,14 @@ fun TripsScreen(vm: TripsViewModel, onBack: () -> Unit, onTrip: (Trips.Trip) -> 
     val map = remember(ui.trips) { TripMaps.overview(ui.trips) }
     val s = MaterialTheme.colorScheme
     MapSheetScreen(
-        title = "Trips",
+        title = tr("Trips"),
         onBack = onBack,
         map = { modifier, fit, attribution ->
             TrackMap(
-                map, "Map of ${ui.summary.trips} trips, ${Format.km(ui.summary.distanceM)}, with where each started, ended and braked hard",
+                map, trn(
+                    ui.summary.trips, "Map of {0} trip, {1}, with where it started, ended and braked hard", "Map of {0} trips, {1}, with where each started, ended and braked hard",
+                    Format.km(ui.summary.distanceM),
+                ),
                 modifier, fitPadding = fit, attributionPadding = attribution,
             )
         },
@@ -149,12 +161,12 @@ fun TripsScreen(vm: TripsViewModel, onBack: () -> Unit, onTrip: (Trips.Trip) -> 
         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
             Segmented(TripPeriod.entries, ui.period, { it.label }, vm::setPeriod)
             Figures(ui.summary)
-            ui.offline?.let { OfflineCard(it, extra = if (ui.earlier) "These trips are from the last time the phone read the camera's GPS logs." else null) }
+            ui.offline?.let { OfflineCard(it, extra = if (ui.earlier) tr("These trips are from the last time the phone read the camera's GPS logs.") else null) }
             if (ui.connecting) ConnectingNote()
             else if (ui.loading) Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularWavyProgressIndicator() }
             ui.error?.let { Txt(it, style = BoardText.rowSub, color = s.error) }
             if (!ui.loading && ui.error == null && ui.offline == null && ui.trips.isEmpty()) {
-                Txt("No drives in this period.", style = BoardText.body, color = s.onSurfaceVariant)
+                Txt(tr("No drives in this period."), style = BoardText.body, color = s.onSurfaceVariant)
             }
             val zone = ZoneId.systemDefault()
             BoardGroup {
@@ -165,13 +177,13 @@ fun TripsScreen(vm: TripsViewModel, onBack: () -> Unit, onTrip: (Trips.Trip) -> 
                         else -> Triple(BlobShapes.Pent, s.onSurfaceVariant, s.surface)
                     }
                     BoardRow(
-                        "${t.from} → ${t.to}", groupShape(i, ui.trips.size),
+                        Format.way(t.from, t.to), groupShape(i, ui.trips.size),
                         subtitle = "${Format.dayTime(t.start.atZone(zone).toLocalDateTime())} · ${Format.km(t.distanceM)} · ${Format.minutes(t.durationS)}",
                         leading = { BlobIcon(if (i % 3 == 2) BoardIcons.Navigate else BoardIcons.Route, shape, bg, fg) },
-                        onClick = { onTrip(t) }, onClickLabel = "Open trip",
+                        onClick = { onTrip(t) }, onClickLabel = tr("Open trip"),
                         trailing = {
                             val n = t.hardBrakes ?: 0
-                            if (n > 0) Badge(if (n == 1) "1 hard brake" else "$n hard brakes", s.secondaryContainer, s.onSecondaryContainer) else Chevron()
+                            if (n > 0) Badge(trn(n, "{0} hard brake", "{0} hard brakes"), s.secondaryContainer, s.onSecondaryContainer) else Chevron()
                         },
                     )
                 }
@@ -185,14 +197,14 @@ fun TripsScreen(vm: TripsViewModel, onBack: () -> Unit, onTrip: (Trips.Trip) -> 
 private fun Figures(sum: Trips.Summary) {
     val s = MaterialTheme.colorScheme
     val km = sum.distanceM / 1000
-    val distance = if (km >= 100) "${km.roundToInt()}" else String.format(LocalConfiguration.current.locales[0], "%.1f", km)
+    val distance = if (km >= 100) "${km.roundToInt()}" else String.format(I18n.locale, "%.1f", km)
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-        Figure("Distance", distance, "km", if (sum.trips == 1) "1 trip" else "${sum.trips} trips", Modifier.weight(1f))
+        Figure(tr("Distance"), distance, "km", trn(sum.trips, "{0} trip", "{0} trips"), Modifier.weight(1f))
         sum.hardBrakes?.let { n ->
             Spacer(Modifier.width(18.dp))
             Figure(
-                "Hard braking", "$n", null, "from the GPS logs",
-                Modifier.weight(1f).drawBehind { drawLine(s.outlineVariant, Offset(-18.dp.toPx() + 0.5f, 0f), Offset(-18.dp.toPx() + 0.5f, size.height), 1.dp.toPx()) },
+                tr("Hard braking"), "$n", null, tr("from the GPS logs"),
+                Modifier.weight(1f).drawBehind { val x = fromStart(-18.dp.toPx() + 0.5f); drawLine(s.outlineVariant, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx()) },
             )
         }
     }

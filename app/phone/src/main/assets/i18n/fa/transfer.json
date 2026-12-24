@@ -1,0 +1,18 @@
+{
+ "Clip downloads": "دانلود کلیپ‌ها",
+ "Not saved: the connection to the camera dropped": "ذخیره نشد: اتصال به دوربین قطع شد",
+ "Paused while the camera records": "تا وقتی دوربین ضبط می‌کند، متوقف است",
+ "Progress while clips are saved from the camera, and the result.": "پیشرفت ذخیرهٔ کلیپ‌ها از دوربین و نتیجهٔ آن.",
+ "Save cancelled": "ذخیره لغو شد",
+ "Save failed ({0})": "ذخیره نشد ({0})",
+ "Saved {0} file to the gallery||Saved {0} files to the gallery": "{0} فایل در گالری ذخیره شد||{0} فایل در گالری ذخیره شد",
+ "Saved {0} file to the phone||Saved {0} files to the phone": "{0} فایل در گوشی ذخیره شد||{0} فایل در گوشی ذخیره شد",
+ "Saving clips": "در حال ذخیرهٔ کلیپ‌ها",
+ "Saving front": "در حال ذخیرهٔ جلو",
+ "Saving in the background. You can leave the app: the notification shows the progress.": "در پس‌زمینه ذخیره می‌شود. می‌توانید از برنامه خارج شوید: پیشرفت در اعلان نشان داده می‌شود.",
+ "Saving rear": "در حال ذخیرهٔ عقب",
+ "Saving to the gallery": "در حال ذخیره در گالری",
+ "Saving to the phone": "در حال ذخیره در گوشی",
+ "Starting…": "در حال شروع…",
+ "Waiting for the camera to come back": "در انتظار اتصال دوبارهٔ دوربین"
+}

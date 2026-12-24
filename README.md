@@ -59,23 +59,27 @@ record, and little else. DTT Dashcam keeps the 4K front and 1080p rear recording
   or in full screen.
 - ⏱️ **A performance meter you already own.** 0–100 km/h, ¼ mile, braking and laps, from ten GPS
   positions a second instead of stock's two.
-- 🚨 **Speed cameras called out in time**, in English or Hindi, from the camera's own speaker.
+- 🚨 **Speed cameras called out in time**, in eight languages, from the camera's own speaker.
 - 🗺️ **Find a clip by when or where it happened:** a timeline with pictures, trips on a map, and every
   clip near a place you tap. A full 4K clip starts playing while it still downloads.
+- 🧭 **A map on the camera itself**, offline, with turns shown and spoken if you want them. An extra you
+  add from the app, new in 1.1.0 and not yet tried on the road.
 - 🔒 **Yours alone.** No account, no cloud, no tracking. No telnet left running, and a password that
   can't be guessed.
 
 | | Stock (2.2.31ww) | DTT Dashcam | |
 |---|---|---|:-:|
-| **Recording** | 4K front, 1080p rear | The same; 1.0.0 uses the stock recorder, our own open one follows | 🟡 |
+| **Recording** | 4K front, 1080p rear | The same; releases still use the stock recorder, our own open one follows | 🟡 |
 | **Rear camera** | – | Nothing in DTT Dashcam switches it off: not heat, not a full card, not parking | ✅ |
-| **Proof of an event** | Event clips | Event clips hashed as they are written and signed by the camera, so an edit shows (needs our recorder: not in use in 1.0.0) | 🟡 |
+| **Proof of an event** | Event clips | Event clips hashed as they are written and signed by the camera, so an edit shows (needs our recorder: not in use in releases yet) | 🟡 |
 | **On your clips** | 70mai's logo above the date | The DTT OS mark or none; speed and place if you want them | ✅ |
 | **Camera screen** | The stock menus | Live, Speed, Clock or Off while driving; any key saves the moment | ✅ |
 | **Live view** | In the 70mai app | In our app, with picture-in-picture; the phone keeps its own internet | ✅ |
 | **Android Auto** | Not offered | Live video and a rear-camera card | 🟡 |
 | **Performance timing** | Not offered | Acceleration, braking, ⅛ and ¼ mile, laps, with graphs and export | 🟡 |
 | **Speed-camera alerts** | Not offered | Spoken and on screen; India's list plus OpenStreetMap | 🟡 |
+| **Map and turn-by-turn** | Not offered | Offline map and guidance on the camera, an add-on; you make the map file on a computer for now | 🟡 |
+| **Languages** | – | App and camera screen in eight languages | ✅ |
 | **Finding a clip** | A list to download from, and a route page | Trips, timeline and *near a place*; 4K plays while it downloads | ✅ |
 | **Account** | The 70mai app asks you to sign in | None, and nothing leaves the camera and your phone | ✅ |
 | **Hotspot password** | 8 digits | 20 random characters, made on your camera | ✅ |
@@ -133,12 +137,29 @@ If you depend on one of these today, stay on stock for now.
 - Timed from the camera's GPS and accelerometer, with the road grade of every run, graphs, a share
   card, and CSV/VBO export. Also on the camera's own screen ([perf/README.md](perf/README.md)).
 
-### 🚨 Speed-camera alerts in English and Hindi
+### 🚨 Speed-camera alerts in eight languages
+- English, Hindi, Spanish, Portuguese, Russian, Turkish, Polish or Persian: computer voices, in your app's language until you pick another.
 - The camera speaks through its own speaker, early enough to slow down gently, then at 200, 100 and
   10 m, and shows the distance on screen. Your music and your car's audio are never touched.
-- The phone keeps the list current (India: [netbus.in](https://netbus.in) plus OpenStreetMap) and
-  sends it to the camera only when it changes ([speedcam/README.md](speedcam/README.md),
+- Warns when you are over a camera's limit, and reminds you to take a break if you want it to.
+- Pick your countries: India from [netbus.in](https://netbus.in), the others from OpenStreetMap
+  ([tools/speedcamgen](tools/speedcamgen/README.md)). The phone keeps the list current and sends it to the camera only when it changes ([speedcam/README.md](speedcam/README.md),
   [voice/README.md](voice/README.md)).
+
+### 🧭 Navigation, if you want it
+- An add-on of about 0.3 MB that the app puts on the camera (*Settings › Navigation*) and takes off
+  again; it is not in the firmware. Off until you turn it on.
+- An offline map on the camera's screen, a compass, and turns shown and spoken from the camera's
+  speaker. The phone plans the route; the camera follows it without the phone.
+- Maps are files made from OpenStreetMap data. None are published for download yet: make one on a
+  computer with `dtt-navpack` ([how](docs/NAVIGATION.md#builder-and-hosting)) and import it in the app.
+- New in 1.1.0. It runs on our test camera, but nobody has driven with it yet: watch the road and the
+  signs, not the screen ([docs/NAVIGATION.md](docs/NAVIGATION.md)).
+
+### 🌐 Eight languages
+- The app and the camera's own screen in English, Hindi, Spanish, Portuguese, Russian, Turkish, Polish
+  and Persian. The camera holds English; the app sends it the one other language you pick.
+- The translations are ours, not yet read by native speakers. Corrections are welcome.
 
 ### 🎞️ A library that finds the clip
 - By trip, on a **timeline** with a picture for every clip, or **near a place** you tap on the map.
@@ -161,7 +182,7 @@ If you depend on one of these today, stay on stock for now.
 
 ### 🔄 Updates from GitHub Releases
 - The app checks this repository's [Releases](https://github.com/dtechterminal/dtt-os-a800s/releases)
-  once a day and updates itself. Camera updates over Wi-Fi are built, and not yet proven on a camera.
+  once a day and updates itself, from 1.1.0 on without asking each time on Android 12 and newer. Camera updates over Wi-Fi are built, and not yet proven on a camera.
 - Camera packages are Ed25519-signed with an anti-rollback counter; APKs are checked against their
   SHA-256 and signing certificate before they are offered ([RELEASING.md](RELEASING.md)).
 
@@ -244,50 +265,62 @@ says how they are made.
 ## Install
 
 > [!NOTE]
-> **Version 1.0.0 is the first public release, and it records with the stock recorder.** Our own
+> **Releases record with the stock recorder for now.** Our own
 > recorder is in the image but can't be switched on from the app or the camera yet; it becomes the
 > default once its road checks are done. Until then, signed event clips and whatever else needs our
 > recorder don't apply. Read [Status](#status) too: some parts have run only on our own camera, and
 > some only in simulation.
 
-Two parts: DTT Dashcam goes onto the camera **by SD card**, and the app onto your phone. The app then keeps
-itself up to date from this repository's [GitHub Releases](https://github.com/dtechterminal/dtt-os-a800s/releases).
+Two parts: DTT Dashcam goes onto the camera **by memory card**, and the app onto your phone. A small
+program for Windows, macOS or Linux prepares the card; there is nothing to compile.
 
 > [!IMPORTANT]
-> Read [Going back to stock](#going-back-to-stock) first, and keep the official firmware file. The
-> camera only installs an SD-card update on **DC power** (car or USB power, not the battery alone).
-> Don't cut power while the update runs.
+> Read [Going back to stock](#going-back-to-stock) first, and keep your 70mai file. The camera
+> installs an update from the card only on **car or USB power**, not on its battery. Don't cut the
+> power while the update runs.
 
-### 1. First install, by SD card
+### What you need
 
-You need the camera on stock firmware **2.2.31ww**, a microSD card, and **your own copy of the official
-2.2.31ww update file** (`FW_DR2800.bin`, downloaded from 70mai). DTT Dashcam never distributes 70mai files:
-the installer builds the SD image from your copy, keeping only the stock kernel and the media drivers
-our recorder still needs, and tells you whether your file is the supported stock image.
+- A **70mai A800S** on 70mai's firmware **2.2.31ww**.
+- The camera's **microSD card**, formatted FAT32 (the camera's own *Format* does that, and erases the
+  card), and a card reader for your computer.
+- **Your own copy of 70mai's firmware file**, version 2.2.31ww. DTT Dashcam keeps 70mai's kernel and
+  media drivers, which are not ours to give away, so the program takes them from your copy, on your
+  computer. It uses only the unmodified 70mai file and says so if yours is another one.
+
+**Where the 70mai file comes from.** 70mai has no download page for it: its app downloads the file to
+your phone when it updates the camera, and calls the same file 2.3.31ww. We found it on an Android
+phone in `Android/data/com.banyac.midrive.app.intl/files/ota/dashcam/`, with a name like
+`OTA_…_full.bin`. Connect the phone to a computer by USB and copy it from there; many phones hide this
+folder from their own file manager. If the 70mai app doesn't offer you the update, we know of no other
+official source, and we can't send you the file.
+
+### 1. The camera
+
+1. Download the installer from the [latest release](https://github.com/dtechterminal/dtt-os-a800s/releases/latest)
+   and unpack it: `dtt-install-windows.zip`, `dtt-install-macos.zip`, or for Linux
+   `dtt-install-linux-x86_64.tar.gz` (`aarch64` for ARM).
+2. Put the camera's card into your computer and start **`dtt-install`**:
+   - **Windows:** double-click it. If Windows says it doesn't know the program, choose *More info*,
+     then *Run anyway*.
+   - **macOS:** double-click it. macOS blocks it the first time, because we are not registered with
+     Apple: open *System Settings › Privacy & Security*, choose *Open Anyway*, and start it again.
+   - **Linux:** run `./dtt-install` in a terminal.
+3. It asks for your 70mai file and for the card, checks both, writes one file, `FW_DR2800.bin`, to the
+   card and reads it back. Your recordings stay. If something is wrong, it says what, and writes
+   nothing.
+4. Eject the card, put it into the camera and connect car or USB power. If the camera asks whether to
+   install the update, press the right key. It takes two to three minutes and restarts by itself.
+5. When the camera records again, delete `FW_DR2800.bin` from the card.
+
+In a terminal, in its folder, one command does the same without questions:
 
 ```sh
-# The slot image is a release asset: dtt-dashcam-X.Y.Z-slot.img (see RELEASING.md for every asset).
-cargo run --release -p dtt-fwpack -- vendor FW_DR2800.stock.bin out/
-cargo run --release -p dtt-fwpack -- pack --stock FW_DR2800.stock.bin \
-    --slot dtt-dashcam-X.Y.Z-slot.img --vendor out/vendor.sqfs \
-    --boot-env stock --mma-heap 0x10000000 -o FW_DR2800.bin
-cargo run --release -p dtt-fwpack -- check FW_DR2800.bin
+./dtt-install 70MAI_FILE.bin CARD      # CARD: E:\, "/Volumes/NO NAME", or a folder to copy from
 ```
 
-Keep the two options `--boot-env stock --mma-heap 0x10000000`: this is the set-up our own camera has run
-every day. The packer's default, `--boot-env ab`, prepares the camera for updates over Wi-Fi, but it has run
-only in our emulator so far, never on a camera. Until it has, camera updates go by SD card, the same way
-as this first install; the app says so when it finds one.
-
-Then:
-
-1. Copy the new `FW_DR2800.bin` to the root of the card, and nothing else of ours.
-2. Put the card in the camera and power it from DC. The bootloader installs the image and restarts.
-3. When the camera records again, take the card out and delete `FW_DR2800.bin` from it.
-
-The image writes only the kernel, our system and the vendor image; it never writes IPL, IPL_CUST,
-UBOOT, CIS or the factory data. [tools/fwpack/README.md](tools/fwpack/README.md) has the details and
-a browser build of the same packer.
+The program needs no internet and sends nothing. The image it makes never writes the camera's
+bootloader. [tools/install/README.md](tools/install/README.md) says what it checks.
 
 ### 2. The app
 
@@ -303,11 +336,14 @@ sideloaded apps only with its developer setting **Unknown sources** turned on
 ### 3. Updates
 
 The app checks the latest release once a day (or *Check now*) and installs its own update after checking
-the APK's SHA-256 and signing certificate. For now, update the camera by SD card, as in step 1.
+the APK's SHA-256 and signing certificate. Android asks you to allow that once (*Install unknown
+apps*), and once more for the step from 1.0.0. For now, update the camera by memory card: download the new
+release's installer and do step 1 again, with the same 70mai file.
 
-Camera updates from the app are built, but wait for a first proof on a real camera: they need the
-packer's `--boot-env ab` set-up (step 1). With it, the camera verifies the package's signature and its anti-rollback counter before it
-installs, and goes back to the previous version if the new one doesn't start.
+Camera updates from the app are built, but wait for a first proof on a real camera, so the installer
+doesn't prepare the camera for them yet, and the app says so when it finds one. Once they are in use, the
+camera verifies the package's signature and its anti-rollback counter before it installs, and goes back to
+the previous version if the new one doesn't start.
 
 ### Going back to stock
 
@@ -342,6 +378,33 @@ cd app
 The debug app runs entirely against a simulated camera on an emulator: live pictures, clips, trips,
 pairing and updates included ([app/README.md › Build](app/README.md#build)).
 
+### Make the card file yourself
+
+The installer from source, with the release's `dtt-dashcam-X.Y.Z-sdcard-set.zip` unpacked (releases
+after 1.0.0; the program accepts only files signed with the release key):
+
+```sh
+cargo run --release -p dtt-install -- --files a800s-X.Y.Z 70MAI_FILE.bin CARD
+```
+
+Or step by step with the packer, for release 1.0.0 or a slot image you built yourself:
+
+```sh
+# The slot image is a release asset: dtt-dashcam-X.Y.Z-slot.img (or os/out/slot.img).
+cargo run --release -p dtt-fwpack -- vendor FW_DR2800.stock.bin out/
+cargo run --release -p dtt-fwpack -- pack --stock FW_DR2800.stock.bin \
+    --slot dtt-dashcam-X.Y.Z-slot.img --vendor out/vendor.sqfs \
+    --boot-env stock --mma-heap 0x10000000 -o FW_DR2800.bin
+cargo run --release -p dtt-fwpack -- check FW_DR2800.bin
+```
+
+Keep the two options `--boot-env stock --mma-heap 0x10000000`: this is the set-up our own camera has run
+every day, and the only one the installer builds. The packer's default, `--boot-env ab`, prepares the camera
+for updates over Wi-Fi, but it has run only in our emulator so far, never on a camera. Copy the new
+`FW_DR2800.bin` to the top of the card and go on with step 4 of [The camera](#1-the-camera). (The
+installer also replaces the camera's start-up and update pictures with ours; here that takes `misc` and
+`--misc`, [tools/fwpack/README.md](tools/fwpack/README.md).)
+
 ## Project layout
 
 | Directory | What |
@@ -350,7 +413,8 @@ pairing and updates included ([app/README.md › Build](app/README.md#build)).
 | [`camweb/`](camweb/) | The camera's local API and web UI, the only thing reachable on its hotspot |
 | [`shell/`](shell/) | The camera's display UI and its simulator ([`shell/screens/`](shell/screens/)) |
 | [`powerd/`](powerd/), [`netd/`](netd/) | Power, heat, ignition and parking; Wi-Fi hotspot, home Wi-Fi and firewall |
-| [`perf/`](perf/), [`speedcam/`](speedcam/), [`voice/`](voice/) | Performance timing, speed-camera alerts, voice prompts (English, Hindi) |
+| [`perf/`](perf/), [`speedcam/`](speedcam/), [`voice/`](voice/) | Performance timing, speed-camera alerts, voice prompts (eight languages) |
+| [`nav/`](nav/), [`navd/`](navd/) | Maps, routes and guidance; the add-on program that runs them on the camera |
 | [`updater/`](updater/), [`supervisor/`](supervisor/) | Signed updates with anti-rollback; service supervision |
 | [`dtt/`](dtt/) | The single static binary that holds the camera daemons |
 | [`core/`](core/) | Shared Rust library: API client, pairing, signing, clip and GPS parsing; Kotlin bindings |
@@ -358,7 +422,7 @@ pairing and updates included ([app/README.md › Build](app/README.md#build)).
 | [`os/`](os/) | The Buildroot image: init, configuration, no telnet, SSH or flash tools |
 | [`stockbridge/`](stockbridge/) | Phase 1 bridge between our display and the stock recorder |
 | [`contracts/`](contracts/) | Shared identifiers and test vectors ([docs/CONTRACTS.md](docs/CONTRACTS.md)) |
-| [`tools/`](tools/) | SD image packer, release tools, emulator, benchmarks, firmware research helpers, screenshots |
+| [`tools/`](tools/) | Card installer, SD image packer, release tools, emulator, benchmarks, firmware research helpers, screenshots |
 | [`docs/`](docs/) | Plan, decisions, API, research and test records |
 | [`design/`](design/), [`spikes/`](spikes/) | Design notes; throwaway experiments |
 
@@ -387,13 +451,15 @@ Each component's own README states its status, how to build and test it, and the
 | Part | State |
 |---|---|
 | Camera system | Runs on our test camera every day: our init, Wi-Fi, API, screen, power and heat |
-| `recorderd` | Records front 4K and rear 1080p on our test camera. The drive of 20 December had choppy clips; the causes are fixed and a second drive is due. Release 1.0.0 records with the stock recorder |
+| `recorderd` | Records front 4K and rear 1080p on our test camera. The drive of 20 December had choppy clips; the causes are fixed and a second drive is due. Releases record with the stock recorder |
 | Android app | Runs on a phone (Galaxy S23 Ultra) with a real camera |
 | Android Auto | Ran in a real car on 20 December, with choppy video. The causes are fixed and a second drive is due |
 | Performance | 10 GPS positions a second measured on the camera; runs against a reference on the road are still to do |
 | Speed-camera alerts | Built and tested; the spoken distances still need checking on the road |
+| Navigation | The add-on, a map sent from the app and the map drawing ran on our test camera on 24 December. The live map, routes and spoken turns have not been tried on a drive |
+| Languages | Hindi and Persian seen on the camera and in the app; the other translations only in tests |
 | Parking guard, switching off with the ignition | Written and tested in simulation only |
-| Updates and releases | Signing, packages and the release workflow are built and tested; over-the-air camera updates are still to be proven on a camera. The first public release is 1.0.0 |
+| Updates and releases | Signing, packages and the release workflow are built and tested; over-the-air camera updates are still to be proven on a camera. The card installer is new in 1.1.0 |
 
 <!-- TODO(owner): refresh this table at each release. -->
 
@@ -427,7 +493,7 @@ Third-party material keeps its own licence:
 | Material | Licence |
 |---|---|
 | Fonts: Google Sans and Google Sans Flex (app and camera screen), Roboto (camera screen) | SIL Open Font License 1.1; Roboto Apache-2.0 (texts in `shell/assets/fonts/` and the app's `assets/licenses/`) |
-| Voice clips, rendered with Kokoro-82M | Apache-2.0 ([voice/README.md](voice/README.md)) |
+| Voice clips, rendered with Kokoro-82M, Ava-82M (Persian) and Piper voices (Russian, Turkish, Polish) | Kokoro and Ava Apache-2.0; Russian from the SOVA Dataset (Virtual Assistant, LLC) and Hi-Fi TTS, CC BY 4.0; Turkish from the Antalia corpus (Patientdesk.ai), CC BY 4.0; Polish from The MC Speech Dataset, CC0 ([voice/README.md](voice/README.md#voices-and-licences)) |
 | Map styles (`@versatiles/style`) and map data | MIT with CC0 metadata; map data © OpenStreetMap contributors, ODbL |
 | Our kernel modules (`os/board/a800s/modules/`, lab images only) | GPL-2.0, text in each module's `COPYING` |
 | GPL and other open-source components of the firmware image (Buildroot userland) | Their own licences, listed per release in `dtt-dashcam-X.Y.Z-legal-manifest.csv`; their source archives are to be attached to each release |

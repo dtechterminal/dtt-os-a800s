@@ -58,13 +58,16 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.runtime.snapshotFlow
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.common.BoardIcons
 import dtt.a800s.ui.common.BoardText
+import dtt.a800s.ui.common.fromStart
 import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.haptics.LineDetent
@@ -143,8 +146,9 @@ internal fun TimelineView(
             }
             val line = LocalFixedColors.current.recording
             Box(Modifier.fillMaxWidth().padding(top = LINE).height(1.dp).drawBehind {
-                drawRect(line, Offset(LABEL.toPx(), 0f), Size(size.width - LABEL.toPx() - 16.dp.toPx(), 1.5.dp.toPx()))
-                drawCircle(line, 5.dp.toPx(), Offset((LABEL + BAR / 2).toPx(), 0.75.dp.toPx()))
+                val w = size.width - LABEL.toPx() - 16.dp.toPx()
+                drawRect(line, Offset(if (layoutDirection == LayoutDirection.Rtl) 16.dp.toPx() else LABEL.toPx(), 0f), Size(w, 1.5.dp.toPx()))
+                drawCircle(line, 5.dp.toPx(), Offset(fromStart((LABEL + BAR / 2).toPx()), 0.75.dp.toPx()))
             })
         }
     }
@@ -166,7 +170,7 @@ private fun Preview(
     Box(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(20.dp))
             .background(if (picture == null) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Black)
-            .clickable(onClickLabel = if (photo) "Open" else "Play from here", role = Role.Button) { onOpen(m) }
+            .clickable(onClickLabel = if (photo) tr("Open") else tr("Play from here"), role = Role.Button) { onOpen(m) }
             .semantics { contentDescription = "${clipLabel(clip)}, $at" },
     ) {
         if (picture != null) Image(picture, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -192,7 +196,7 @@ private fun DayPill(day: LocalDate, rows: List<Timeline.Row>, onDay: (Int) -> Un
     val haptics = rememberHaptics()
     Box(modifier) {
         Row(
-            Modifier.clip(RoundedCornerShape(10.dp)).background(fixed.scrim).clickable(onClickLabel = "Choose a day", role = Role.Button) { haptics.perform(HapticEvent.Press); open = true }
+            Modifier.clip(RoundedCornerShape(10.dp)).background(fixed.scrim).clickable(onClickLabel = tr("Choose a day"), role = Role.Button) { haptics.perform(HapticEvent.Press); open = true }
                 .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -216,7 +220,7 @@ private fun DayRow(row: Timeline.Day) {
 private fun RunRow(row: Timeline.Run) {
     val from = Format.time(row.from)
     val to = Format.time(row.to)
-    val trip = row.trip?.let { "${it.from} → ${it.to}" }
+    val trip = row.trip?.let { Format.way(it.from, it.to) }
     Box(Modifier.fillMaxWidth().height(row.heightDp.dp).padding(start = SIDE, end = 16.dp), contentAlignment = Alignment.CenterStart) {
         Txt(
             (if (from == to) from else "$from – $to") + (trip?.let { " · $it" } ?: ""),
@@ -233,12 +237,12 @@ private fun GapRow(row: Timeline.Gap, wholeList: Boolean) {
     Box(
         Modifier.fillMaxWidth().height(row.heightDp.dp).drawBehind {
             // A dotted axis: no clip here.
-            val x = (LABEL + BAR / 2).toPx()
+            val x = fromStart((LABEL + BAR / 2).toPx())
             var y = 5.dp.toPx()
             while (y < size.height) { drawCircle(s.outlineVariant, 1.5.dp.toPx(), Offset(x, y)); y += 8.dp.toPx() }
         }.padding(start = SIDE, end = 16.dp),
         contentAlignment = Alignment.CenterStart,
-    ) { Txt(if (wholeList) "No recording · $long" else long, style = BoardText.rowSub, color = s.outline, maxLines = 1) }
+    ) { Txt(if (wholeList) tr("No recording · {0}", long) else long, style = BoardText.rowSub, color = s.outline, maxLines = 1) }
 }
 
 @Composable
@@ -255,11 +259,11 @@ private fun PieceRow(row: Timeline.Piece, current: State<String?>, thumbs: Thumb
     val description = remember(c) { "${clipLabel(c)}, ${Format.time(c.localTime)}" }
     Box(
         Modifier.fillMaxWidth().height(row.heightDp.dp)
-            .clickable(onClickLabel = "Show", role = Role.Button, onClick = onClick)
+            .clickable(onClickLabel = tr("Show"), role = Role.Button, onClick = onClick)
             .semantics { contentDescription = description }
             .drawBehind {
-                val x = LABEL.toPx()
                 val w = BAR.toPx()
+                val x = fromStart(LABEL.toPx() + w / 2) - w / 2
                 if (photo) {
                     drawCircle(color, w / 2, Offset(x + w / 2, size.height / 2))
                 } else {

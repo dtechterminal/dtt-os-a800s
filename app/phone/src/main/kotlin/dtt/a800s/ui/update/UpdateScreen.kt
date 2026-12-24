@@ -1,5 +1,11 @@
 package dtt.a800s.ui.update
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -11,18 +17,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearWavyProgressIndicator
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,8 +27,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -45,11 +46,16 @@ import dtt.a800s.camera.Feature
 import dtt.a800s.camera.UpdateState
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.i18n.I18n
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.common.BigButton
 import dtt.a800s.ui.common.BlobShapes
 import dtt.a800s.ui.common.BoardIcons
+import dtt.a800s.ui.common.BoardRow
+import dtt.a800s.ui.common.BoardSwitch
 import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.common.Format
+import dtt.a800s.ui.common.SectionTitle
 import dtt.a800s.ui.common.SubScreen
 import dtt.a800s.ui.haptics.HapticChanges
 import dtt.a800s.ui.haptics.HapticEvent
@@ -58,11 +64,6 @@ import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.home.meterStroke
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.Txt
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.platform.LocalContext
-import dtt.a800s.ui.common.BoardRow
-import dtt.a800s.ui.common.BoardSwitch
-import dtt.a800s.ui.common.SectionTitle
 import dtt.a800s.update.AndroidAppSide
 import dtt.a800s.update.AppJob
 import dtt.a800s.update.AppTarget
@@ -156,7 +157,7 @@ fun UpdateScreen(vm: UpdateViewModel, onBack: () -> Unit) {
     val failed = job?.stage == CameraJob.Stage.FAILED || job?.stage == CameraJob.Stage.ROLLED_BACK
     val step = stepOf(job?.stage)
     HapticChanges(vm.ui, eventFor = ::updateHaptic)
-    SubScreen("Software update", onBack) {
+    SubScreen(tr("Software update"), onBack) {
         Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
             Column(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (busy) {
@@ -173,17 +174,17 @@ fun UpdateScreen(vm: UpdateViewModel, onBack: () -> Unit) {
                 val v = camRelease?.version
                 val headline = when (job?.stage) {
                     null -> when {
-                        tooOld != null -> "Update the camera another way"
-                        !ui.paired -> "No camera paired"
-                        r.cameraVersion != null -> "Camera up to date"
-                        else -> "Camera update"
+                        tooOld != null -> tr("Update the camera another way")
+                        !ui.paired -> tr("No camera paired")
+                        r.cameraVersion != null -> tr("Camera up to date")
+                        else -> tr("Camera update")
                     }
-                    CameraJob.Stage.DOWNLOADING -> "Downloading DTT Dashcam $v"
-                    CameraJob.Stage.DOWNLOADED -> if (tooOld != null) "Update the camera another way" else "DTT Dashcam $v is ready"
-                    CameraJob.Stage.UPLOADING -> "Sending to camera"
-                    CameraJob.Stage.READY -> "Ready to install"
-                    CameraJob.Stage.INSTALLING -> "Installing"
-                    CameraJob.Stage.RESTARTING -> "Restarting the camera"
+                    CameraJob.Stage.DOWNLOADING -> tr("Downloading DTT Dashcam {0}", v)
+                    CameraJob.Stage.DOWNLOADED -> if (tooOld != null) tr("Update the camera another way") else tr("DTT Dashcam {0} is ready", v)
+                    CameraJob.Stage.UPLOADING -> tr("Sending to camera")
+                    CameraJob.Stage.READY -> tr("Ready to install")
+                    CameraJob.Stage.INSTALLING -> tr("Installing")
+                    CameraJob.Stage.RESTARTING -> tr("Restarting the camera")
                     else -> UpdateWords.cameraResult(job).first
                 }
                 Txt(headline, style = Dt.style(28f, 500, width = 112, lineHeight = 1.2f), textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
@@ -197,18 +198,18 @@ fun UpdateScreen(vm: UpdateViewModel, onBack: () -> Unit) {
             val line = when {
                 tooOld != null -> UpdateWords.tooOld(tooOld.currentCounter, tooOld.minCounter)
                 job != null -> UpdateCards.cameraLine(job, r, p)
-                ui.paired && r.cameraVersion != null && !ui.cameraTakesUpdates && ui.connected -> "This camera's software doesn't take updates from the app."
+                ui.paired && r.cameraVersion != null && !ui.cameraTakesUpdates && ui.connected -> tr("This camera's software doesn't take updates from the app.")
                 else -> null
             }
             Progress(frac, if (job?.stage == CameraJob.Stage.INSTALLING) null else camRelease?.size, v = camRelease?.version, note = line)
             p.message?.let { Txt(it, style = BoardText.rowSub, color = s.error) }
             when (job?.stage) {
-                CameraJob.Stage.READY -> BigButton(if (ui.connected) "Install now" else "Install when connected", vm::installCamera, icon = BoardIcons.PhoneUpdate, enabled = ui.connected)
-                CameraJob.Stage.DONE, CameraJob.Stage.ROLLED_BACK, CameraJob.Stage.FAILED -> BigButton("OK", vm::dismissResult, tonal = true)
+                CameraJob.Stage.READY -> BigButton(if (ui.connected) tr("Install now") else tr("Install when connected"), vm::installCamera, icon = BoardIcons.PhoneUpdate, enabled = ui.connected)
+                CameraJob.Stage.DONE, CameraJob.Stage.ROLLED_BACK, CameraJob.Stage.FAILED -> BigButton(tr("OK"), vm::dismissResult, tonal = true)
                 else -> Unit
             }
             if (job != null && step > 0 && !failed) Steps(step, job)
-            val current = r.cameraVersion?.let { "On the camera: DTT Dashcam $it" + (r.cameraCounter?.let { c -> " · counter $c" } ?: "") }
+            val current = r.cameraVersion?.let { r.cameraCounter?.let { c -> tr("On the camera: DTT Dashcam {0} · counter {1}", it, c) } ?: tr("On the camera: DTT Dashcam {0}", it) }
             current?.let { Txt(it, style = BoardText.rowSub, color = s.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()) }
         }
         AppSection(ui, vm, onAllow = { context.startActivity(AndroidAppSide.unknownSourcesIntent(context)) })
@@ -219,19 +220,19 @@ fun UpdateScreen(vm: UpdateViewModel, onBack: () -> Unit) {
 @Composable
 private fun AppSection(ui: UpdateUi, vm: UpdateViewModel, onAllow: () -> Unit) {
     val r = ui.record
-    SectionTitle("This phone")
+    SectionTitle(tr("This phone"))
     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         vm.targets.forEachIndexed { i, t ->
             val job = r.apps.firstOrNull { it.release.packageName == t.packageName }
             val shape = groupShape(i, vm.targets.size)
-            val sub = job?.let { "${it.release.versionName} available · " + UpdateCards.appLine(it, ui.progress) }
-                ?: if (r.index != null) "Up to date" else null
+            val sub = job?.let { tr("{0} available", it.release.versionName) + " · " + UpdateCards.appLine(it, ui.progress) }
+                ?: if (r.index != null) tr("Up to date") else null
             BoardRow(
                 "${t.label} ${t.versionName}", shape, subtitle = sub,
                 trailing = {
                     when (job?.stage) {
-                        AppJob.Stage.NEEDS_PERMISSION -> androidx.compose.material3.FilledTonalButton(onClick = rememberHaptics().onClick(action = onAllow)) { Txt("Allow", style = BoardText.button) }
-                        AppJob.Stage.READY, AppJob.Stage.NEEDS_USER -> androidx.compose.material3.FilledTonalButton(onClick = rememberHaptics().onClick(action = vm::installApps)) { Txt("Install", style = BoardText.button) }
+                        AppJob.Stage.NEEDS_PERMISSION -> androidx.compose.material3.FilledTonalButton(onClick = rememberHaptics().onClick(action = onAllow)) { Txt(tr("Allow"), style = BoardText.button) }
+                        AppJob.Stage.READY, AppJob.Stage.NEEDS_USER -> androidx.compose.material3.FilledTonalButton(onClick = rememberHaptics().onClick(action = vm::installApps)) { Txt(tr("Install"), style = BoardText.button) }
                         else -> Unit
                     }
                 },
@@ -243,17 +244,17 @@ private fun AppSection(ui: UpdateUi, vm: UpdateViewModel, onAllow: () -> Unit) {
 @Composable
 private fun ReleaseSection(ui: UpdateUi, vm: UpdateViewModel) {
     val r = ui.record
-    SectionTitle("Releases")
+    SectionTitle(tr("Releases"))
     Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         BoardRow(
-            "Check for updates", RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 6.dp, bottomEnd = 6.dp),
+            tr("Check for updates"), RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 6.dp, bottomEnd = 6.dp),
             subtitle = listOfNotNull(UpdateCards.checkLine(r, ui.progress), ui.progress.note).joinToString("\n"),
-            onClick = vm::checkNow, onClickLabel = "Check now", enabled = !ui.progress.checking,
-            trailing = { Txt("Check now", style = BoardText.button, color = MaterialTheme.colorScheme.primary) },
+            onClick = vm::checkNow, onClickLabel = tr("Check now"), enabled = !ui.progress.checking,
+            trailing = { Txt(tr("Check now"), style = BoardText.button, color = MaterialTheme.colorScheme.primary) },
         )
         BoardRow(
-            "Download updates on mobile data", RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 22.dp, bottomEnd = 22.dp),
-            subtitle = if (r.allowMobileData) "Also on mobile data, unless Data Saver is on" else "Only on Wi-Fi and other unmetered networks",
+            tr("Download updates on mobile data"), RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 22.dp, bottomEnd = 22.dp),
+            subtitle = if (r.allowMobileData) tr("Also on mobile data, unless Data Saver is on") else tr("Only on Wi-Fi and other unmetered networks"),
             toggled = r.allowMobileData, onToggle = vm::setMobileData,
             trailing = { BoardSwitch(r.allowMobileData, null) },
         )
@@ -271,7 +272,7 @@ private fun Spinner(modifier: Modifier, color: Color) {
     val turn by rememberInfiniteTransition(label = "loader").animateFloat(
         0f, 360f, infiniteRepeatable(tween(6_400, easing = LinearEasing), RepeatMode.Restart), label = "turn",
     )
-    Box(modifier.semantics { contentDescription = "Working" }.rotate(turn).clip(BlobShapes.Cookie).background(color))
+    Box(modifier.semantics { contentDescription = tr("Working") }.rotate(turn).clip(BlobShapes.Cookie).background(color))
 }
 
 /** The big "3.6 of 6.2 MB" over the wavy bar while a transfer runs; the camera's percentage while it installs. */
@@ -284,8 +285,8 @@ private fun Progress(frac: Float?, size: Long?, v: String?, note: String?) {
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val big = if (size != null) String.format(LocalConfiguration.current.locales[0], "%.1f", frac * size / 1_000_000.0) else "${(frac * 100).toInt()}"
-            val small = if (size != null) "of ${Format.bytes(size)}" else "%"
+            val big = if (size != null) String.format(I18n.locale, "%.1f", frac * size / 1_000_000.0) else "${(frac * 100).toInt()}"
+            val small = if (size != null) tr("of {0}", Format.bytes(size)) else "%"
             Txt(big, style = Dt.style(56f, 750, width = 122, lineHeight = 1f, tracking = -0.01f, tabular = true), modifier = Modifier.alignByBaseline())
             Txt(small, style = Dt.style(16f, 600), color = s.onSurfaceVariant, modifier = Modifier.alignByBaseline())
         }
@@ -313,14 +314,14 @@ private fun Steps(current: Int, job: CameraJob) {
     val c = job.release
     data class Step(val title: String, val sub: String?, val subStyle: androidx.compose.ui.text.TextStyle? = null)
     val steps = listOf(
-        Step("Downloaded on your phone", "DTT Dashcam ${c.version} · ${Format.bytes(c.size)} · SHA-256 checked"),
+        Step(tr("Downloaded on your phone"), tr("DTT Dashcam {0} · {1} · SHA-256 checked", c.version, Format.bytes(c.size))),
         Step(
-            "Sent to the camera",
-            "the camera checks the signature · key ${c.releaseKeyId.take(4)}…${c.releaseKeyId.takeLast(4)} · counter ${c.counter}",
+            tr("Sent to the camera"),
+            tr("the camera checks the signature · key {0}…{1} · counter {2}", c.releaseKeyId.take(4), c.releaseKeyId.takeLast(4), c.counter),
             mono,
         ),
-        Step("Install", "when you tap Install now; the camera records until it restarts"),
-        Step("Restart and confirm", if (c.scope == "service") "only the camera's services restart" else "about a minute without recording; the old version comes back if the new one doesn't start"),
+        Step(tr("Install"), tr("when you tap Install now; the camera records until it restarts")),
+        Step(tr("Restart and confirm"), if (c.scope == "service") tr("only the camera's services restart") else tr("about a minute without recording; the old version comes back if the new one doesn't start")),
     )
     val line = s.outlineVariant
     Box(
@@ -348,7 +349,7 @@ private fun Steps(current: Int, job: CameraJob) {
                         if (done) Icon(BoardIcons.Check, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
                         else Txt("$n", style = Dt.style(13f, 700), color = fg)
                     }
-                    Column(Modifier.semantics(mergeDescendants = true) { stateDescription = if (done) "Done" else if (now) "In progress" else "Next" }) {
+                    Column(Modifier.semantics(mergeDescendants = true) { stateDescription = if (done) tr("Done") else if (now) tr("In progress") else tr("Next") }) {
                         Txt(step.title, style = Dt.style(15f, if (now) 700 else 500))
                         step.sub?.let { Txt(it, style = step.subStyle ?: BoardText.rowSub, color = s.onSurfaceVariant) }
                     }

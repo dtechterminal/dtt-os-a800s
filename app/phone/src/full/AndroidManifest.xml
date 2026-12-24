@@ -48,6 +48,8 @@
          SHA-256 and signing certificate. The user turns on "Install unknown apps" once. Only
          this flavour: the live package has no network and updates through this app. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Android 12+: after that one time, an update installs without a question. -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <!-- Report a problem (docs/DIAGNOSTICS.md) includes the "A800S live" package's log, which
          its LogProvider lends only to holders of this signature permission. -->
@@ -74,6 +76,14 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- A place from another app ("navigate", "open in maps"): Navigation plans the route to it
+                 on the phone's own map pack. The link is parsed by GeoLink and never logged. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="geo" />
             </intent-filter>
         </activity>
 

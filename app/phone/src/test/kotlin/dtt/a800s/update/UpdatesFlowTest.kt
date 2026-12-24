@@ -50,7 +50,7 @@ class UpdatesFlowTest {
         var allowed = true
         var onScreen = false
         val installed = mutableListOf<Pair<String, Long>>()
-        override fun targets() = listOf(AppTarget("full", "dtt.a800s", 1, "0.1.0", "DTT app"))
+        override fun targets() = listOf(AppTarget("full", "dtt.a800s", 1, "0.1.0", "DTT Dashcam app"))
         override fun inspect(apk: File) = facts(apk)
         override fun installedCert(packageName: String) = FakeGitHub.CERT_DEBUG
         override fun canInstall() = allowed

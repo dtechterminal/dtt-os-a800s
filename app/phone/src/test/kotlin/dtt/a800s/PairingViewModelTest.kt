@@ -249,6 +249,6 @@ class PairingViewModelTest {
         vm.submitCode("123456", rig.fake.passphrase)
         advanceTimeBy(200)
         val f = assertIs<PairStep.Failed>(vm.step.value)
-        assertTrue("Pair phone" in f.message)
+        assertTrue("Pair a phone" in f.message)
     }
 }

@@ -41,6 +41,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dtt.a800s.camera.logic.GpsLines
 import dtt.a800s.camera.logic.TrackGeo
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.haptics.rememberHaptics
 import kotlinx.coroutines.delay
@@ -118,7 +119,8 @@ private const val AREA = "dtt-area"
  * null for none. Read outside composition: its steps compose nothing and leave the camera alone.
  *
  * [area] is drawn over the content and leaves the camera alone too. [onTap] hears where the map was
- * tapped and how many metres a dp is there, to tell how exact a finger can be.
+ * tapped and how many metres a dp is there, to tell how exact a finger can be. [onLongPress] hears
+ * where a finger was held.
  */
 @Composable
 fun TrackMap(
@@ -131,6 +133,7 @@ fun TrackMap(
     moving: () -> Pair<Double, Double>? = { null },
     area: MapArea? = null,
     onTap: ((lat: Double, lon: Double, metresPerDp: Double) -> Unit)? = null,
+    onLongPress: ((lat: Double, lon: Double) -> Unit)? = null,
 ) {
     val env = LocalMapEnv.current
     val scheme = MaterialTheme.colorScheme
@@ -289,6 +292,17 @@ fun TrackMap(
         onDispose { m.removeOnMapClickListener(click) }
     }
 
+    val held by rememberUpdatedState(onLongPress)
+    if (onLongPress != null) DisposableEffect(map) {
+        val m = map ?: return@DisposableEffect onDispose {}
+        val hold = MapLibreMap.OnMapLongClickListener { at ->
+            held?.invoke(at.latitude, at.longitude)
+            true
+        }
+        m.addOnMapLongClickListener(hold)
+        onDispose { m.removeOnMapLongClickListener(hold) }
+    }
+
     val uri = LocalUriHandler.current
     val haptics = rememberHaptics()
     Box(modifier.semantics { this.contentDescription = contentDescription }.onSizeChanged { size = it }) {
@@ -302,7 +316,7 @@ fun TrackMap(
                 color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.align(Alignment.BottomEnd).padding(attributionPadding)
-                    .clickable(onClickLabel = "OpenStreetMap copyright") { haptics.perform(HapticEvent.Press); uri.openUri(MapBases.COPYRIGHT_URL) },
+                    .clickable(onClickLabel = tr("OpenStreetMap copyright")) { haptics.perform(HapticEvent.Press); uri.openUri(MapBases.COPYRIGHT_URL) },
             ) {
                 Text(
                     text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface,

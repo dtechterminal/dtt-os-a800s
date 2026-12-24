@@ -11,6 +11,7 @@ import dtt.a800s.car.CarInputs
 import dtt.a800s.car.CarModel
 import dtt.a800s.car.LinkView
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.i18n.tr
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -46,9 +47,9 @@ object RearMedia {
 
     /** At most the host's root-children limit (four in Android Auto), in this order. */
     fun tabs(limit: Int = 4): List<Tab> = listOf(
-        Tab(TAB_CAMERAS, "Cameras", grid = true),
-        Tab(TAB_EVENTS, "Events", grid = false),
-        Tab(TAB_STATUS, "Camera", grid = false),
+        Tab(TAB_CAMERAS, tr("Cameras"), grid = true),
+        Tab(TAB_EVENTS, tr("Events"), grid = false),
+        Tab(TAB_STATUS, tr("Camera"), grid = false),
     ).take(limit.coerceAtLeast(1))
 
     fun id(side: CameraSide): String = if (side == CameraSide.REAR) REAR_ID else FRONT_ID
@@ -73,7 +74,7 @@ object RearMedia {
     fun sideForQuery(query: String?): CameraSide =
         if (query?.contains("front", ignoreCase = true) == true) CameraSide.FRONT else CameraSide.REAR
 
-    fun title(side: CameraSide): String = if (side == CameraSide.REAR) "Rear camera" else "Front camera"
+    fun title(side: CameraSide): String = if (side == CameraSide.REAR) tr("Rear camera") else tr("Front camera")
 
     // ---- Cameras ----
 
@@ -86,22 +87,22 @@ object RearMedia {
 
     /** The grid tile's short line: "Live · Recording" (tiles truncate long text). */
     fun tileSubtitle(c: ConnectionState, s: CameraState?): String {
-        linkProblem(c)?.let { return if (CarModel.linkView(c) == LinkView.CONNECTING) "Connecting…" else "Not connected" }
-        return "Live · " + when (s?.recording?.state) {
-            RecordingState.RECORDING -> "Recording"
-            RecordingState.STOPPED -> "Not recording"
-            RecordingState.STARTING -> "Starting"
-            RecordingState.ERROR -> "Rec. error"
-            RecordingState.UNKNOWN, null -> "Connected"
+        linkProblem(c)?.let { return if (CarModel.linkView(c) == LinkView.CONNECTING) tr("Connecting…") else tr("Not connected") }
+        return when (s?.recording?.state) {
+            RecordingState.RECORDING -> tr("Live · Recording")
+            RecordingState.STOPPED -> tr("Live · Not recording")
+            RecordingState.STARTING -> tr("Live · Starting")
+            RecordingState.ERROR -> tr("Live · Rec. error")
+            RecordingState.UNKNOWN, null -> tr("Live · Connected")
         }
     }
 
     private fun linkProblem(c: ConnectionState): String? = when (CarModel.linkView(c)) {
         LinkView.CONNECTED -> null
-        LinkView.CONNECTING -> "Connecting to the camera…"
+        LinkView.CONNECTING -> tr("Connecting to the camera…")
         LinkView.NOT_REACHABLE -> CarModel.NOT_CONNECTED
-        LinkView.NOT_PAIRED -> "No camera paired · pair on your phone"
-        LinkView.PAIR_AGAIN -> "Pair again on your phone"
+        LinkView.NOT_PAIRED -> tr("No camera paired · pair on your phone")
+        LinkView.PAIR_AGAIN -> tr("Pair again on your phone")
     }
 
     // ---- Events ----
@@ -116,8 +117,8 @@ object RearMedia {
         val thumbPath: String?,
     )
 
-    const val TODAY = "Today"
-    const val EARLIER = "Earlier"
+    val TODAY: String get() = tr("Today")
+    val EARLIER: String get() = tr("Earlier")
 
     /**
      * Event and parking clips, newest first, as list items: "Impact · 0.9 g" or "Locked by you",
@@ -132,9 +133,9 @@ object RearMedia {
             .map { c ->
                 val marked = c.reason == "marked" || c.reason == "manual" || c.type == "MK"
                 val title = when {
-                    marked -> "Locked by you"
-                    c.category == ClipCategory.PARKING -> "Parking impact" + (c.gPeak?.let { " · ${CarModel.g(it)}" } ?: "")
-                    else -> "Impact" + (c.gPeak?.let { " · ${CarModel.g(it)}" } ?: "")
+                    marked -> tr("Locked by you")
+                    c.category == ClipCategory.PARKING -> c.gPeak?.let { tr("Parking impact · {0}", CarModel.g(it)) } ?: tr("Parking impact")
+                    else -> c.gPeak?.let { tr("Impact · {0}", CarModel.g(it)) } ?: tr("Impact")
                 }
                 val day = c.localTime.toLocalDate()
                 val time = c.localTime.toLocalTime().format(DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()))
@@ -152,9 +153,9 @@ object RearMedia {
 
     /** "near Airport" while driving, "parked at Home" after a drive (same day rule as Trips). */
     fun place(t: Instant, trips: List<Trips.Trip>): String? {
-        trips.firstOrNull { !t.isBefore(it.start) && !t.isAfter(it.end) }?.let { return "near ${it.to}" }
+        trips.firstOrNull { !t.isBefore(it.start) && !t.isAfter(it.end) }?.let { return tr("near {0}", it.to) }
         val before = trips.filter { !it.end.isAfter(t) }.maxByOrNull { it.end } ?: return null
-        return if (t.epochSecond - before.end.epochSecond <= PARKED_MAX_S) "parked at ${before.to}" else null
+        return if (t.epochSecond - before.end.epochSecond <= PARKED_MAX_S) tr("parked at {0}", before.to) else null
     }
 
     private const val PARKED_MAX_S = 24 * 3600L
@@ -163,7 +164,18 @@ object RearMedia {
 
     enum class Tone { RECORDING, HEAT, ACCENT }
 
-    enum class StatusLine(val title: String) { STORAGE("Storage"), HEAT("Heat"), GPS("GPS"), MIC("Mic"), POWER("Power") }
+    enum class StatusLine {
+        STORAGE, HEAT, GPS, MIC, POWER;
+
+        val title: String
+            get() = when (this) {
+                STORAGE -> tr("Storage")
+                HEAT -> tr("Heat")
+                GPS -> "GPS"
+                MIC -> tr("Mic")
+                POWER -> tr("Power")
+            }
+    }
 
     data class StatusItem(val line: StatusLine, val subtitle: String, val tone: Tone)
 
@@ -176,13 +188,13 @@ object RearMedia {
             StatusItem(StatusLine.STORAGE, st?.let(CarModel::storageText) ?: dash, Tone.ACCENT),
             StatusItem(StatusLine.HEAT, st?.let(CarModel::heatText) ?: dash, if (heatStep > 0) Tone.HEAT else Tone.ACCENT),
             StatusItem(StatusLine.GPS, st?.let(CarModel::gpsText) ?: dash, Tone.ACCENT),
-            StatusItem(StatusLine.MIC, if (mic == null) dash else if (mic) "On · sound is recorded" else "Muted", if (mic == true) Tone.RECORDING else Tone.ACCENT),
+            StatusItem(StatusLine.MIC, if (mic == null) dash else if (mic) tr("On · sound is recorded") else tr("Muted"), if (mic == true) Tone.RECORDING else Tone.ACCENT),
             StatusItem(StatusLine.POWER, st?.let(CarModel::powerText) ?: dash, Tone.ACCENT),
         )
     }
 
     /** Subtitle of a paused camera (its last picture stays, dimmed). */
-    const val PAUSED = "Paused"
+    val PAUSED: String get() = tr("Paused")
 
     // ---- Artwork shape ----
 
@@ -190,10 +202,17 @@ object RearMedia {
      * How a 16:9 camera frame fills Android Auto's square artwork (phone setting "Media card
      * picture"). The full width stays available in the live view (variant B).
      */
-    enum class Picture(val label: String) {
-        FIT("Fit 16:9"),
-        CROP_4_3("4:3 crop"),
-        SQUARE("Square fill");
+    enum class Picture {
+        FIT,
+        CROP_4_3,
+        SQUARE;
+
+        val label: String
+            get() = when (this) {
+                FIT -> tr("Fit 16:9")
+                CROP_4_3 -> tr("4:3 crop")
+                SQUARE -> tr("Square fill")
+            }
 
         companion object {
             val DEFAULT = CROP_4_3

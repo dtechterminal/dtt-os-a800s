@@ -8,6 +8,7 @@ import dtt.a800s.camera.perf.PerfResultDetail
 import dtt.a800s.camera.perf.PerfResultsPage
 import dtt.a800s.camera.perf.PerfState
 import dtt.a800s.camera.perf.TestSetup
+import dtt.a800s.i18n.tr
 import kotlinx.coroutines.flow.Flow
 import java.time.Instant
 
@@ -80,6 +81,48 @@ interface CameraRepository {
 
     /** `DELETE /api/v1/voice/pack`: the built-in English voice again. */
     suspend fun resetVoice(): VoiceStatus = notSupported("voice")
+
+    /** `GET /api/v1/start-picture` (§10.7, feature `start_picture`). */
+    suspend fun startPicture(): StartPicture = notSupported("start_picture")
+
+    /** `PUT /api/v1/start-picture`: a file from [dtt.a800s.camera.logic.StartPictureFile]. Throws `bad_picture`. */
+    suspend fun setStartPicture(file: ByteArray): StartPicture = notSupported("start_picture")
+
+    /** `DELETE /api/v1/start-picture`: the DTT OS start screen again. */
+    suspend fun resetStartPicture(): StartPicture = notSupported("start_picture")
+
+    /** `GET /api/v1/screen/language` (§10.8, feature `screen_language`): the camera's screens speak English and this pack. */
+    suspend fun screenLanguage(): ScreenLanguage = notSupported("screen_language")
+
+    /**
+     * `PUT /api/v1/screen/language`: replaces the pack; the setting `language` then shows it. Throws
+     * `bad_language_pack`, `language_pack_version`, `too_large`.
+     */
+    suspend fun setScreenLanguage(pack: ByteArray): ScreenLanguage = notSupported("screen_language")
+
+    // ---- Maps and the route (feature `nav`, API §20) ----
+
+    /** `GET /api/v1/nav`: the camera's packs, room, position, route and where the drive stands. */
+    suspend fun navStatus(): dtt.a800s.camera.nav.NavStatus = notSupported("nav")
+
+    /**
+     * Sends a pack file in chunks, going on where an earlier attempt stopped, then waits for the
+     * camera to check it; the last progress is `done`, and [dtt.a800s.camera.nav.NavSent] via [onSent] says how it
+     * ended. Throws `moving` (the car moves), `maps_full`, `no_space`, `sd_missing`.
+     */
+    fun navSendPack(file: java.io.File, onSent: (dtt.a800s.camera.nav.NavSent) -> Unit): Flow<TransferProgress> = notSupported("nav")
+
+    /** `DELETE /api/v1/nav/packs/{id}`. Throws `moving`. */
+    suspend fun navRemovePack(id: String): dtt.a800s.camera.nav.NavStatus = notSupported("nav")
+
+    /** `PUT /api/v1/nav/route`: guidance starts. Throws `bad_route`, `pack_missing`. */
+    suspend fun navSetRoute(route: ByteArray): dtt.a800s.camera.nav.NavStatus = notSupported("nav")
+
+    /** `DELETE /api/v1/nav/route`: guidance ends. */
+    suspend fun navClearRoute(): dtt.a800s.camera.nav.NavStatus = notSupported("nav")
+
+    /** `DELETE /api/v1/nav/addon`: guidance goes off and navigation leaves the camera; its maps stay on the card. */
+    suspend fun navRemoveAddon(): dtt.a800s.camera.nav.NavStatus = notSupported("nav")
 
     // ---- Speed cameras (feature `speedcams`) ----
 
@@ -312,11 +355,25 @@ object ErrorCodes {
     const val SESSION_LIMIT = "session_limit"
     const val SLOW_CLIENT = "slow_client"
     const val PROTECTED = "protected"
+    /** The owner keeps old event clips and their share of the card is full (API §9.1). */
+    const val EVENT_SPACE_FULL = "event_space_full"
     const val FILE_IN_USE = "file_in_use"
     const val INVALID_VALUE = "invalid_value"
     const val BUSY = "busy"
     /** The camera cannot install slot packages until its one-time SD-card setup (API §11 `armed`). */
     const val NOT_ARMED = "not_armed"
+    /** Maps are not written to the card while the car moves (API §20.2). */
+    const val MOVING = "moving"
+    /** The camera's maps folder is at its limit. */
+    const val MAPS_FULL = "maps_full"
+    const val NO_SPACE = "no_space"
+    const val SD_MISSING = "sd_missing"
+    /** The route's map is not on the camera. */
+    const val PACK_MISSING = "pack_missing"
+    const val BAD_ROUTE = "bad_route"
+    const val GUIDANCE_OFF = "guidance_off"
+    /** Navigation, an add-on, is not on the camera. */
+    const val ADDON_MISSING = "addon_missing"
     const val NOT_CONNECTED = "not_connected"
     /** The phone's storage is full (from this app, not the camera). */
     const val PHONE_FULL = "phone_full"
@@ -333,6 +390,12 @@ object ErrorCodes {
     const val REVOKED = "revoked"
     /** A voice pack the camera refused (API §10.6); `details.reason` says why. */
     const val BAD_VOICE_PACK = "bad_voice_pack"
+    /** A pack for the camera's screen it refused (API §10.8); `details.reason` says why. */
+    const val BAD_LANGUAGE_PACK = "bad_language_pack"
+    /** The pack is for another version of the camera's software. */
+    const val LANGUAGE_PACK_VERSION = "language_pack_version"
+    /** The setting `language` names one whose pack is not on the camera. */
+    const val LANGUAGE_PACK_MISSING = "language_pack_missing"
     /** A speed-camera list the camera refused; `details.reason` says why. */
     const val BAD_SPEEDCAMS = "bad_speedcams"
     const val TOO_LARGE = "too_large"
@@ -343,4 +406,4 @@ object ErrorCodes {
 }
 
 private fun notSupported(feature: String): Nothing =
-    throw CameraApiException(ErrorCodes.NOT_SUPPORTED, "$feature is not supported by this camera.", 501)
+    throw CameraApiException(ErrorCodes.NOT_SUPPORTED, tr("{0} is not supported by this camera.", feature), 501)

@@ -82,7 +82,9 @@ boot:
    the updater must be stopped after boot (on demand) and run after
    `ctl start updater`. The same for perfd (Performance): stopped after boot,
    then `ctl start perfd` (as camweb asks) gives a running perfd with
-   `/tmp/perfd.sock` 0660 root:dtt-ctl that answers `perfd ctl status`. The
+   `/tmp/perfd.sock` 0660 root:dtt-ctl that answers `perfd ctl status`.
+   Navigation is an add-on (navd/README.md): `ctl start navd` must answer
+   `not installed`. The
    shipping cardv exec has `--gps-mux`; QEMU has no GPS chip, so the mux must
    fall back (cardv keeps the UART) and leave no link or moved node. If the vendor image
    has `/customer/.dtt/voice/en.dttvoice`, camweb's startup log must name it as
@@ -110,6 +112,10 @@ boot:
    debug image must have written `boot-1` to `boot-3`. cardv is stopped before
    camweb's first start here: camweb must still start (20 s fallback), restart,
    and the updater and perfd must start on request, with cardv left stopped.
+
+With `DTT_EMU_NAVD=<os/out/navd>` in the environment, `verify` also puts that program where the
+updater puts the navigation add-on, and starts it: it must run as `navd`, on `/tmp/navd.sock` 0660
+navd:dtt-nav, which camweb and speedcam can write to and netd cannot.
 
 With `DTT_EMU_UPDATE=<file.dttpkg>` in the environment, `verify` also installs that slot package,
 the way an app update goes (first run on 22 Dec 2026: installed into slot B, booted on trial and confirmed).

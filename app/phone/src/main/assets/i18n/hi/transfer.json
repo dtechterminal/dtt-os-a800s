@@ -1,0 +1,18 @@
+{
+ "Clip downloads": "क्लिप डाउनलोड",
+ "Not saved: the connection to the camera dropped": "सेव नहीं हुआ: कैमरे से कनेक्शन टूट गया",
+ "Paused while the camera records": "कैमरा रिकॉर्ड कर रहा है, इसलिए रुका है",
+ "Progress while clips are saved from the camera, and the result.": "कैमरे से क्लिप सेव होने की प्रोग्रेस और नतीजा।",
+ "Save cancelled": "सेव करना रद्द किया गया",
+ "Save failed ({0})": "सेव नहीं हो सका ({0})",
+ "Saved {0} file to the gallery||Saved {0} files to the gallery": "{0} फ़ाइल गैलरी में सेव हुई||{0} फ़ाइलें गैलरी में सेव हुईं",
+ "Saved {0} file to the phone||Saved {0} files to the phone": "{0} फ़ाइल फ़ोन पर सेव हुई||{0} फ़ाइलें फ़ोन पर सेव हुईं",
+ "Saving clips": "क्लिप सेव हो रही हैं",
+ "Saving front": "फ़्रंट सेव हो रहा है",
+ "Saving in the background. You can leave the app: the notification shows the progress.": "बैकग्राउंड में सेव हो रहा है। आप ऐप से बाहर जा सकते हैं: प्रोग्रेस सूचना में दिखेगी।",
+ "Saving rear": "रियर सेव हो रहा है",
+ "Saving to the gallery": "गैलरी में सेव हो रहा है",
+ "Saving to the phone": "फ़ोन पर सेव हो रहा है",
+ "Starting…": "शुरू हो रहा है…",
+ "Waiting for the camera to come back": "कैमरे के लौटने का इंतज़ार"
+}

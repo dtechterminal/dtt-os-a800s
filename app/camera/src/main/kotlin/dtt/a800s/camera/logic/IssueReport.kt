@@ -1,5 +1,7 @@
 package dtt.a800s.camera.logic
 
+import dtt.a800s.i18n.trKey
+import dtt.a800s.i18n.trOf
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
@@ -7,10 +9,10 @@ import java.nio.charset.StandardCharsets
  * What a problem report is about. Each kind opens its own GitHub issue form,
  * `.github/ISSUE_TEMPLATE/<template>`, whose title prefix and labels these mirror.
  */
-enum class ReportKind(val wire: String, val template: String, val label: String, val title: String) {
-    CAMERA("camera", "camera.yml", "camera", "The camera"),
-    APP("app", "app.yml", "app", "The app"),
-    ANDROID_AUTO("android_auto", "android-auto.yml", "android-auto", "Android Auto"),
+enum class ReportKind(val wire: String, val template: String, val label: String, val title: String) { // title: English for GitHub, trOf() on the screen
+    CAMERA("camera", "camera.yml", "camera", trKey("The camera")),
+    APP("app", "app.yml", "app", trKey("The app")),
+    ANDROID_AUTO("android_auto", "android-auto.yml", "android-auto", trKey("Android Auto")),
 }
 
 /**

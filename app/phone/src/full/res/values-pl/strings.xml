@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="media_app_name">A800S tył</string>
+    <string name="widget_description">Stan kamery i przycisk Połącz</string>
+    <string name="widget_preview_storage">Pamięć</string>
+    <string name="widget_preview_heat">Temp. 52°</string>
+</resources>

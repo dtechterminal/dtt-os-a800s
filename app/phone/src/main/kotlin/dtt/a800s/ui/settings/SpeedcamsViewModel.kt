@@ -4,14 +4,16 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dtt.a800s.camera.SpeedcamSource
 import dtt.a800s.camera.logic.VoicePackRef
+import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trn
 import dtt.a800s.speedcam.CameraSpeedcams
-import dtt.a800s.speedcam.NetbusRefresher
 import dtt.a800s.speedcam.NetbusState
 import dtt.a800s.speedcam.RefreshOutcome
 import dtt.a800s.speedcam.SpeedcamPush
 import dtt.a800s.speedcam.SpeedcamVersion
 import dtt.a800s.speedcam.SpeedcamVoices
 import dtt.a800s.speedcam.Trigger
+import dtt.a800s.speedcam.WorldSpeedcams
 import dtt.a800s.ui.haptics.HapticEvent
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +50,8 @@ data class SpeedcamsUi(
     val otherSub: String = "",
     /** The alert voice row; null when the app carries no voice (the camera chimes). */
     val voice: AlertVoiceUi? = null,
+    /** Which countries the cameras are from; null draws India's rows alone. */
+    val countries: CountriesUi? = null,
 )
 
 /** Settings › Speed cameras › Alert voice: the owner's pick and what the camera has. */
@@ -71,37 +75,40 @@ object SpeedcamText {
     fun ui(
         s: NetbusState, checking: Boolean, cam: CameraSpeedcams, nowMs: Long, zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault(),
         carried: List<VoicePackRef> = emptyList(), voiceLanguage: String = SpeedcamVoices.DEFAULT,
+        /** The list this phone sends: netbus.in's, or the one of the chosen countries. */
+        version: String? = s.version,
     ): SpeedcamsUi {
         val n = NumberFormat.getIntegerInstance(locale)
         val have = s.version != null
         val parts = buildList {
-            add(if (have) "${n.format(s.count)} cameras" else "Not downloaded yet")
-            SpeedcamVersion.date(s.updated)?.let { add("updated ${it.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale))}") }
+            add(if (have) trn(s.count, "{1} camera", "{1} cameras", n.format(s.count)) else tr("Not downloaded yet"))
+            SpeedcamVersion.date(s.updated)?.let { add(tr("updated {0}", it.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale)))) }
             when {
-                checking -> add("checking…")
+                checking -> add(tr("checking…"))
                 s.lastError != null -> {
                     add(s.lastError)
-                    s.nextAttemptMs?.let { add("tries again ${moment(it, nowMs, zone, locale)}") }
+                    s.nextAttemptMs?.let { add(tr("tries again {0}", moment(it, nowMs, zone, locale))) }
                 }
-                s.lastCheckMs != null -> add("checked ${moment(s.lastCheckMs, nowMs, zone, locale)}")
-                else -> add("checked once a day on any network")
+                s.lastCheckMs != null -> add(tr("checked {0}", moment(s.lastCheckMs, nowMs, zone, locale)))
+                else -> add(tr("checked once a day on any network"))
             }
         }
         val camera = when {
-            !cam.connected -> "Shows when the camera is connected"
-            !cam.supported -> "This camera's software has no speed-camera alerts yet"
-            cam.sending -> "Sending to the camera…"
+            !cam.connected -> tr("Shows when the camera is connected")
+            !cam.supported -> tr("This camera's software has no speed-camera alerts yet")
+            cam.sending -> tr("Sending to the camera…")
             cam.error != null -> cam.error
-            !cam.read -> "Reading the camera…"
-            cam.status == null -> "Not synced yet"
-            else -> buildString {
-                append("${n.format(cam.status.count)} cameras")
+            !cam.read -> tr("Reading the camera…")
+            cam.status == null -> tr("Not synced yet")
+            else -> {
+                val count = trn(cam.status.count, "{1} camera", "{1} cameras", n.format(cam.status.count))
                 val fetched = cam.status.fetchedAt
-                when {
-                    cam.sentAtMs != null -> append(", synced ${moment(cam.sentAtMs, nowMs, zone, locale)}")
-                    fetched != null -> append(", list fetched ${moment(fetched.toEpochMilli(), nowMs, zone, locale)}")
+                val text = when {
+                    cam.sentAtMs != null -> tr("{0}, synced {1}", count, moment(cam.sentAtMs, nowMs, zone, locale))
+                    fetched != null -> tr("{0}, list fetched {1}", count, moment(fetched.toEpochMilli(), nowMs, zone, locale))
+                    else -> count
                 }
-                if (s.version != null && cam.status.version != s.version) append(" (an older list)")
+                if (version != null && cam.status.version != version) tr("{0} (an older list)", text) else text
             }
         }
         return SpeedcamsUi(
@@ -109,9 +116,12 @@ object SpeedcamText {
             camera = camera, cameraError = cam.error != null, cameraSupported = cam.supported,
             sources = s.sources.map { it.toSource() }.ifEmpty { DEFAULT_SOURCES },
             includeOther = s.includeOther,
-            otherSub = "OpenStreetMap traffic-surveillance cameras" +
-                (if (have && s.otherCount > 0) " (${n.format(s.otherCount)})" else "") +
-                if (s.includeOther) ". Sent to the camera; many don't enforce speed" else ". Not sent to the camera; many don't enforce speed",
+            otherSub = when {
+                have && s.otherCount > 0 && s.includeOther -> tr("OpenStreetMap traffic-surveillance cameras ({0}). Sent to the camera; many don't enforce speed", n.format(s.otherCount))
+                have && s.otherCount > 0 -> tr("OpenStreetMap traffic-surveillance cameras ({0}). Not sent to the camera; many don't enforce speed", n.format(s.otherCount))
+                s.includeOther -> tr("OpenStreetMap traffic-surveillance cameras. Sent to the camera; many don't enforce speed")
+                else -> tr("OpenStreetMap traffic-surveillance cameras. Not sent to the camera; many don't enforce speed")
+            },
             voice = voice(cam, carried, voiceLanguage),
         )
     }
@@ -121,12 +131,12 @@ object SpeedcamText {
         val chosen = SpeedcamVoices.pick(carried, language) ?: return null
         val active = cam.voice?.active
         val onCamera = when {
-            !cam.connected -> "The camera's voice shows when it is connected"
-            !cam.supported -> "This camera's software has no speed-camera alerts yet"
-            cam.voiceSending -> "Sending to the camera…"
-            cam.voice == null -> "Reading the camera…"
-            active == null -> "On the camera: none yet (it chimes)"
-            else -> "On the camera: ${active.label}"
+            !cam.connected -> tr("The camera's voice shows when it is connected")
+            !cam.supported -> tr("This camera's software has no speed-camera alerts yet")
+            cam.voiceSending -> tr("Sending to the camera…")
+            cam.voice == null -> tr("Reading the camera…")
+            active == null -> tr("On the camera: none yet (it chimes)")
+            else -> tr("On the camera: {0}", active.label)
         }
         val options = SpeedcamVoices.ordered(carried).map {
             AlertVoiceOption(it.language, it.label, SpeedcamVoices.englishLabel(it), selected = it.id == chosen.id)
@@ -140,9 +150,9 @@ object SpeedcamText {
         val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
         val time = t.toLocalTime().format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale))
         return when (t.toLocalDate()) {
-            today -> "today $time"
-            today.minusDays(1) -> "yesterday $time"
-            today.plusDays(1) -> "tomorrow $time"
+            today -> tr("today {0}", time)
+            today.minusDays(1) -> tr("yesterday {0}", time)
+            today.plusDays(1) -> tr("tomorrow {0}", time)
             else -> "${t.format(DateTimeFormatter.ofPattern("d MMM", locale))} $time"
         }
     }
@@ -155,20 +165,33 @@ object SpeedcamText {
 }
 
 class SpeedcamsViewModel(
-    private val refresher: NetbusRefresher,
+    private val world: WorldSpeedcams,
     private val push: SpeedcamPush,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
     private val tick = MutableStateFlow(0)
     private val carried = MutableStateFlow<List<VoicePackRef>>(emptyList())
 
+    private val refresher = world.netbus
+
+    private fun countries(checking: Boolean) = CountriesText.ui(world.chosen(), world.record.value, world.lists.state.value, checking, clock())
+
+    /** With the countries, and the credits of what is sent. */
+    private fun SpeedcamsUi.with(c: CountriesUi) = copy(countries = c, sources = c.sources.ifEmpty { if (c.india) sources else listOf(WorldSpeedcams.osmSource(null)) })
+
+    private val lists = combine(world.record, world.lists.state, world.lists.checking, world.current) { _, _, c, _ -> c }
+
     val ui: StateFlow<SpeedcamsUi> = combine(
         combine(refresher.state, refresher.checking, push.camera, tick) { s, c, cam, _ -> Triple(s, c, cam) },
         carried,
         push.voiceLanguage,
-    ) { (s, c, cam), packs, language ->
-        SpeedcamText.ui(s, c, cam, clock(), carried = packs, voiceLanguage = language)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SpeedcamText.ui(refresher.state.value, false, push.camera.value, clock()))
+        lists,
+    ) { (s, c, cam), packs, language, checking ->
+        SpeedcamText.ui(s, c, cam, clock(), carried = packs, voiceLanguage = language, version = world.current.value?.version).with(countries(checking))
+    }.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5_000),
+        SpeedcamText.ui(refresher.state.value, false, push.camera.value, clock(), version = world.current.value?.version).with(countries(false)),
+    )
 
     private val _outcomes = MutableSharedFlow<HapticEvent>(extraBufferCapacity = 1)
     /** How "Check now" ended, to be felt; the checks in the background are silent. */
@@ -185,13 +208,13 @@ class SpeedcamsViewModel(
 
     /** Send `other` cameras or not: the list is rebuilt on the phone (no download) and reaches the camera as any new list. */
     fun setIncludeOther(on: Boolean) {
-        viewModelScope.launch { refresher.setIncludeOther(on) }
+        viewModelScope.launch { world.setIncludeOther(on) }
     }
 
-    /** "Check now": netbus (at most once a minute), then the camera again. Never blocks the screen. */
+    /** "Check now": the lists (at most once a minute), then the camera again. Never blocks the screen. */
     fun checkNow() {
         viewModelScope.launch {
-            val r = refresher.refresh(Trigger.MANUAL)
+            val r = world.refresh(Trigger.MANUAL)
             when (r) {
                 is RefreshOutcome.Updated, RefreshOutcome.Unchanged -> _outcomes.tryEmit(HapticEvent.Success)
                 is RefreshOutcome.Failed -> _outcomes.tryEmit(HapticEvent.Error)

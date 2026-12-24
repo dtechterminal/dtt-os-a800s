@@ -1,0 +1,16 @@
+{
+ "No camera link": "Kamera bağlantısı yok",
+ "No clip {0}.": "Klip yok: {0}.",
+ "No device key from pairing to verify the clips with": "Klipleri doğrulamak için eşlemeden gelen cihaz anahtarı yok",
+ "No key for signed calls": "İmzalı istekler için anahtar yok",
+ "Only event and marked clips carry proof.": "Yalnızca olay klipleri ve işaretli klipler kanıt taşır.",
+ "Request signing failed ({0})": "İstek imzalanamadı ({0})",
+ "The camera did not answer in time": "Kamera zamanında yanıt vermedi",
+ "The camera did not finish checking the package": "Kamera paketi kontrol etmeyi bitirmedi",
+ "The camera link was closed": "Kamera bağlantısı kapatıldı",
+ "The camera refused the package": "Kamera paketi kabul etmedi",
+ "The download was stopped": "İndirme durduruldu",
+ "The package on the phone does not match its SHA-256": "Telefondaki paket SHA-256 değeriyle eşleşmiyor",
+ "The upload was stopped": "Gönderme durduruldu",
+ "Unknown pairing session": "Bilinmeyen eşleme oturumu"
+}

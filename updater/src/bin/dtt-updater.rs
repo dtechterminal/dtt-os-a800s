@@ -228,15 +228,21 @@ fn status_json(ctx: &mut Ctx) -> Result<serde_json::Value> {
     let mut u = ctx.updater();
     let (counter, floor, env, st) = u.counters()?;
     let bs = slots::BootStatus::read(&env, &u.cmdline);
+    let addons: serde_json::Map<_, _> = u
+        .addons()?
+        .into_iter()
+        .map(|(n, v)| (n, v.into()))
+        .collect();
     Ok(json!({"ok": true,
         "current": {"version": if st.version.is_empty() { u.release.version.clone() } else { st.version.clone() }, "counter": counter},
         "floor": floor, "armed": bs.armed, "running_slot": bs.running.letter(), "confirmed_slot": bs.confirmed.letter(),
-        "trial": bs.trial.map(|(s, n)| format!("{}{n}", s.letter())), "pending": st.pending, "code": st.last_error}))
+        "trial": bs.trial.map(|(s, n)| format!("{}{n}", s.letter())), "pending": st.pending, "addons": addons, "code": st.last_error}))
 }
 
 // ---------------------------------------------------------------------------
 // serve: one JSON request per line on the socket, for camweb (API.md §11).
 // {"op":"status"} | {"op":"verify","path":P} | {"op":"install","path":P} | {"op":"confirm"}
+// | {"op":"remove_addon","name":N}
 // install streams {"event":"progress",...} lines, then one result line.
 
 /// `idle_exit_s` > 0: exit 0 once no trial waits for confirmation and no request has come in
@@ -326,6 +332,10 @@ fn handle(ctx: &mut Ctx, stream: UnixStream) -> Result<()> {
             .updater()
             .confirm()
             .map(|d| json!({"ok": true, "confirmed": d})),
+        Some("remove_addon") => ctx
+            .updater()
+            .remove_addon(req["name"].as_str().unwrap_or(""))
+            .map(|()| json!({"ok": true})),
         Some(op @ ("verify" | "install")) => staged_path(ctx, req["path"].as_str()).and_then(|p| {
             let mut f = std::fs::File::open(&p)?;
             if op == "verify" {

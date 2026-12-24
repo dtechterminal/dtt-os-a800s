@@ -1,0 +1,21 @@
+{
+ "a diagnostics bundle is being made": "tanılama paketi hazırlanıyor",
+ "an event clip is being written": "bir olay klibi yazılıyor",
+ "critical": "kritik",
+ "hot": "sıcak",
+ "invalid settings; nothing was applied": "geçersiz ayarlar; hiçbiri uygulanmadı",
+ "live view is off while the camera is hot": "kamera sıcakken canlı görüntü kapalıdır",
+ "no SD card": "SD kart yok",
+ "no SD card to stage the package": "paketin hazırlanacağı bir SD kart yok",
+ "no rear camera": "arka kamera yok",
+ "normal": "normal",
+ "the camera is pairing a phone": "kamera bir telefonu eşliyor",
+ "the camera is too hot": "kamera çok sıcak",
+ "the clip is still being recorded": "klip hâlâ kaydediliyor",
+ "the file is still being recorded": "dosya hâlâ kaydediliyor",
+ "the recorder needs the SD card": "kayıt için SD kart gerekiyor",
+ "the updater does not answer": "güncelleyici yanıt vermiyor",
+ "the updater is busy": "güncelleyici meşgul",
+ "two live viewers already": "canlı görüntüyü zaten iki cihaz izliyor",
+ "warm": "ılık"
+}

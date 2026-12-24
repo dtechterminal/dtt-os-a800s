@@ -96,7 +96,7 @@ class AndroidReportSource(
                 liveLog = live,
                 logcat = logcat(),
                 exits = ExitReasons.read(context, 10).joinToString("\n") {
-                    "${Instant.ofEpochMilli(it.atMs)} ${it.label} (reason ${it.reason}) ${it.description.orEmpty()} pss ${it.pssKb} kB ${it.processName.orEmpty()}".trim()
+                    "${Instant.ofEpochMilli(it.atMs)} ${ExitReasons.name(it.reason)} (reason ${it.reason}) ${it.description.orEmpty()} pss ${it.pssKb} kB ${it.processName.orEmpty()}".trim()
                 }.ifEmpty { null },
                 device = device(),
                 camera = camera,

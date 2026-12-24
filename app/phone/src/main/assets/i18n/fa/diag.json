@@ -1,0 +1,21 @@
+{
+ "A permission changed": "یک مجوز تغییر کرد",
+ "A process it needs ended": "فرایندی که لازم داشت پایان یافت",
+ "Crashed": "برنامه از کار افتاد",
+ "Crashed (native code)": "برنامه از کار افتاد (کد native)",
+ "Ended by the system": "سیستم آن را بست",
+ "Ended while frozen": "در حالت مسدود بسته شد",
+ "Failed to start": "اجرا نشد",
+ "Not responding (ANR)": "پاسخ نمی‌داد (ANR)",
+ "Over Android's memory limit for the app": "بیش از حد مجاز Android حافظه مصرف کرد",
+ "Reason {0}": "دلیل {0}",
+ "Stopped by a signal": "با یک سیگنال متوقف شد",
+ "Stopped by you (Force stop)": "شما متوقف کردید (توقف اجباری)",
+ "Stopped by you (task manager)": "شما متوقف کردید (مدیریت برنامه‌ها)",
+ "The app closed itself": "برنامه خودش بسته شد",
+ "The app was disabled": "برنامه غیرفعال شد",
+ "The app was updated": "برنامه به‌روزرسانی شد",
+ "The phone ran low on memory": "حافظهٔ گوشی کم شد",
+ "The system saw unusual resource use": "سیستم مصرف غیرعادی منابع تشخیص داد",
+ "Used too much of the phone's resources": "بیش از حد از منابع گوشی استفاده کرد"
+}

@@ -11,6 +11,7 @@ import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.layout.AlignmentLine
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.ExperimentalTextApi
@@ -25,6 +26,8 @@ import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import dtt.a800s.R
+import dtt.a800s.i18n.I18n
+import dtt.a800s.ui.common.hasRightToLeft
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
@@ -131,9 +134,32 @@ fun Txt(
     overflow: TextOverflow = TextOverflow.Clip,
     textAlign: TextAlign? = null,
 ) {
+    val rtl = I18n.rightToLeft
     Text(
         text, modifier.cssLineBox(style), color = if (color == Color.Unspecified) LocalContentColor.current else color,
-        style = style, maxLines = maxLines, overflow = overflow, textAlign = textAlign,
+        style = if (rtl) style.rightToLeft(text) else style, maxLines = maxLines, overflow = overflow,
+        // "Start" follows the text's own direction; in a right-to-left layout names and numbers stay with the rest.
+        textAlign = if (rtl && (textAlign == null || textAlign == TextAlign.Start)) TextAlign.Right else textAlign,
+    )
+}
+
+/**
+ * [text] in a right-to-left language. A sentence runs right to left also when it begins with a
+ * Latin name; a text of only names, numbers or times ("12:30 – 12:45", "482 913") keeps its order.
+ * No tracking on joined letters: it would pull them apart.
+ */
+private fun TextStyle.rightToLeft(text: String): TextStyle =
+    if (hasRightToLeft(text)) copy(textDirection = TextDirection.Rtl, letterSpacing = 0.em) else copy(textDirection = TextDirection.Ltr)
+
+/** The type scale for a right-to-left language, for the Material components that set their own text. */
+internal fun Typography.rightToLeft(): Typography {
+    fun TextStyle.rtl() = copy(textDirection = TextDirection.Rtl, letterSpacing = 0.em)
+    return copy(
+        displayLarge = displayLarge.rtl(), displayMedium = displayMedium.rtl(), displaySmall = displaySmall.rtl(),
+        headlineLarge = headlineLarge.rtl(), headlineMedium = headlineMedium.rtl(), headlineSmall = headlineSmall.rtl(),
+        titleLarge = titleLarge.rtl(), titleMedium = titleMedium.rtl(), titleSmall = titleSmall.rtl(),
+        bodyLarge = bodyLarge.rtl(), bodyMedium = bodyMedium.rtl(), bodySmall = bodySmall.rtl(),
+        labelLarge = labelLarge.rtl(), labelMedium = labelMedium.rtl(), labelSmall = labelSmall.rtl(),
     )
 }
 

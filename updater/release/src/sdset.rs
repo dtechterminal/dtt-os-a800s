@@ -45,6 +45,7 @@ pub fn prepare(
         counter: spec.counter,
         created_at: spec.created_at.into(),
         release_key_id: sdset::key_id(spec.public_key),
+        install: sdset::InstallOptions::tested(),
         slot: entry("slot.img", slot),
         misc: misc
             .iter()

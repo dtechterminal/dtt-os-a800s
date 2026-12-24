@@ -9,6 +9,10 @@
 //! installed again. A release that only adds features keeps `min_counter` lower,
 //! and the old slot stays a valid fallback.
 //!
+//! An add-on package ([`Updater::is_addon`]) is not a release: it belongs to one, and is
+//! accepted only while exactly that release runs. So an add-on is as old or as new as the
+//! firmware, an old one cannot be brought back, and it changes neither counter nor floor.
+//!
 //! Power-cut safety, slot install: write the inactive slot → read it back and
 //! hash it → save `pending` → one environment write arms the trial. A cut before
 //! the environment write changes nothing that boots. Service install: write
@@ -115,13 +119,24 @@ impl Updater<'_> {
             );
         }
         let (current, floor, env, st) = self.counters()?;
-        if m.counter <= current {
+        let addon = self.is_addon(m)?;
+        if addon {
+            if m.counter != self.release.counter || m.version != self.release.version {
+                return err(
+                    Code::WrongRelease,
+                    format!(
+                        "the add-on is for {} ({}), the camera runs {} ({})",
+                        m.version, m.counter, self.release.version, self.release.counter
+                    ),
+                );
+            }
+        } else if m.counter <= current {
             return err(
                 Code::Rollback,
                 format!("counter {} is not above the installed {current}", m.counter),
             );
         }
-        if m.counter < floor {
+        if !addon && m.counter < floor {
             return err(
                 Code::Rollback,
                 format!("counter {} is below the floor {floor}", m.counter),
@@ -154,6 +169,56 @@ impl Updater<'_> {
         })
     }
 
+    /// Whether `m` is an add-on's package; one that mixes add-ons with anything else is refused.
+    pub fn is_addon(&self, m: &Manifest) -> Result<bool> {
+        let n = m
+            .components
+            .iter()
+            .filter(|c| self.layout.pkg.addons.contains(&c.name))
+            .count();
+        if n > 0 && n != m.components.len() {
+            return err(Code::BadManifest, "an add-on comes in a package of its own");
+        }
+        Ok(n > 0)
+    }
+
+    /// The installed add-ons and the version of each.
+    pub fn addons(&mut self) -> Result<Vec<(String, String)>> {
+        let slot = self.boot_status()?.running;
+        let st = self.state.load()?;
+        Ok(self
+            .layout
+            .pkg
+            .addons
+            .iter()
+            .filter(|a| self.pkg_bin_dir(slot).join(a).is_file())
+            .map(|a| {
+                let v = st.services.get(a).map(|r| r.version.clone());
+                (a.clone(), v.unwrap_or_default())
+            })
+            .collect())
+    }
+
+    /// Stops and removes an add-on; one that is not there is no error.
+    pub fn remove_addon(&mut self, name: &str) -> Result<()> {
+        if !self.layout.pkg.addons.iter().any(|a| a == name) {
+            return err(Code::BadManifest, format!("no such add-on: {name:?}"));
+        }
+        let slot = self.boot_status()?.running;
+        let dir = self.pkg_bin_dir(slot);
+        match std::fs::remove_file(dir.join(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+        sync_dir(&dir);
+        self.services.stop(name)?;
+        let mut st = self.state.load()?;
+        if st.services.remove(name).is_some() {
+            self.state.save(&st)?;
+        }
+        Ok(())
+    }
+
     fn check_components(&self, m: &Manifest, status: &BootStatus) -> Result<()> {
         let has_slot = m.components.iter().any(|c| c.name == SLOT_COMPONENT);
         if has_slot && m.components.len() != 1 {
@@ -177,7 +242,9 @@ impl Updater<'_> {
                         format!("slot image {} > {} bytes", c.size_bytes, target.max_bytes),
                     );
                 }
-            } else if self.layout.pkg.components.contains(&c.name) {
+            } else if self.layout.pkg.components.contains(&c.name)
+                || self.layout.pkg.addons.contains(&c.name)
+            {
                 if c.scope != Scope::Service {
                     return err(
                         Code::BadManifest,
@@ -288,6 +355,10 @@ impl Updater<'_> {
             self.install_service(&c.name, &content, &m, status.running)?;
             restarted.push(c.name.clone());
         }
+        if self.is_addon(&m)? {
+            progress("idle", 100);
+            return Ok(Outcome::Restarted(restarted));
+        }
         let mut st = self.state.load()?;
         st.counter = st.counter.max(m.counter);
         st.floor = st.floor.max(m.min_counter);
@@ -352,12 +423,17 @@ impl Updater<'_> {
         let path = dir.join(name);
         let new = dir.join(format!("{name}.new"));
         let prev = dir.join(format!("{name}.prev"));
-        {
+        let written = (|| -> Result<()> {
             let mut f = std::fs::File::create(&new)?;
             f.write_all(content)?;
             f.sync_all()?;
+            set_executable(&new)
+        })();
+        if let Err(e) = written {
+            // A full /data: nothing of the attempt stays on it.
+            let _ = std::fs::remove_file(&new);
+            return Err(e);
         }
-        set_executable(&new)?;
         let had_override = path.exists();
         if had_override {
             std::fs::rename(&path, &prev)?;
@@ -389,7 +465,12 @@ impl Updater<'_> {
             std::fs::remove_file(&path)?;
         }
         sync_dir(&dir);
-        self.services.restart(name)?;
+        if had_override || !self.layout.pkg.addons.iter().any(|a| a == name) {
+            self.services.restart(name)?;
+        } else {
+            // An add-on that never worked leaves nothing to run.
+            self.services.stop(name)?;
+        }
         let mut st = self.state.load()?;
         st.last_error = Some(Code::Unhealthy.as_str().into());
         self.state.save(&st)?;

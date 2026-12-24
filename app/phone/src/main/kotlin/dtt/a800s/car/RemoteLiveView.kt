@@ -6,6 +6,9 @@ import android.os.ParcelFileDescriptor
 import androidx.core.net.toUri
 import dtt.a800s.camera.CameraSide
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.I18n
+import dtt.a800s.i18n.Languages
+import dtt.a800s.i18n.tr
 import dtt.a800s.live.LiveFrameSink
 import java.io.DataInputStream
 import kotlinx.coroutines.CancellationException
@@ -44,6 +47,10 @@ class RemoteLiveView(private val context: Context) {
      * Independent of the live stream: reconnects and camera switches leave it as it is.
      */
     val overlay: StateFlow<LiveWire.Rec.Overlay?> = _overlay.asStateFlow()
+
+    private val _language = MutableStateFlow(I18n.lang)
+    /** The full app's language: this package shows its words in the same one ([LiveWire.LANGUAGE]). */
+    val language: StateFlow<String> = _language.asStateFlow()
 
     fun switchSide() {
         side.value = if (side.value == CameraSide.FRONT) CameraSide.REAR else CameraSide.FRONT
@@ -89,6 +96,7 @@ class RemoteLiveView(private val context: Context) {
         var failures = 0
         while (true) {
             var got = false
+            useLanguage()
             read(LiveWire.SESSION_PATH) { r ->
                 when (r) {
                     LiveWire.Rec.Ping -> Unit
@@ -101,6 +109,19 @@ class RemoteLiveView(private val context: Context) {
             if (got) failures = 0
             delay(BridgeRetry.delayMs(failures))
             failures++
+        }
+    }
+
+    /** Takes over the full app's language. An older full app doesn't say: the words stay as they are. */
+    private suspend fun useLanguage() = withContext(Dispatchers.IO) {
+        try {
+            val lang = context.contentResolver.call("content://${LiveWire.AUTHORITY}".toUri(), LiveWire.LANGUAGE, null, null)?.getString(LiveWire.TEXT)
+            if (lang != null) {
+                Languages.use(context.assets, I18n.match(lang))
+                _language.value = I18n.lang
+            }
+        } catch (e: Exception) {
+            AppLog.w(TAG, "language: $e")
         }
     }
 
@@ -194,8 +215,8 @@ class RemoteLiveView(private val context: Context) {
 
         private const val TAG = "DttLiveRemote"
         /** The full app isn't installed, was force-stopped, or is restarting. */
-        const val UNREACHABLE = "Open the A800S app on your phone"
+        val UNREACHABLE: String get() = tr("Open the A800S app on your phone")
         /** Installed from different builds (another signing key). */
-        const val MISMATCH = "Install both A800S apps from the same release"
+        val MISMATCH: String get() = tr("Install both A800S apps from the same release")
     }
 }

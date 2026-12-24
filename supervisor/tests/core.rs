@@ -1085,6 +1085,32 @@ fn on_demand_services_start_only_when_asked_and_may_exit_when_idle() {
     assert_eq!(spawned(&sp).iter().filter(|n| **n == "updater").count(), 2);
 }
 
+/// An add-on (`pkg_override`, no program in the image) that is not installed: the asker hears it,
+/// and nothing counts as a failure or keeps being tried.
+#[test]
+fn an_add_on_that_is_not_installed_says_so() {
+    let dir = std::env::temp_dir().join(format!("dtt-sup-addon-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("a/bin")).unwrap();
+    let conf = CONF.replace(
+        "critical_down_reset_s = 300",
+        &format!(
+            "critical_down_reset_s = 300\npkg_dir = \"{}\"",
+            dir.display()
+        ),
+    ) + "\n[[service]]\nname = \"navd\"\nexec = [\"/usr/bin/navd\"]\non_demand = true\npkg_override = true\n";
+    let mut s = Supervisor::new(Config::parse(&conf).unwrap(), "a", 0);
+    let (mut sp, mut sys) = (FakeSpawner::default(), FakeSystem::default());
+    let mut start = |s: &mut Supervisor| {
+        let r = s.request(r#"{"op":"start","name":"navd"}"#, 0, &mut sp, &mut sys);
+        format!("{r:?}")
+    };
+    assert!(start(&mut s).contains("not installed"));
+    assert_eq!(state(&s, "navd"), State::Stopped);
+    std::fs::write(dir.join("a/bin/navd"), b"x").unwrap();
+    assert!(!start(&mut s).contains("not installed"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn boot_if_file_starts_an_on_demand_service_at_boot() {
     // A slot install waits for its trial boot: the updater must run to confirm it.
@@ -1435,7 +1461,7 @@ fn speedcamd_runs_unprivileged_in_both_boot_types() {
         .unwrap();
     assert!(switch.status.success());
     let switch = String::from_utf8(switch.stdout).unwrap();
-    let groups = ["gps", "cardv-ctl", "dtt-audio"];
+    let groups = ["gps", "cardv-ctl", "dtt-audio", "dtt-nav"];
     for (file, args, after) in [
         (&text, &["run"][..], "cardv"),
         (&switch, &["run", "--audio", "recorderd"][..], "recorderd"),

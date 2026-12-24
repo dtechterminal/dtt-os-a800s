@@ -64,6 +64,7 @@ import dtt.a800s.camera.WifiMode
 import dtt.a800s.camera.WifiStatus
 import dtt.a800s.camera.logic.Fmp4Index
 import dtt.a800s.camera.logic.GpsLines
+import dtt.a800s.i18n.tr
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
@@ -115,18 +116,6 @@ import uniffi.dtt_core.VoiceStatus as CoreVoiceStatus
  */
 object CoreMapping {
 
-    /**
-     * What this repository implements with the dtt-core client. Hello is filtered to it, so a
-     * feature missing here hides its screens and sync on the real build even when the camera
-     * offers it (A46: `speedcams` was missing, so no list or alert voice ever reached the camera).
-     */
-    val IMPLEMENTED: Set<Feature> = setOf(
-        Feature.EVENTS, Feature.STILL, Feature.LIVE, Feature.FILES, Feature.GPS, Feature.THUMBS, Feature.MOMENTS,
-        Feature.NOT_EVENT, Feature.INCIDENT, Feature.SETTINGS, Feature.ACTIONS, Feature.TIME, Feature.UPDATE,
-        Feature.CLIENTS, Feature.NETWORK, Feature.PERFORMANCE, Feature.SPEEDCAMS, Feature.DIAGNOSTICS,
-        Feature.CLIP_INDEX,
-    )
-
     /** Events-socket close codes (API §5.1). */
     const val CLOSE_REVOKED = 4002
 
@@ -140,7 +129,7 @@ object CoreMapping {
         is java.io.IOException -> CameraApiException(ErrorCodes.IO_ERROR, t.message ?: t.javaClass.simpleName)
         // A call that raced bind(): the client it used was closed (UniFFI's "already been destroyed").
         is IllegalStateException -> if (t.message?.endsWith("has already been destroyed") == true) {
-            CameraApiException(ErrorCodes.NOT_CONNECTED, "The camera link was closed")
+            CameraApiException(ErrorCodes.NOT_CONNECTED, tr("The camera link was closed"))
         } else {
             throw t
         }
@@ -150,13 +139,13 @@ object CoreMapping {
     fun error(e: DttException): CameraApiException = when (e) {
         is DttException.Api -> CameraApiException(e.code, e.detail, e.status.toInt(), e.retryAfterS?.toInt())
         is DttException.Pairing -> CameraApiException(e.code, e.detail)
-        is DttException.Auth -> CameraApiException(e.code, "Request signing failed (${e.code})", 401)
-        is DttException.NotPaired -> CameraApiException(ErrorCodes.AUTH_REQUIRED, "No key for signed calls")
+        is DttException.Auth -> CameraApiException(e.code, tr("Request signing failed ({0})", e.code), 401)
+        is DttException.NotPaired -> CameraApiException(ErrorCodes.AUTH_REQUIRED, tr("No key for signed calls"))
         is DttException.Transport -> CameraApiException(ErrorCodes.NOT_CONNECTED, e.detail)
-        is DttException.Timeout -> CameraApiException(ErrorCodes.NOT_CONNECTED, "The camera did not answer in time")
+        is DttException.Timeout -> CameraApiException(ErrorCodes.NOT_CONNECTED, tr("The camera did not answer in time"))
         // 4002: this phone's key was revoked (unpaired here or from another client); reconnecting cannot help.
         is DttException.Closed -> if (e.code.toInt() == CLOSE_REVOKED) {
-            CameraApiException(ErrorCodes.REVOKED, "This phone was unpaired from the camera", 401)
+            CameraApiException(ErrorCodes.REVOKED, tr("This phone was unpaired from the camera"), 401)
         } else {
             CameraApiException(ErrorCodes.NOT_CONNECTED, "Closed (${e.code}) ${e.reason}".trim())
         }
@@ -192,7 +181,7 @@ object CoreMapping {
                 it.codeExpiresInS?.toInt(), it.attemptsLeft?.toInt(), it.approval,
             )
         } ?: PairingWindow(PairingWindowState.UNKNOWN),
-        features = Feature.parse(h.features) intersect IMPLEMENTED,
+        features = Feature.parse(h.features),
     )
 
     fun bundle(o: CorePairingOutcome): PairingBundle = PairingBundle(
@@ -418,7 +407,7 @@ object CoreMapping {
     fun summary(s: List<CoreFolderSummary>): List<FilesSummary> = s.mapNotNull { f ->
         val cat = ClipCategory.fromWire(f.category) ?: return@mapNotNull null
         val cam = CameraSide.fromWire(f.camera) ?: return@mapNotNull null
-        FilesSummary(cat, cam, f.count.toInt(), f.bytes.toLong())
+        FilesSummary(cat, cam, f.count.toInt(), f.bytes.toLong(), f.lowBytes.toLong())
     }
 
     private fun itemErrors(m: Map<String, ItemError>): Map<String, ApiError> = m.mapValues { (_, e) -> ApiError(e.code, e.message) }

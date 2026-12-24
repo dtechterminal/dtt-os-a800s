@@ -18,6 +18,7 @@ import androidx.core.content.IntentCompat
 import dtt.a800s.BuildConfig
 import dtt.a800s.DttApp
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.tr
 import java.io.File
 import java.security.MessageDigest
 
@@ -29,10 +30,10 @@ class AndroidAppSide(private val context: Context) : AppSide {
     private val pm = context.packageManager
 
     override fun targets(): List<AppTarget> = buildList {
-        add(AppTarget(BuildConfig.FLAVOR, context.packageName, BuildConfig.VERSION_CODE.toLong(), BuildConfig.VERSION_NAME, "DTT app"))
+        add(AppTarget(BuildConfig.FLAVOR, context.packageName, BuildConfig.VERSION_CODE.toLong(), BuildConfig.VERSION_NAME, tr("DTT Dashcam app")))
         if (BuildConfig.FLAVOR == "full") {
             val live = context.packageName + ".live"
-            installed(live)?.let { add(AppTarget("live", live, it.longVersionCode, it.versionName.orEmpty(), "A800S live")) }
+            installed(live)?.let { add(AppTarget("live", live, it.longVersionCode, it.versionName.orEmpty(), tr("A800S live"))) }
         }
     }
 
@@ -68,9 +69,10 @@ class AndroidAppSide(private val context: Context) : AppSide {
     }
 
     /**
-     * A PackageInstaller session for [release]'s package. Android asks the user every time: it
-     * honours `USER_ACTION_NOT_REQUIRED` (12+) only for an app that also declares
-     * UPDATE_PACKAGES_WITHOUT_USER_ACTION, which this app does not.
+     * A PackageInstaller session for [release]'s package. Android 12+ installs it without
+     * asking (`USER_ACTION_NOT_REQUIRED` and the permission UPDATE_PACKAGES_WITHOUT_USER_ACTION)
+     * when it is this app itself or a package this app installed before; it may still ask, and
+     * older versions always do.
      */
     override fun install(apk: File, release: AppRelease) {
         val installer = pm.packageInstaller

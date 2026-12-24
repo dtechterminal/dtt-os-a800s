@@ -17,6 +17,7 @@
 //!   ([`ApiClient::download_range_to_file`]) also when none come.
 
 mod live;
+mod nav;
 mod net;
 mod types;
 
@@ -41,6 +42,10 @@ use ureq::unversioned::transport::{
 };
 
 pub use live::{LiveReader, LiveStream};
+pub use nav::{
+    NAV_CHUNK_BYTES, NavGuidance, NavPack, NavPosition, NavRoute, NavStatus, NavUpload,
+    NavUploadOutcome, nav_pack_header,
+};
 pub use net::SocketCloser;
 pub use types::{
     ActionResult, CameraAction, ClientInfo, ClipEntry, Confirmation, DeleteResult, DownloadInfo,
@@ -50,7 +55,7 @@ pub use types::{
     Settings, Still, Thumbnail, TimeSet, TransferProgress, UpdateCurrent, UpdateStaged,
     UpdateStatus, UpdateUploadOutcome, UploadProgress,
 };
-pub use types::{ActiveVoicePack, BuiltinVoicePack, VoiceStatus};
+pub use types::{ActiveVoicePack, BuiltinVoicePack, ScreenLanguage, StartPicture, VoiceStatus};
 pub use types::{SpeedcamSource, SpeedcamStatus, SpeedcamVoicePack, SpeedcamVoiceStatus};
 
 /// Live-view framing constants and the frame decoder (§7).
@@ -1846,6 +1851,17 @@ impl ApiClient {
         size: Option<u64>,
         chunk: &[u8],
     ) -> Result<u64, ClientError> {
+        self.upload_package_chunk(sha256, offset, size, chunk, false)
+    }
+
+    fn upload_package_chunk(
+        &self,
+        sha256: &str,
+        offset: u64,
+        size: Option<u64>,
+        chunk: &[u8],
+        addon: bool,
+    ) -> Result<u64, ClientError> {
         if !is_lower_hex(sha256, 64) {
             return Err(ClientError::InvalidInput(
                 "sha256 must be 64 lowercase hex".into(),
@@ -1857,6 +1873,9 @@ impl ApiClient {
         let mut q = vec![("offset", offset.to_string())];
         if let Some(s) = size {
             q.push(("size", s.to_string()));
+        }
+        if addon {
+            q.push(("addon", "1".into()));
         }
         let mut r = Req::new("PUT", api_path(&["update", "package", sha256]));
         r.query = query_of(&q);
@@ -1888,12 +1907,32 @@ impl ApiClient {
         self.upload_update_file_within(path, UPDATE_BUSY_WAIT, progress)
     }
 
+    /// [`Self::upload_update_file`] for an add-on's package (`?addon=1`), which a camera takes
+    /// even when it cannot install updates over Wi-Fi.
+    pub fn upload_addon_file(
+        &self,
+        path: &Path,
+        progress: &mut dyn FnMut(&TransferProgress) -> bool,
+    ) -> Result<UpdateUploadOutcome, ClientError> {
+        self.upload_package_file(path, UPDATE_BUSY_WAIT, true, progress)
+    }
+
     /// [`Self::upload_update_file`] with another limit for a `busy` camera (tests).
     #[doc(hidden)]
     pub fn upload_update_file_within(
         &self,
         path: &Path,
         busy_wait: Duration,
+        progress: &mut dyn FnMut(&TransferProgress) -> bool,
+    ) -> Result<UpdateUploadOutcome, ClientError> {
+        self.upload_package_file(path, busy_wait, false, progress)
+    }
+
+    fn upload_package_file(
+        &self,
+        path: &Path,
+        busy_wait: Duration,
+        addon: bool,
         progress: &mut dyn FnMut(&TransferProgress) -> bool,
     ) -> Result<UpdateUploadOutcome, ClientError> {
         let mut file = File::open(path)?;
@@ -1937,7 +1976,7 @@ impl ApiClient {
             file.seek(SeekFrom::Start(offset))?;
             file.read_exact(&mut chunk[..n])?;
             let first = (offset == 0).then_some(size);
-            match self.upload_update_chunk(&sha, offset, first, &chunk[..n]) {
+            match self.upload_package_chunk(&sha, offset, first, &chunk[..n], addon) {
                 Ok(received) => {
                     offset = received;
                     busy_since = None;
@@ -2006,6 +2045,44 @@ impl ApiClient {
     /// `DELETE /api/v1/voice/pack`: the built-in pack speaks again.
     pub fn voice_reset(&self) -> Result<VoiceStatus, ClientError> {
         self.json_call("DELETE", &["voice", "pack"], &[], None)
+    }
+
+    // ----------------------------------------------------------- start picture
+
+    /// `GET /api/v1/start-picture` (§10.7, feature `start_picture`).
+    pub fn start_picture(&self) -> Result<StartPicture, ClientError> {
+        self.json_call("GET", &["start-picture"], &[], None)
+    }
+
+    /// `PUT /api/v1/start-picture`: the picture the camera shows while it starts, ready to
+    /// draw (CONTRACTS "Start picture"). 400 `bad_picture` when it is not exactly that.
+    pub fn start_picture_set(&self, file: &[u8]) -> Result<StartPicture, ClientError> {
+        let mut r = Req::new("PUT", api_path(&["start-picture"]));
+        r.body = file;
+        r.binary = true;
+        read_json(self.signed_call(&r)?)
+    }
+
+    /// `DELETE /api/v1/start-picture`: the DTT OS start screen again.
+    pub fn start_picture_reset(&self) -> Result<StartPicture, ClientError> {
+        self.json_call("DELETE", &["start-picture"], &[], None)
+    }
+
+    // --------------------------------------------------------- screen language
+
+    /// `GET /api/v1/screen/language` (§10.8, feature `screen_language`): the language pack of
+    /// the camera's own screen.
+    pub fn screen_language(&self) -> Result<ScreenLanguage, ClientError> {
+        self.json_call("GET", &["screen", "language"], &[], None)
+    }
+
+    /// `PUT /api/v1/screen/language`: replaces the pack (CONTRACTS "Language packs"). 400
+    /// `bad_language_pack`, 409 `language_pack_version` when it is for other firmware.
+    pub fn screen_language_set(&self, pack: &[u8]) -> Result<ScreenLanguage, ClientError> {
+        let mut r = Req::new("PUT", api_path(&["screen", "language"]));
+        r.body = pack;
+        r.binary = true;
+        read_json(self.signed_call(&r)?)
     }
 
     // --------------------------------------------------------------- speedcams

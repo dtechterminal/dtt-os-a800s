@@ -64,7 +64,7 @@ use crate::pipeline::{
 };
 use crate::presence::{Change, Presence, PresenceConfig, Prompter, Rear};
 use crate::settings::Settings;
-use crate::storage::{FLOOR_BYTES, LatencyMonitor, LoopOutcome, LoopPolicy};
+use crate::storage::{ClipSet, FLOOR_BYTES, LatencyMonitor, LoopOutcome, LoopPolicy};
 use crate::thumb::Thumbs;
 use crate::timefmt::{local_to_unix, rfc3339_us, unix_to_local};
 use crate::writer::{
@@ -696,6 +696,8 @@ pub struct Counters {
     /// Impacts below [`crate::perfcard::PERF_RUN_IMPACT_G`] during a performance run, not
     /// protected.
     pub impacts_in_perf_run: u64,
+    /// Impacts whose clips stayed normal ones: the owner's share for event clips was full.
+    pub impacts_unsaved: u64,
     /// Inputs that took the engine [`SLOW_INPUT_MS`] or more.
     pub slow_inputs: u64,
 }
@@ -758,6 +760,22 @@ struct LoopState {
     /// That the card is held short of its reserve is in the activity log: written once for
     /// a card (at the start, when one is put in, after a format), not with every clip set.
     held_logged: bool,
+}
+
+/// The owner's shares of the card (status `pipeline.card_space`; [`crate::cardspace`]).
+#[derive(Default)]
+struct ShareState {
+    /// The last look, `None` before the first is complete.
+    last: Option<crate::cardspace::Outcome>,
+    /// The card's size at that look.
+    total_bytes: u64,
+    /// A look is due: a clip set has started or closed, a setting or the card has changed.
+    dirty: bool,
+    pending: bool,
+    /// The sets sized so far, on the card writer.
+    sizes: Arc<Mutex<crate::cardspace::Sizes>>,
+    /// That the space for event clips is full was announced; again only once it was not.
+    told: bool,
 }
 
 /// The engine.
@@ -896,6 +914,8 @@ pub struct Engine {
     room_pending: bool,
     /// The loop's reserve and its last pass.
     loop_state: LoopState,
+    /// The owner's shares of the card.
+    shares: ShareState,
     /// The thumbnail helper.
     thumbs: Thumbs,
     /// Slowest input since the start and since the last report.
@@ -962,6 +982,8 @@ fn failure(code: &str, message: &str) -> Value {
 
 /// The message of a `mark` for a time of which there is no clip.
 const NO_CLIP: &str = "No clip of that time.";
+/// The message of a mark while old event clips are kept and there is no space for new ones.
+const EVENT_SPACE_FULL: &str = "The space for event clips is full, and old ones are kept. The recording is a normal clip and will be overwritten.";
 /// The message of a photo of which no picture was made or saved.
 const NO_PICTURE: &str = "No picture.";
 /// The message for the clips of a request that were not done when the card went.
@@ -1210,6 +1232,17 @@ fn delete_on_card(
     }
     sync_parents(root, files.iter());
     Ok(sizes.iter().sum())
+}
+
+/// Deletes a clip set the owner's shares have no more room for, as the owner's own delete
+/// would: its hashing stops and its manifests go with it.
+fn delete_share(w: &Worker, root: &Path, s: &ClipSet, before_job: u64) -> bool {
+    let mut clip = CardClip {
+        key: s.id(),
+        files: s.files.clone(),
+        protected: s.category == Category::Event,
+    };
+    delete_on_card(w, root, &mut clip, before_job).is_ok()
 }
 
 /// A clip as it was asked for, not looked up yet.
@@ -1488,6 +1521,7 @@ impl Engine {
             protected_signed: 0,
             room_pending: false,
             loop_state: LoopState::default(),
+            shares: ShareState::default(),
             stall: Default::default(),
             step: None,
             steps: Steps::default(),
@@ -1750,6 +1784,7 @@ impl Engine {
                     self.write_error(&format!("journal {message}"));
                 }
                 IoEvent::Room(card, r) => self.apply_room(card, r),
+                IoEvent::Shares(card, total, out) => self.apply_shares(card, total, out),
                 IoEvent::ProtectedBytes(b) => {
                     self.protected_bytes = b;
                     self.protected_pending = false;
@@ -2933,6 +2968,7 @@ impl Engine {
         let t = Instant::now();
         // A new set is when the loop looks toward the reserve again.
         self.loop_state.reserve_waits = false;
+        self.shares.dirty = true;
         if !self.ensure_space(true) {
             return false;
         }
@@ -2957,8 +2993,10 @@ impl Engine {
             .min_by_key(|w| matches!(w.kind, WindowKind::Moment(_)));
         let (category, type_code, reason) = match (covering, self.parking) {
             (Some(w), _) => (Category::Event, "EV".to_owned(), Some(w.reason.clone())),
-            (None, true) => (Category::Parking, "PA".to_owned(), None),
-            (None, false) => (Category::Normal, "NO".to_owned(), None),
+            (None, true) if !self.kept_full(Category::Parking) => {
+                (Category::Parking, "PA".to_owned(), None)
+            }
+            (None, _) => (Category::Normal, "NO".to_owned(), None),
         };
         let set = SetRec {
             index: self.next_index,
@@ -3344,12 +3382,45 @@ impl Engine {
             self.loop_state.keep_sets = keep;
             let reserve = (!self.loop_state.reserve_waits).then_some(keep);
             let card = self.space_card;
+            let shares = self.settings.card_shares();
+            let newest = self.sets_in_memory();
+            let before_job = self.next_job;
             self.io.run(LOOP_OP, move |w| {
                 // Files the writer has open now count too (the engine's list is older).
                 let mut open = open;
                 open.extend(w.open_rels());
-                let r = crate::storage::make_room(storage.as_ref(), need, reserve, &open)
-                    .map_err(|e| e.to_string());
+                let r = crate::storage::make_room_beside(
+                    storage.as_ref(),
+                    need,
+                    reserve,
+                    &open,
+                    shares.parking.is_set(),
+                )
+                .and_then(|mut out| {
+                    // Nothing normal is left: what the owner lets be overwritten goes before
+                    // the recording stops.
+                    if !out.ok && shares.any() {
+                        let at = crate::cardspace::Look {
+                            root: storage.root(),
+                            shares,
+                            total_bytes: out.total_bytes,
+                            set_bytes: 0,
+                            open: &open,
+                            newest: &newest,
+                        };
+                        let mut delete =
+                            |s: &ClipSet| delete_share(w, storage.root(), s, before_job);
+                        crate::cardspace::squeeze(
+                            storage.as_ref(),
+                            need,
+                            &at,
+                            &mut out,
+                            &mut delete,
+                        )?;
+                    }
+                    Ok(out)
+                })
+                .map_err(|e| e.to_string());
                 w.emit(IoEvent::Room(card, r));
             });
         }
@@ -3383,6 +3454,128 @@ impl Engine {
         ok && self.recording
     }
 
+    /// The clip sets still in memory, by their name without the type code.
+    fn sets_in_memory(&self) -> HashSet<String> {
+        self.sets
+            .iter()
+            .filter_map(|s| s.base().get(2..).map(str::to_owned))
+            .collect()
+    }
+
+    /// Queues a look at the owner's shares ([`crate::cardspace::look`]) if one is due. None
+    /// without a share, while a card is checked after the start or formatted, and before its
+    /// size is known.
+    fn look_at_shares(&mut self) {
+        let shares = self.settings.card_shares();
+        if !shares.any() {
+            self.shares.last = None;
+            self.shares.told = false;
+            return;
+        }
+        if !self.shares.dirty
+            || self.shares.pending
+            || !self.sd_present
+            || self.formatting.is_some()
+            || self.recovery.is_some()
+        {
+            return;
+        }
+        let Some((space, _)) = self.space_known else {
+            return;
+        };
+        self.shares.dirty = false;
+        self.shares.pending = true;
+        let total_bytes = space.total_bytes;
+        let set_bytes = (self.bytes_per_s * f64::from(self.settings.clip_length_s)) as u64;
+        let (root, open) = (self.cfg.sd_root.clone(), self.open_paths());
+        let (newest, sizes) = (self.sets_in_memory(), self.shares.sizes.clone());
+        let (card, before_job) = (self.space_card, self.next_job);
+        self.io.run("card shares", move |w| {
+            let mut open = open;
+            open.extend(w.open_rels());
+            let at = crate::cardspace::Look {
+                root: &root,
+                shares,
+                total_bytes,
+                set_bytes,
+                open: &open,
+                newest: &newest,
+            };
+            let mut sizes = sizes.lock().unwrap_or_else(|e| e.into_inner());
+            let mut delete = |s: &ClipSet| delete_share(w, &root, s, before_job);
+            let out = crate::cardspace::look(&at, &mut sizes, &mut delete);
+            w.emit(IoEvent::Shares(card, total_bytes, out));
+        });
+    }
+
+    /// The result of a look at the shares.
+    fn apply_shares(&mut self, card: u32, total: u64, out: crate::cardspace::Outcome) {
+        self.shares.pending = false;
+        if card != self.space_card {
+            self.shares.dirty = true;
+            return;
+        }
+        self.shares.dirty |= out.more;
+        if !out.deleted.is_empty() {
+            self.protected_dirty = true;
+            self.activity(
+                "delete",
+                "recorderd",
+                json!({"card_space": true, "ids": out.deleted}),
+            );
+        }
+        if out.complete {
+            self.shares.total_bytes = total;
+            self.shares.last = Some(out);
+        }
+        let full = self.kept_full(Category::Event);
+        if full && !self.shares.told {
+            self.bus.send(Push::Event(EventKind::Storage {
+                level: "warning".into(),
+                reason: "event_space_full".into(),
+                free_bytes: None,
+            }));
+        }
+        self.shares.told = full;
+    }
+
+    /// Whether new clips of `category` are saved as normal ones: its old ones are kept, and
+    /// its share is full or the normal clips are down to the minutes the loop keeps.
+    fn kept_full(&self, category: Category) -> bool {
+        let share = self.settings.card_shares().of(category);
+        let used = self.shares.last.as_ref().map(|o| match category {
+            Category::Event => o.event,
+            _ => o.parking,
+        });
+        share.is_set()
+            && share.keep
+            && (used.is_some_and(|u| u.full) || self.loop_state.reserve_held)
+    }
+
+    /// Status `pipeline.card_space`: `null` without a share.
+    fn shares_json(&self) -> Value {
+        let shares = self.settings.card_shares();
+        if !shares.any() {
+            return Value::Null;
+        }
+        let kind = |c: Category, used: fn(&crate::cardspace::Outcome) -> crate::cardspace::Used| {
+            let share = shares.of(c);
+            let last = self.shares.last.as_ref();
+            share.is_set().then(|| {
+                json!({
+                    "limit_bytes": last.map(|_| share.limit(self.shares.total_bytes)),
+                    "used_bytes": last.map(|o| used(o).bytes),
+                    "keep": share.keep,
+                    "saved_as_normal": self.kept_full(c),
+                })
+            })
+        };
+        json!({
+            "event": kind(Category::Event, |o| o.event),
+            "parking": kind(Category::Parking, |o| o.parking),
+        })
+    }
+
     /// Another card, or this one emptied: what the loop knew of its reserve is void, and
     /// if it is held short of it again that is written down again.
     fn loop_card_changed(&mut self) {
@@ -3393,6 +3586,8 @@ impl Engine {
         self.loop_state.reserve_waits = false;
         self.loop_state.reserve_held = false;
         self.loop_state.held_logged = false;
+        self.shares.last = None;
+        self.shares.dirty = true;
     }
 
     /// The result of a loop pass.
@@ -3506,6 +3701,17 @@ impl Engine {
         {
             self.counters.impacts_in_perf_run += 1;
             self.period_perf_impacts += 1;
+            return;
+        }
+        // No space left for event clips, and the old ones are kept: the clips stay normal ones,
+        // and the event says that none was saved.
+        if self.kept_full(Category::Event) {
+            self.counters.impacts_unsaved += 1;
+            self.bus.send(Push::Event(EventKind::Gsensor {
+                g_peak: f64::from((i.g_peak * 100.0).round() / 100.0),
+                parking: i.parking,
+                clip_ids: Vec::new(),
+            }));
             return;
         }
         let pre = u64::from(self.settings.event_pre_s) * 1_000_000;
@@ -3924,6 +4130,7 @@ impl Engine {
 
     /// Every clip of a request is done: the event, the loop's look at the room, the answer.
     fn request_done(&mut self, r: CardRequest) {
+        self.shares.dirty = true;
         let v = match r.ask {
             Ask::Mark { moment, from, to } => return self.look_on_card(moment, from, to),
             Ask::NotEvent => {
@@ -4399,6 +4606,7 @@ impl Engine {
         if self.recording && self.now.saturating_sub(self.last_space_check) >= 10_000_000 {
             self.ensure_space(false);
         }
+        self.look_at_shares();
         if self.now.saturating_sub(self.last_retention) >= 3_600_000_000 || self.last_retention == 0
         {
             self.last_retention = self.now.max(1);
@@ -4708,7 +4916,9 @@ impl Engine {
                 // passes and by `space_writer_reads` reads queued for the engine.
                 "space_writer_reads": self.counters.space_writer_reads,
             },
+            "card_space": self.shares_json(),
             "impacts_in_perf_run": self.counters.impacts_in_perf_run,
+            "impacts_unsaved": self.counters.impacts_unsaved,
             "last_report": self.last_report,
             "activity_error": self.log_error,
             "last_clips": clips,
@@ -5026,6 +5236,9 @@ impl Engine {
                 if pre_s > 60 || !(10..=60).contains(&post_s) {
                     return err("invalid_value", "pre_s 0–60, post_s 10–60");
                 }
+                if self.kept_full(Category::Event) {
+                    return err("event_space_full", EVENT_SPACE_FULL);
+                }
                 let now_utc = self.utc_at(self.now);
                 let at_s = at.unwrap_or(now_utc.div_euclid(1_000_000));
                 // Compared in seconds: what comes in may be any number (milliseconds, say),
@@ -5164,6 +5377,7 @@ impl Engine {
                     }
                     if !changed.is_empty() {
                         self.check_quota();
+                        self.shares.dirty = true;
                     }
                     let mut applied: serde_json::Map<String, Value> = changed
                         .keys()

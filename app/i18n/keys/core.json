@@ -1,0 +1,16 @@
+{
+ "No camera link": "CoreCameraRepository.kt",
+ "No clip {0}.": "CoreCameraRepository.kt",
+ "No device key from pairing to verify the clips with": "CoreCameraRepository.kt",
+ "No key for signed calls": "CoreMapping.kt",
+ "Only event and marked clips carry proof.": "CoreCameraRepository.kt",
+ "Request signing failed ({0})": "CoreMapping.kt",
+ "The camera did not answer in time": "CoreMapping.kt",
+ "The camera did not finish checking the package": "CoreCameraRepository.kt",
+ "The camera link was closed": "CoreCameraRepository.kt, CoreMapping.kt",
+ "The camera refused the package": "CoreCameraRepository.kt",
+ "The download was stopped": "CoreCameraRepository.kt",
+ "The package on the phone does not match its SHA-256": "CoreCameraRepository.kt",
+ "The upload was stopped": "CoreCameraRepository.kt",
+ "Unknown pairing session": "CoreCameraRepository.kt"
+}

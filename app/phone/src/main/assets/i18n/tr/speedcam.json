@@ -1,0 +1,18 @@
+{
+ "Couldn't reach netbus.in ({0})": "netbus.in adresine ulaşılamadı ({0})",
+ "Couldn't send to the camera ({0})": "Kameraya gönderilemedi ({0})",
+ "English": "İngilizce",
+ "Hindi": "Hintçe",
+ "Lost the camera while sending": "Gönderirken kamera bağlantısı koptu",
+ "The camera is busy; trying again shortly": "Kamera meşgul; birazdan yeniden denenecek",
+ "The camera refused the alert voice ({0})": "Kamera uyarı sesini kabul etmedi ({0})",
+ "The camera refused the list ({0})": "Kamera listeyi kabul etmedi ({0})",
+ "The camera's software is too old for this alert voice; update the camera": "Kameranın yazılımı bu uyarı sesi için çok eski; kamerayı güncelleyin",
+ "The list is too large for the camera": "Liste kamera için çok büyük",
+ "attribution.json names no known layer": "attribution.json bilinen bir katman içermiyor",
+ "netbus.in answered {0}": "netbus.in yanıtı: {0}",
+ "netbus.in answered {0} for {1}": "netbus.in yanıtı: {0} ({1})",
+ "netbus.in sent a file this app can't read": "netbus.in bu uygulamanın okuyamadığı bir dosya gönderdi",
+ "netbus.in's files have no usable cameras": "netbus.in dosyalarında kullanılabilir kamera yok",
+ "netbus.in's {0} is over {1} MB": "netbus.in dosyası {0} çok büyük, sınır {1} MB"
+}

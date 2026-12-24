@@ -1,0 +1,21 @@
+{
+ "4:3 crop": "Recorte 4:3",
+ "Earlier": "Antes",
+ "Fit 16:9": "Ajustar a 16:9",
+ "Impact · {0}": "Impacto · {0}",
+ "Live · Connected": "En vivo · Conectada",
+ "Live · Not recording": "En vivo · Sin grabar",
+ "Live · Rec. error": "En vivo · Error de grab.",
+ "Live · Recording": "En vivo · Grabando",
+ "Live · Starting": "En vivo · Iniciando",
+ "Mute mic": "Silenciar micrófono",
+ "Muted": "Silenciado",
+ "Not an event": "No es un evento",
+ "On · sound is recorded": "Activo · se graba el sonido",
+ "Parking impact": "Impacto estacionado",
+ "Parking impact · {0}": "Impacto estacionado · {0}",
+ "Paused": "En pausa",
+ "Square fill": "Relleno cuadrado",
+ "near {0}": "cerca de {0}",
+ "parked at {0}": "estacionado en {0}"
+}

@@ -25,7 +25,8 @@ powerd = ["shell/powerd", "dep:powerd"]
 [dependencies]
 # The applets' own crates. Each applet's main is compiled here from its crate's main file
 # (src/main.rs `#[path]`), so this crate uses what those files use.
-camweb = { path = "../camweb" }
+# Without navd inside (camweb/Cargo.toml `mock-navd`): on the camera it is an add-on.
+camweb = { path = "../camweb", default-features = false }
 # Without the stock firmware's stopgap: nothing in the image runs it (netd/Cargo.toml).
 netd = { path = "../netd", default-features = false }
 shell = { path = "../shell", default-features = false }

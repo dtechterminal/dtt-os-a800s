@@ -4,7 +4,7 @@
 //! - **GPS**: one long connection to the mux (`/tmp/gps.sock`, perf/README.md "Clients"):
 //!   `subscribe`, then NMEA lines read on this thread alone, so the main loop never makes the
 //!   mux wait (it drops slow readers). No `rate` lease (2 Hz is enough), never `mode`. While
-//!   there is nothing to do (no list, alerts off) it holds no connection and is parked. It
+//!   there is nothing to do (no list or alerts off, and no rest reminder) it holds no connection and is parked. It
 //!   passes on a valid fix every 0.4 s at most ([`Thin`]: another client's lease can make the
 //!   chip send 10 a second) and only the first fix of a no-fix spell, so the main loop sleeps
 //!   while there is no fix. Not started at all in a bench run (`--sim-track`).
@@ -37,10 +37,12 @@ use serde_json::{Value, json};
 use crate::engine::{Announcement, Callout, Engine, Fix, SpeechLen, Update};
 use crate::feed::Feed;
 use crate::geo::dist_bearing;
+use crate::guide::{self, CameraAhead, Guide};
 use crate::index::Index;
 use crate::player::{Level, Outcome, Output, Player};
+use crate::rest::Rest;
 use crate::sim::Track;
-use crate::speech::{self, Voice};
+use crate::speech::{self, ClipTimes, Voice};
 
 /// Paths and timings.
 #[derive(Debug, Clone)]
@@ -60,6 +62,9 @@ pub struct Opts {
     /// Lab only (`--volume-min`, with `--sim-track`): the lowest non-zero level, also with the
     /// speaker off.
     pub volume_min: bool,
+    /// Turn-by-turn guidance: the route file, the packs and the follower's folder (`None`:
+    /// no guidance, as in a bench run).
+    pub nav: Option<guide::Paths>,
 }
 
 impl Default for Opts {
@@ -76,6 +81,7 @@ impl Default for Opts {
             reload_every: Duration::from_secs(5),
             sim: None,
             volume_min: false,
+            nav: Some(guide::Paths::camera()),
         }
     }
 }
@@ -259,6 +265,7 @@ struct State {
     settings: Settings,
     settings_key: Option<FileKey>,
     engine: Engine,
+    rest: Rest,
     player: Player,
     gps: &'static str,
     /// The speaker is off (the last alert was silent for that).
@@ -268,9 +275,48 @@ struct State {
     announced: u64,
     /// Bench run: (start, the track's first time).
     sim_start: Option<(f64, f64)>,
+    /// Turn-by-turn guidance; `None` in a bench run.
+    guide: Option<Guide>,
+    /// The voice pack's clip lengths, for timing guidance prompts.
+    times: Option<ClipTimes>,
+    /// The camera something was last said about, and the last fix's speed: guidance keeps
+    /// out of the way of the callouts still to come for it.
+    spoke_cam: Option<u32>,
+    last_speed: f64,
+    /// What was said, in order (tests): when, the clip ids, how many samples.
+    #[cfg(test)]
+    said: Vec<(f64, String, usize)>,
 }
 
 impl State {
+    /// Nothing loaded, no guidance yet.
+    fn new(opts: Opts, sim: bool) -> State {
+        State {
+            player: Player::new(opts.output.clone()),
+            opts,
+            index: Index::default(),
+            list_key: None,
+            voice: None,
+            voice_key: None,
+            settings: Settings::default(),
+            settings_key: None,
+            engine: Engine::new(),
+            rest: Rest::default(),
+            gps: if sim { "sim" } else { "no_mux" },
+            speaker_off: false,
+            last_fix_t: 0.0,
+            last_update: Update::default(),
+            announced: 0,
+            sim_start: None,
+            guide: None,
+            times: None,
+            spoke_cam: None,
+            last_speed: 0.0,
+            #[cfg(test)]
+            said: Vec::new(),
+        }
+    }
+
     fn sim(&self) -> bool {
         self.opts.sim.is_some()
     }
@@ -306,11 +352,16 @@ impl State {
         if sim_cams {
             self.settings.types = Types::All;
         }
-        // The voice pack (about 0.55 MB) is held only while alerts can be said.
-        if self.active() {
+        let s = &self.settings;
+        self.engine
+            .set_overspeed(s.overspeed.then_some(f64::from(s.overspeed_tolerance)));
+        self.rest.set(if self.sim() { 0 } else { s.rest_min });
+        // The voice pack (its file open, its header in memory) is held only while something can be said.
+        if self.wants_gps() {
             self.reload_voice();
         } else if self.voice_key.is_some() {
             self.voice = None;
+            self.times = None;
             self.voice_key = None;
         }
     }
@@ -356,18 +407,16 @@ impl State {
             return;
         }
         self.voice_key = Some(k);
-        let voice = match std::fs::read(&vp) {
-            Err(_) => None,
-            Ok(b) => match Voice::parse(b) {
-                Ok(v) => {
-                    eprintln!("speedcamd: voice pack {} ({})", v.label(), v.id());
-                    Some(v)
-                }
-                Err(e) => {
-                    eprintln!("speedcamd: voice pack ignored ({e}); chime only");
-                    None
-                }
-            },
+        let voice = match Voice::open(&vp) {
+            None => None,
+            Some(Ok(v)) => {
+                eprintln!("speedcamd: voice pack {} ({})", v.label(), v.id());
+                Some(v)
+            }
+            Some(Err(e)) => {
+                eprintln!("speedcamd: voice pack ignored ({e}); chime only");
+                None
+            }
         };
         // The engine needs each sentence's length (the early warning must end before the
         // 200 m mark): from the pack's header, or the chime's.
@@ -376,9 +425,10 @@ impl State {
                 let t = v.times();
                 SpeechLen(Arc::new(move |a| t.seconds_for(a)))
             }
-            None => SpeechLen(Arc::new(|a| speech::seconds(&speech::chime(a.callout)))),
+            None => SpeechLen(Arc::new(|a| speech::seconds(&speech::chime_for(a)))),
         };
         self.engine.set_speech_len(Some(len));
+        self.times = voice.as_ref().map(Voice::times);
         self.voice = voice;
     }
 
@@ -386,18 +436,23 @@ impl State {
         self.settings.alerts && !self.index.is_empty()
     }
 
+    /// Something to do with a fix: camera alerts, the rest reminder, or a route to follow.
+    fn wants_gps(&self) -> bool {
+        self.active() || self.rest.on() || self.guide.as_ref().is_some_and(Guide::following)
+    }
+
     fn level(&self) -> Level {
         level_for(self.opts.volume_min, &self.settings)
     }
 
-    fn section(&self) -> Value {
+    fn section(&self, now: f64) -> Value {
         let alert = self
             .last_update
             .target
             .filter(|t| t.distance_m <= 1000.0)
             .map(|t| {
                 json!({"distance_m": ((t.distance_m / 10.0).round() * 10.0) as u32,
-                   "type": t.kind.name(), "limit_kmh": t.limit_kmh})
+                   "type": t.kind.name(), "limit_kmh": t.limit_kmh, "over": t.over})
             });
         let silent = self.level().is_zero() || self.speaker_off;
         json!({
@@ -406,16 +461,105 @@ impl State {
             "voice": if silent { "off" } else if self.voice.is_some() { "pack" } else { "chime" },
             "gps": self.gps,
             "alert": if self.active() { alert.unwrap_or(Value::Null) } else { Value::Null },
+            // Minutes driven, for the minute the rest reminder is on the screen.
+            "rest_min": self.rest.shown(now),
         })
     }
 
     fn on_fix(&mut self, f: Fix) {
         self.last_fix_t = f.t;
+        self.last_speed = f.speed_mps;
         self.gps = if f.valid { "fix" } else { "no_fix" };
-        if !self.active() {
+        // The road's limit from the map, while a route is followed: for cameras without one.
+        let road = self.guide.as_ref().and_then(|g| g.limit_kmh(f.t));
+        self.engine.set_road_limit(road);
+        if self.active() {
+            // Cameras first: an alert goes before a turn.
+            self.cameras(f);
+        } else {
             self.last_update = Update::default();
+        }
+        if let Some(g) = &mut self.guide {
+            g.fix(&f);
+        }
+        self.guidance(f.t);
+        // After a camera ahead has been passed, after a turn, and not into another sentence.
+        let quiet = self.last_update.target.is_some()
+            || self.player.busy_s(f.t) > 0.0
+            || self.guide.as_ref().is_some_and(|g| g.quiet(f.t));
+        if self.rest.fix(f.t, f.valid, f.speed_mps, quiet) {
+            self.say_rest(&f);
+        }
+    }
+
+    /// Looks at the route file (with the other files, every few seconds).
+    fn check_route(&mut self, now: f64) {
+        if let Some(g) = &mut self.guide {
+            g.check(now);
+        }
+        self.guide_log();
+    }
+
+    fn guide_log(&mut self) {
+        if let Some(g) = &mut self.guide {
+            for l in g.log.drain(..) {
+                eprintln!("speedcamd: {l}");
+            }
+        }
+    }
+
+    /// Takes what the follower sent and says a prompt that is due and may be said now.
+    fn guidance(&mut self, now: f64) {
+        let Some(g) = &mut self.guide else { return };
+        let lost = g.drain(now);
+        self.guide_log();
+        if lost {
+            // Once, so the driver looks: the screen says that the map cannot be read.
+            let how = self.play(&speech::nav_chime(), now);
+            eprintln!("speedcamd: guidance: the chime for its end: {how}");
             return;
         }
+        let Some(g) = &mut self.guide else { return };
+        if !g.waiting() {
+            return;
+        }
+        let chime = speech::seconds(&speech::nav_chime());
+        let times = self.times.as_ref();
+        let secs = |ids: &[String]| match times {
+            Some(t) if t.has_all(ids) => t.seconds_of(ids),
+            _ => chime,
+        };
+        let camera = self
+            .last_update
+            .target
+            .filter(|_| self.settings.alerts)
+            .map(|t| CameraAhead {
+                distance_m: t.distance_m,
+                speed_mps: self.last_speed,
+                limit_kmh: t.limit_kmh,
+                said: self.spoke_cam == Some(t.cam),
+            });
+        let Some(ids) = g.take(now, self.player.busy_s(now), &secs, camera) else {
+            return;
+        };
+        // The guidance clips are optional in a pack: all of them, or the chime.
+        let samples = self
+            .voice
+            .as_ref()
+            .filter(|v| ids.iter().all(|i| v.has(i)))
+            .and_then(|v| v.render(&ids))
+            .unwrap_or_else(speech::nav_chime);
+        let how = self.play(&samples, now);
+        #[cfg(test)]
+        self.said.push((now, ids.join(" "), samples.len()));
+        // Not which way: where the car goes is not for the log.
+        eprintln!(
+            "speedcamd: guidance: a prompt, {:.1} s: {how}",
+            speech::seconds(&samples)
+        );
+    }
+
+    fn cameras(&mut self, f: Fix) {
         let types = self.settings.types;
         let busy = self.player.busy_s(f.t);
         let u = self
@@ -434,6 +578,7 @@ impl State {
             }
         }
         if let Some(a) = u.announce {
+            self.spoke_cam = Some(a.cam);
             self.say(&a, &f);
         }
         self.last_update = u;
@@ -447,16 +592,11 @@ impl State {
         }
     }
 
-    fn say(&mut self, a: &Announcement, f: &Fix) {
-        let samples = match &self.voice {
-            Some(v) => v
-                .render(&v.clips(a))
-                .unwrap_or_else(|| speech::chime(a.callout)),
-            None => speech::chime(a.callout),
-        };
-        let out = self.player.play(&samples, self.level(), f.t);
+    /// Plays it; returns how it went, for the log.
+    fn play(&mut self, samples: &[i16], t: f64) -> String {
+        let out = self.player.play(samples, self.level(), t);
         self.speaker_off = matches!(out, Outcome::Silent(crate::player::Silence::SpeakerOff));
-        let how = match &out {
+        match &out {
             Outcome::Played { volume } => {
                 self.announced += 1;
                 match self.player.output() {
@@ -466,7 +606,42 @@ impl State {
             }
             Outcome::Silent(why) => format!("screen only ({})", why.name()),
             Outcome::Failed => "screen only (recorder did not take it)".into(),
-        };
+        }
+    }
+
+    fn say_rest(&mut self, f: &Fix) {
+        let samples = self
+            .voice
+            .as_ref()
+            .and_then(|v| v.render(&[sc::CLIP_REST.to_string()]))
+            .unwrap_or_else(speech::rest_chime);
+        let how = self.play(&samples, f.t);
+        #[cfg(test)]
+        self.said
+            .push((f.t, sc::CLIP_REST.to_string(), samples.len()));
+        eprintln!(
+            "speedcamd: rest reminder after {} min of driving: {how}",
+            self.rest.shown(f.t).unwrap_or(0)
+        );
+    }
+
+    fn say(&mut self, a: &Announcement, f: &Fix) {
+        let samples = self
+            .voice
+            .as_ref()
+            .and_then(|v| v.render(&v.clips(a)))
+            .unwrap_or_else(|| speech::chime_for(a));
+        let how = self.play(&samples, f.t);
+        #[cfg(test)]
+        self.said.push((
+            f.t,
+            self.voice
+                .as_ref()
+                .map_or_else(|| speech::clips(a), |v| v.clips(a))
+                .join(" "),
+            samples.len(),
+        ));
+        let over = if a.over { ", over the limit" } else { "" };
         let what = match a.callout {
             Callout::Early { distance_m } => format!(
                 "{} ahead, in {distance_m} m{}",
@@ -475,7 +650,8 @@ impl State {
                     .map(|l| format!(", limit {l}"))
                     .unwrap_or_default()
             ),
-            Callout::At(m) => format!("{m} m"),
+            Callout::At(m) => format!("{m} m{over}"),
+            Callout::Over => "over the limit".into(),
         };
         let c = self.index.cameras[a.cam as usize];
         let d = dist_bearing(f.lat, f.lon, c.lat(), c.lon()).0;
@@ -546,23 +722,10 @@ pub fn run(opts: Opts, stop: &AtomicBool) -> io::Result<()> {
                     .spawn_scoped(s, move || gps_thread(sock, want, stop, to))?,
             )
         };
-        let mut st = State {
-            player: Player::new(opts.output.clone()),
-            opts,
-            index: Index::default(),
-            list_key: None,
-            voice: None,
-            voice_key: None,
-            settings: Settings::default(),
-            settings_key: None,
-            engine: Engine::new(),
-            gps: if sim { "sim" } else { "no_mux" },
-            speaker_off: false,
-            last_fix_t: 0.0,
-            last_update: Update::default(),
-            announced: 0,
-            sim_start: None,
-        };
+        let mut st = State::new(opts, sim);
+        if !sim && let Some(paths) = st.opts.nav.clone() {
+            st.guide = Some(Guide::new(paths, wake_tx.try_clone().ok()));
+        }
         let track = st.opts.sim.take();
         if let Some(t) = &track {
             if !t.cameras.is_empty() {
@@ -590,13 +753,14 @@ pub fn run(opts: Opts, stop: &AtomicBool) -> io::Result<()> {
             cameras: t.cameras.clone(),
             fixes: Vec::new(),
         });
+        st.check_route(mono());
         st.reload();
         let mut next_reload = mono() + st.opts.reload_every.as_secs_f64();
         let mut sim_next = 0usize;
         let mut sim_done_at: Option<f64> = None;
         while !stop.load(Ordering::Relaxed) {
-            let active = st.active();
-            if want.swap(active, Ordering::Relaxed) != active
+            let wanted = st.wants_gps();
+            if want.swap(wanted, Ordering::Relaxed) != wanted
                 && let Some(g) = &gps
             {
                 g.thread().unpark();
@@ -609,6 +773,13 @@ pub fn run(opts: Opts, stop: &AtomicBool) -> io::Result<()> {
             }
             if st.gps == "fix" {
                 until = until.min(st.last_fix_t + 3.0);
+            }
+            if let Some(t) = st.rest.next_tick(now) {
+                until = until.min(t);
+            }
+            if st.guide.as_ref().is_some_and(Guide::waiting) {
+                // A prompt waits for the speaker or for a camera callout to pass.
+                until = until.min(now + st.player.busy_s(now).clamp(0.1, 0.3));
             }
             if let (Some(t), Some((t0, f0))) = (&track, st.sim_start)
                 && let Some(f) = t.fixes.get(sim_next)
@@ -662,12 +833,20 @@ pub fn run(opts: Opts, stop: &AtomicBool) -> io::Result<()> {
                 st.last_update = Update::default();
             }
             st.player.tick(mono());
+            st.guidance(mono());
             if mono() >= next_reload {
                 next_reload = mono() + st.opts.reload_every.as_secs_f64();
+                st.check_route(mono());
                 st.reload();
             }
             if let Some(f) = feed.as_mut() {
-                f.publish(st.section());
+                f.publish_nav(
+                    st.guide
+                        .as_ref()
+                        .and_then(|g| g.section().cloned())
+                        .unwrap_or(Value::Null),
+                );
+                f.publish(st.section(mono()));
                 f.poll();
             }
             if sim_done_at.is_some_and(|t| mono() >= t) {
@@ -679,6 +858,9 @@ pub fn run(opts: Opts, stop: &AtomicBool) -> io::Result<()> {
             }
         }
         st.player.finish();
+        if let Some(g) = &mut st.guide {
+            g.finish();
+        }
         if sim && let Output::Cardv { ring, .. } = st.player.output() {
             // A bench run leaves nothing in /tmp (its last sound is over by now).
             let _ = std::fs::remove_dir_all(ring);
@@ -693,6 +875,10 @@ pub fn run(opts: Opts, stop: &AtomicBool) -> io::Result<()> {
     SIGNAL_WAKE.store(-1, Ordering::Relaxed);
     res
 }
+
+#[cfg(test)]
+#[path = "guide_tests.rs"]
+mod guide_tests;
 
 #[cfg(test)]
 mod tests {
@@ -743,6 +929,7 @@ mod tests {
             reload_every: Duration::from_millis(200),
             sim: None,
             volume_min: false,
+            nav: None,
         };
         let st2 = stop.clone();
         let h = std::thread::spawn(move || run(opts, &st2));
@@ -852,6 +1039,7 @@ mod tests {
             reload_every: Duration::from_millis(100),
             sim: None,
             volume_min: false,
+            nav: None,
         };
         let stop = Arc::new(AtomicBool::new(false));
         let st2 = stop.clone();
@@ -917,6 +1105,7 @@ mod tests {
             reload_every: Duration::from_secs(5),
             sim: Some(track),
             volume_min: true,
+            nav: None,
         };
         let stop = AtomicBool::new(false);
         let t0 = Instant::now();

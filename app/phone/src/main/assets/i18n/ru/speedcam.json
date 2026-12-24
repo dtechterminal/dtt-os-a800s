@@ -1,0 +1,18 @@
+{
+ "Couldn't reach netbus.in ({0})": "Нет связи с netbus.in ({0})",
+ "Couldn't send to the camera ({0})": "Не удалось отправить в регистратор ({0})",
+ "English": "Английский",
+ "Hindi": "Хинди",
+ "Lost the camera while sending": "Связь с регистратором пропала во время отправки",
+ "The camera is busy; trying again shortly": "Регистратор занят; скоро попробуем ещё раз",
+ "The camera refused the alert voice ({0})": "Регистратор не принял голос оповещений ({0})",
+ "The camera refused the list ({0})": "Регистратор не принял список ({0})",
+ "The camera's software is too old for this alert voice; update the camera": "ПО регистратора слишком старое для этого голоса; обновите регистратор",
+ "The list is too large for the camera": "Список слишком большой для регистратора",
+ "attribution.json names no known layer": "В attribution.json нет ни одного известного слоя",
+ "netbus.in answered {0}": "netbus.in ответил {0}",
+ "netbus.in answered {0} for {1}": "netbus.in ответил {0} на запрос {1}",
+ "netbus.in sent a file this app can't read": "netbus.in прислал файл, который приложение не может прочитать",
+ "netbus.in's files have no usable cameras": "В файлах netbus.in нет пригодных камер",
+ "netbus.in's {0} is over {1} MB": "Файл {0} с netbus.in больше {1} MB"
+}

@@ -1,0 +1,39 @@
+# The navigation screens (docs/NAVIGATION.md), for `shell-sim shell/sim/nav.script OUTDIR`.
+# Positions are in Vaduz, Liechtenstein.
+at 0 status {"recording":{"state":"recording","mode":"normal","audio":true,"since":"2026-12-18T08:19:00Z"},"cameras":{"front":{"state":"ok","resolution":"3840x2160","fps":30.0},"rear":{"state":"ok","resolution":"1920x1080","fps":30.0}},"sd":{"state":"ok","total_bytes":128000000000,"free_bytes":48640000000},"gps":{"fix":"3d","satellites":9,"lat":47.1410,"lon":9.5209,"speed_mps":0.0,"heading_deg":0.0},"thermal":{"step":0,"step_name":"normal","soc_c":62.5,"battery_c":41.0,"actions":[]},"power":{"source":"acc","acc":true,"parking":false,"battery":{"mv":4120,"charging":true}}}
+at 500 key k1
+at 1000 snap 00-stopped
+
+# The compass: hold MENU on the stopped screen. No heading until the car has moved; then
+# degrees, words and the tape. It stays while moving and holds the last heading at a stop.
+at 2000 key k4 900
+at 3500 snap 60-compass-no-heading
+at 4000 status {"gps":{"fix":"3d","satellites":9,"lat":47.1410,"lon":9.5209,"speed_mps":13.1,"heading_deg":47.3}}
+at 5500 snap 61-compass-moving
+at 6000 status {"gps":{"fix":"3d","satellites":9,"lat":47.1410,"lon":9.5209,"speed_mps":13.1,"heading_deg":352.0}}
+at 6500 snap 61a-compass-north
+at 7000 status {"gps":{"fix":"3d","satellites":9,"lat":47.1410,"lon":9.5209,"speed_mps":0.1,"heading_deg":212.0}}
+at 11500 snap 62-compass-held
+at 12000 key k4
+at 12500 snap 63-compass-closed
+
+# The map (needs packs: `--maps DIR`, here a Liechtenstein pack). Hold MENU opens it; VIEW
+# switches to the compass and back. Stopped: the keys show. Driving: the whole panel is map,
+# heading up, and the scale follows the speed.
+at 20000 key k4 900
+at 21500 snap 70-map-stopped
+at 22000 status {"gps":{"fix":"3d","satellites":9,"lat":47.1410,"lon":9.5209,"speed_mps":8.0,"heading_deg":150.0}}
+at 24500 snap 71-map-driving
+at 25000 status {"gps":{"fix":"3d","satellites":9,"lat":47.1380,"lon":9.5222,"speed_mps":19.0,"heading_deg":165.0}}
+at 27500 snap 72-map-faster
+at 28000 key k2
+at 28500 key k2
+at 29500 snap 73-map-zoomed-out
+at 30000 key k2 900
+at 31500 snap 74-map-north-up
+at 32000 key k1
+at 32500 snap 75-compass-from-map
+at 33000 key k1
+at 33200 key k3 900
+at 33400 key k2 900
+at 34500 snap 76-map-auto-again

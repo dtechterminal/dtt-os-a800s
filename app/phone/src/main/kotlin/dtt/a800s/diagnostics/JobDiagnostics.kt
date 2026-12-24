@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import dtt.a800s.i18n.tr
 import dtt.a800s.speedcam.NetbusWorker
 import dtt.a800s.ui.common.Format
 import java.time.Duration
@@ -40,26 +41,26 @@ object PendingReasons {
      * so this runs on any Android version; codes a newer Android adds read as "Other reason (n)".
      */
     fun label(code: Int): String = when (code) {
-        JobScheduler.PENDING_JOB_REASON_EXECUTING -> "Running now"
-        JobScheduler.PENDING_JOB_REASON_INVALID_JOB_ID -> "Not scheduled"
-        JobScheduler.PENDING_JOB_REASON_UNDEFINED -> "Ready, no known reason to wait"
-        JobScheduler.PENDING_JOB_REASON_APP -> "The app's job service is off"
-        JobScheduler.PENDING_JOB_REASON_APP_STANDBY -> "App standby bucket (the app is rarely used)"
-        JobScheduler.PENDING_JOB_REASON_BACKGROUND_RESTRICTION -> "Background use is restricted for this app"
-        JobScheduler.PENDING_JOB_REASON_CONSTRAINT_BATTERY_NOT_LOW -> "Waiting for the battery to be above low"
-        JobScheduler.PENDING_JOB_REASON_CONSTRAINT_CHARGING -> "Waiting for charging"
-        JobScheduler.PENDING_JOB_REASON_CONSTRAINT_CONNECTIVITY -> "Waiting for internet"
-        JobScheduler.PENDING_JOB_REASON_CONSTRAINT_CONTENT_TRIGGER -> "Waiting for a content change"
-        JobScheduler.PENDING_JOB_REASON_CONSTRAINT_DEADLINE -> "Waiting for its deadline"
-        JobScheduler.PENDING_JOB_REASON_CONSTRAINT_DEVICE_IDLE -> "Waiting for the phone to be idle"
-        JobScheduler.PENDING_JOB_REASON_CONSTRAINT_MINIMUM_LATENCY -> "Waiting for its earliest start (backoff or schedule)"
-        JobScheduler.PENDING_JOB_REASON_CONSTRAINT_PREFETCH -> "Held until the app is likely to be opened"
-        JobScheduler.PENDING_JOB_REASON_CONSTRAINT_STORAGE_NOT_LOW -> "Waiting for free storage"
-        JobScheduler.PENDING_JOB_REASON_DEVICE_STATE -> "Phone state (Doze, Battery Saver, heat or memory)"
-        JobScheduler.PENDING_JOB_REASON_JOB_SCHEDULER_OPTIMIZATION -> "Android is waiting for a better time"
-        JobScheduler.PENDING_JOB_REASON_QUOTA -> "The app's background quota is used up"
-        JobScheduler.PENDING_JOB_REASON_USER -> "Held after a user action (force stop)"
-        else -> "Other reason ($code)"
+        JobScheduler.PENDING_JOB_REASON_EXECUTING -> tr("Running now")
+        JobScheduler.PENDING_JOB_REASON_INVALID_JOB_ID -> tr("Not scheduled")
+        JobScheduler.PENDING_JOB_REASON_UNDEFINED -> tr("Ready, no known reason to wait")
+        JobScheduler.PENDING_JOB_REASON_APP -> tr("The app's job service is off")
+        JobScheduler.PENDING_JOB_REASON_APP_STANDBY -> tr("App standby bucket (the app is rarely used)")
+        JobScheduler.PENDING_JOB_REASON_BACKGROUND_RESTRICTION -> tr("Background use is restricted for this app")
+        JobScheduler.PENDING_JOB_REASON_CONSTRAINT_BATTERY_NOT_LOW -> tr("Waiting for the battery to be above low")
+        JobScheduler.PENDING_JOB_REASON_CONSTRAINT_CHARGING -> tr("Waiting for charging")
+        JobScheduler.PENDING_JOB_REASON_CONSTRAINT_CONNECTIVITY -> tr("Waiting for internet")
+        JobScheduler.PENDING_JOB_REASON_CONSTRAINT_CONTENT_TRIGGER -> tr("Waiting for a content change")
+        JobScheduler.PENDING_JOB_REASON_CONSTRAINT_DEADLINE -> tr("Waiting for its deadline")
+        JobScheduler.PENDING_JOB_REASON_CONSTRAINT_DEVICE_IDLE -> tr("Waiting for the phone to be idle")
+        JobScheduler.PENDING_JOB_REASON_CONSTRAINT_MINIMUM_LATENCY -> tr("Waiting for its earliest start (backoff or schedule)")
+        JobScheduler.PENDING_JOB_REASON_CONSTRAINT_PREFETCH -> tr("Held until the app is likely to be opened")
+        JobScheduler.PENDING_JOB_REASON_CONSTRAINT_STORAGE_NOT_LOW -> tr("Waiting for free storage")
+        JobScheduler.PENDING_JOB_REASON_DEVICE_STATE -> tr("Phone state (Doze, Battery Saver, heat or memory)")
+        JobScheduler.PENDING_JOB_REASON_JOB_SCHEDULER_OPTIMIZATION -> tr("Android is waiting for a better time")
+        JobScheduler.PENDING_JOB_REASON_QUOTA -> tr("The app's background quota is used up")
+        JobScheduler.PENDING_JOB_REASON_USER -> tr("Held after a user action (force stop)")
+        else -> tr("Other reason ({0})", code)
     }
 
     /** Most telling first: what the owner can change (restrictions, battery, network) before timing. */
@@ -131,8 +132,8 @@ class JobDiagnostics(private val context: Context) {
 
     /** The netbus check after start, and the daily one. Blocking: call off the main thread. */
     fun speedcamSync(): List<JobWait> = listOf(
-        read("Speed camera list: check after start", NetbusWorker.FIRST),
-        read("Speed camera list: daily check", NetbusWorker.NAME),
+        read(tr("Speed camera list: check after start"), NetbusWorker.FIRST),
+        read(tr("Speed camera list: daily check"), NetbusWorker.NAME),
     )
 
     private fun read(title: String, uniqueName: String): JobWait {
@@ -181,25 +182,25 @@ object JobWaitWords {
     fun describe(w: JobWait, zone: ZoneId = ZoneId.systemDefault(), today: LocalDate = LocalDate.now(zone)): String {
         val parts = mutableListOf<String>()
         val state = when (w.workState) {
-            null -> "Not scheduled"
-            "ENQUEUED" -> if (w.reasons.isEmpty()) "Waiting" else null
-            "RUNNING" -> "Running now"
-            "SUCCEEDED" -> "Done"
-            "FAILED" -> "Failed"
-            "BLOCKED" -> "Waiting for another job"
-            "CANCELLED" -> "Cancelled"
+            null -> tr("Not scheduled")
+            "ENQUEUED" -> if (w.reasons.isEmpty()) tr("Waiting") else null
+            "RUNNING" -> tr("Running now")
+            "SUCCEEDED" -> tr("Done")
+            "FAILED" -> tr("Failed")
+            "BLOCKED" -> tr("Waiting for another job")
+            "CANCELLED" -> tr("Cancelled")
             else -> w.workState.lowercase()
         }
         state?.let(parts::add)
         if (w.reasons.isNotEmpty()) {
             parts += w.reasons.joinToString("; ") { PendingReasons.label(it) }
-            w.sinceMs?.let { parts += "since " + Format.dayTime(LocalDateTime.ofInstant(Instant.ofEpochMilli(it), zone), today) }
+            w.sinceMs?.let { parts += tr("since {0}", Format.dayTime(LocalDateTime.ofInstant(Instant.ofEpochMilli(it), zone), today)) }
         }
-        if (w.workState == "ENQUEUED") w.nextRunMs?.let { parts += "next run after " + Format.dayTime(LocalDateTime.ofInstant(Instant.ofEpochMilli(it), zone), today) }
+        if (w.workState == "ENQUEUED") w.nextRunMs?.let { parts += tr("next run after {0}", Format.dayTime(LocalDateTime.ofInstant(Instant.ofEpochMilli(it), zone), today)) }
         if (w.totals.isNotEmpty()) {
-            parts += "waited in total: " + w.totals.take(3).joinToString(", ") { (r, d) -> "${PendingReasons.label(r).replaceFirstChar { it.lowercase() }} ${Format.hoursMinutes(d)}" }
+            parts += tr("waited in total: {0}", w.totals.take(3).joinToString(", ") { (r, d) -> "${PendingReasons.label(r).replaceFirstChar { it.lowercase() }} ${Format.hoursMinutes(d)}" })
         }
-        if (w.api == ReasonApi.NONE && w.workState == "ENQUEUED") parts += "Android 14 or later says why"
+        if (w.api == ReasonApi.NONE && w.workState == "ENQUEUED") parts += tr("Android 14 or later says why")
         return parts.joinToString(" · ")
     }
 }

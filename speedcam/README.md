@@ -2,7 +2,7 @@
 
 `speedcamd` tells the driver about speed cameras ahead, through the camera's own speaker, early
 enough to slow down gently, and again at 200, 100 and 10 metres. The paired phone fetches the
-camera list (for India from netbus.in, plus OSM), converts it and pushes it to camweb whenever it
+camera list (India from netbus.in, other countries from OpenStreetMap, tools/speedcamgen/README.md), converts it and pushes it to camweb whenever it
 changes (API.md §18); speedcamd reads what camweb stored. The screen shows the distance
 (shell/README.md, "Speed camera ahead").
 
@@ -47,9 +47,16 @@ Source: `src/engine.rs` (pure, tested with synthetic tracks), `src/index.rs`, `s
 - **Ahead.** A camera counts when, for two fixes in a row: it is in front (bearing to it within
   30° of the course, or any bearing inside 60 m), within a lateral corridor of 30 m + 5° of the
   distance, closing at least half the speed over the last 0.9 s or more, and, when the list gives
-  a bearing and it is not bidirectional, enforcing traffic heading within 45° of our course.
+  a bearing, enforcing traffic heading within 45° of our course (for a bidirectional camera,
+  the bearing or its opposite: a camera on the road we cross is not ours) and not on a road beside
+  ours (next point).
   It is dropped after 3 misses. Only the nearest such camera is announced; cameras within 60 m of
   it share its callouts (pairs on one pole, both carriageways).
+- **On our road** (`off_road_m`), when the list gives a bearing. A road that leaves the car at its
+  course and passes the camera at the camera's bearing shows the camera between those two angles; what
+  is outside them is a sideways offset. Smoothed over the fixes, more than 28 m + 2% of the distance
+  is another road. So a parallel road is told from a bend, which the course alone cannot. Within 60 m
+  of the camera it is not asked.
 - **Passed.** Distance more than 50 m above the closest seen, growing by 15 m for two fixes, or
   behind us beyond 15 m. A passed camera is ignored until it is more than 300 m away or the car
   turns round (over 135°) with it ahead again.
@@ -65,6 +72,17 @@ Source: `src/engine.rs` (pure, tested with synthetic tracks), `src/index.rs`, `s
 - **Callouts**: 200 m (if more than 140 m are left), 100 m (if more than 60 m), 10 m (if not yet
   5 m past), once each per pass. When one is due, larger ones not yet said are skipped. They wait
   for a previous sound to end only briefly (1.5 s, 0.3 s for 10 m), else they are skipped.
+- **Too fast** (`speedcam_overspeed`, on by default). From where the early warning is due (at
+  least 200 m) until the camera is passed, when the list has its limit: two fixes above the limit
+  plus the tolerance (`speedcam_overspeed_tolerance`, default 5 km/h) turn the screen's badge red
+  with the limit; 2 km/h below ends it. Said once per pass, after the 200 or 100 m callout, or alone
+  when nothing else is due. The speed is the GPS speed, not the speedometer's (which reads a little
+  high). It is about cameras only: the limits of other roads are not known here.
+- **Rest reminder** (`src/rest.rs`, `speedcam_rest_reminder`, off by default). After 90, 120 or 180
+  minutes of driving: "take a break", 60 s on the screen, again every 30 minutes. A pause up to 2
+  minutes counts as driving; 15 minutes without driving start the count again. It waits while a camera
+  is ahead. It needs no list and works with alerts off. The count is in memory only: a camera that
+  loses power with the ignition starts from zero, also after a short stop.
 - **GPS.** No fix, a void fix or a missing position: nothing is announced; 10 s without a valid fix
   forgets everything. Time is the process's monotonic clock, so an unset or jumping wall clock
   does not matter. The mux connection is dropped while there is nothing to do.
@@ -72,12 +90,15 @@ Source: `src/engine.rs` (pure, tested with synthetic tracks), `src/index.rs`, `s
 ### Trade-offs
 
 - **Parallel roads, service roads.** A camera watching the other direction is never announced
-  when the list gives its bearing. One beside a parallel road in the same direction is the weak
-  case: the corridor widens with distance (so a camera ahead on our own road is not lost to GPS
-  error far out), so a camera on a road 40 m to the side is inside it beyond about 115 m. Its early
-  warning and 200 m callout can be said; closer in it leaves the corridor and the 100 and 10 m
-  callouts are not. A narrower far corridor would miss real cameras on curving approaches; the
-  owner can turn off types that cause this most (`speedcam_types`).
+  when the list gives its bearing, and one beside a parallel road 45 m away or more is not either
+  (`tests/drives.rs`, with 3 m of GPS noise). A road nearer than about 30 m (a service road, the
+  local lanes of a motorway) cannot be told apart. A camera without a bearing (4 of 91 in Estonia, 19 of 284 in
+  Slovenia, most of India's government records) has only the old corridor, which widens with distance: on a road 40 m to the side it is
+  inside beyond about 115 m, so its early warning and 200 m callout can be said and the 100 and 10 m
+  ones are not. The owner can turn off types that cause this most (`speedcam_types`).
+- **Section control.** Each end (or each camera the map has) is announced as an average-speed camera with
+  its limit. The average over the section is not measured, and nothing is said inside it.
+- **Red-light cameras** are announced like the others, also at a green light: the camera cannot see it.
 - **Flyovers and underpasses.** GPS has no usable height here, so a camera on the road below or
   above, in the same direction, is announced. Asking for a bearing in the list is the main defence;
   the alternative (map matching) needs a road map on the camera.
@@ -207,13 +228,68 @@ written in this mode.
 
 ### Speech
 
-From the speed-camera voice pack the phone pushes (`DTTVOX01`, 45 clips, about 550 KB in
-English; voice/README.md); the sequence is decoded from IMA ADPCM and joined with 90 ms gaps.
+From the speed-camera voice pack the phone pushes (`DTTVOX01`, 89 clips, 0.93 to 1.39 MB;
+voice/README.md); the sequence is decoded from IMA ADPCM and joined with 90 ms gaps.
 The early warning's parts are joined in the pack's `order` (`speech::clips_in`): English
 "Speed camera ahead" "in 450 metres." "Speed limit 60."; Hindi, distance first, "साढ़े चार सौ
 मीटर आगे" "स्पीड कैमरा।" "स्पीड लिमिट साठ।".
 Without a pack, a chime: two tones for the early warning and 200/100 m, three short beeps for
-10 m.
+10 m. A pack without `sc_over_limit` or `sc_rest` (the two optional clips) gives high-low-high-low for
+too fast and three falling tones for the rest reminder.
+
+## Guidance
+
+The engine is navd's, the navigation add-on (navd/README.md): speedcamd asks it over its socket and
+stays the one that speaks. Without the add-on camweb stores no route, so nothing here runs.
+
+speedcamd also follows the route the phone sent and says the turns (`src/guide.rs`;
+docs/NAVIGATION.md "Camera processes"), because it owns the speaker: one process, one queue.
+
+- **No route: nothing.** One `stat` of `/tmp/nav/route.bin` at the 5 s file check. No thread, no
+  pack, no open file, no GPS connection of its own.
+- **A route** (the file appeared or changed): a worker thread ("nav", 256 KiB of stack) reads
+  the route and hands it to navd, which opens the pack with its id in `/mnt/mmc/.dtt-maps` (32
+  pages of 8 KiB kept) and follows with the fixes the daemon already gets. The main thread hands each fix over without
+  waiting (one it has no time for is dropped) and gets back the `nav` section and the clip ids.
+  The worker waits for navd, and navd for the card, so a slow or pulled card cannot delay a
+  camera alert. navd gone: up to 10 tries, 1 s apart, then the section says `lost`.
+  The GPS connection and the voice pack are held while a route is followed, as for alerts.
+- **Who speaks first.** Camera callouts are never held back by guidance. A turn is said when the
+  speaker is free and no callout is due before the sentence would end (the early warning's zone
+  for a camera not yet announced, then the 200, 100 and 10 m marks). A turn that waited is said
+  with its distance as it is now; too near for that, the manoeuvre alone; too near for that,
+  nothing. "Route changed" and "arrived" are dropped after 12 s. The rest reminder waits for
+  both. Known gap: a camera that first comes into range under about 200 m (a list reloaded on
+  the way, a GPS fix that just came back) while a turn is being said loses that one callout.
+- **Voice.** The clips are optional in a pack (`dtt_core::voicepack::GUIDANCE_CLIPS`): a
+  sentence is spoken only when the pack has every clip of it, else one soft chime of two rising
+  tones. Prompts play at the speed-camera volume; with that OFF the screen still guides.
+- **The end.** Arrived: the worker and the pack are let go; the section stays `arrived` until
+  the phone removes the route. The pack file gone or changed (looked at every 5 s by the
+  worker: the card pulled, the pack removed), a page that fails its checksum, a read error, a
+  route that does not fit, no pack with the route's id: state `lost`, one chime, the worker
+  ends, and nothing is tried again until the route file changes. None of these can panic the
+  daemon: the worker returns errors, and what it sends is the only thing the main thread reads.
+- **Files** (CONTRACTS "Maps and the route"): `/tmp/nav-follow/route.bin` and `guidance.json`,
+  in RAM, removed with the route. Nothing is written to the card or to flash.
+- **Too fast at a camera without a limit.** While the car is on the route, the limit of the
+  route's road from the map (when it has one) stands in for a camera whose list entry has no
+  limit. Off the route, without a route or without a limit in the map: as before.
+- **Log.** That guidance started (`guidance: a route to follow`), each prompt as
+  `guidance: a prompt, 1.8 s: played`, and how it ended (`guidance ended: arrived`, or why it
+  was lost). Never the turn, the road, the position, the pack's name or id.
+
+**Cost** (estimates from the code, not measured on a camera; the `dtt` binary grew by
+79,432 bytes, 46 KB gzipped, measured). Without a route: no memory, one
+`stat` in 5 s. With a route: the thread's stack (256 KiB reserved, a few tens of KiB touched
+unless a way back is searched), up to 256 KiB of pack pages, 4 bytes an edge for the route and
+about 12 bytes an edge and 16 bytes a point of its line: about 0.5 MiB for a 100 km route, up
+to about 6 MiB for the largest route camweb takes (50,000 edges). A fix: a walk over the few
+hundred metres of line around the car, on the order of 0.1 M instructions, twice a second: well
+under 0.1 % of one core. A wrong turn: the search for the way back, up to 4,000 edges (about
+65–100 ms of one core, 176 KiB), and when that finds none a new route of up to 50,000 edges
+(up to about 1 s of one core and 2–3 MiB for its duration), on the worker at the daemon's nice
+5, plus whatever pages it needs from the card. One small file written to RAM a second.
 
 ## Files, settings, feed
 
@@ -231,7 +307,7 @@ problem report), plus the first failure of each kind. Nothing goes to the activi
 recorderd's signed evidence log, and an alert is not evidence of anything recorded. Nothing goes
 to the card.
 
-**Idle.** No helper processes. Two threads: main and GPS. With no list or alerts off it holds no
+**Idle.** No helper processes. Two threads: main and GPS (a third while a route is followed, "Guidance"). With no list or alerts off, and no rest reminder, it holds no
 GPS connection, the GPS thread is parked, the voice pack is not loaded, and the main thread
 sleeps in `poll` until the 5 s file check or a feed client. With a list but no fix it is
 connected to the mux and the GPS thread reads its lines; the main thread is woken only by the
@@ -239,10 +315,15 @@ first fix. While driving: one fix every 0.4 to 0.5 s (2 Hz with cardv; of record
 10 Hz the GPS thread passes on every fourth), a grid search and a few comparisons each.
 
 **Memory.** 20 bytes a camera in memory (the ids stay on flash): 1.0 MB at the 50,000-camera
-limit, 25 KB for the 1,244 netbus.in cameras of today. Plus the voice pack while alerts are on
-(about 0.55 MB) and a few hundred KB for one sentence.
+limit, 25 KB for the 1,244 netbus.in cameras of today. While alerts are on the voice
+pack's file is held open with only its header in memory (since 24 Dec 2026; before, all 0.55 MB of it);
+it is read whole once, to check it, and one sentence takes a few hundred KB while it is said.
 
-Measured 20 Dec 2026 under qemu-system-arm (Cortex-A7, the emulator kernel, the release `dtt`
+The matching, the too-fast warning and the rest reminder add 16 bytes per tracked camera (a handful at a
+time), under 100 bytes for the clock, and a few comparisons per fix. With the rest reminder on and
+no list, the GPS connection and the voice pack's header are held too.
+
+Measured 20 Dec 2026, before those and with the whole pack in memory, under qemu-system-arm (Cortex-A7, the emulator kernel, the release `dtt`
 multicall binary from the slot's ramfs; `/proc/PID/status`):
 
 | State | VmSize (VSZ) | VmRSS | RssAnon | CPU |
@@ -257,9 +338,8 @@ Most of the RSS is pages of the shared `dtt` binary (the slot's ramfs), not spee
 
 Decided conservatively until the owner says otherwise:
 
-- **Language**: English (`speedcam-en`, Kokoro af_heart) unless the owner picks Hindi
-  (`speedcam-hi`, Kokoro, 20 Dec 2026) in *Settings › Speed cameras › Alert voice*; the app
-  pushes the picked pack.
+- **Language**: the app's own (English when there is no voice for it) until the owner picks one of the
+  eight in *Settings › Speed cameras › Alert voice*; the app pushes that pack.
 - **Volume** (decided by the owner, 20 Dec 2026): the user's speaker volume rules. Alerts are
   never louder than it, and with it OFF (the stock default on a camera set up by the stock UI)
   the badge shows and nothing is played, unless the user turns on
@@ -301,11 +381,12 @@ Expected log (host run with the English pack; times ±0.5 s):
 speedcamd: bench run: 103 fixes over 51.0 s, 1 track camera(s) through cardv, lowest volume (lab)
 speedcamd: voice pack English · Kokoro Heart (1ec32ff5…)
 speedcamd: sim 26.5 s: say "speed_fixed ahead, in 350 m, limit 60" at 364 m, 100 km/h, 4.5 s of speech: played (-33 dB)
+speedcamd: sim 31.0 s: say "over the limit" at 241 m, 91 km/h, 0.4 s of speech: played (-33 dB)
 speedcamd: sim 32.5 s: say "200 m" at 205 m, 85 km/h, 1.7 s of speech: played (-33 dB)
 speedcamd: sim 37.0 s: say "100 m" at 111 m, 65 km/h, 1.8 s of speech: played (-33 dB)
 speedcamd: sim 42.5 s: say "10 m" at 18 m, 60 km/h, 0.8 s of speech: played (-33 dB)
 speedcamd: sim 44.5 s: passed a speed_fixed camera (closest 1 m)
-speedcamd: bench run done: 4 announcement(s) played
+speedcamd: bench run done: 5 announcement(s) played
 ```
 
 Without a voice pack the early warning is the chime at about 300 m (sim 28 s). Without

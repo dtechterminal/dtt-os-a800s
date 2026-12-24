@@ -132,6 +132,14 @@ pub const VOICE_CLIPS: &[&str] = &[
     "sc_at_10",
 ];
 
+/// Said over the limit near a camera (`speedcam_overspeed`): "Watch your speed."
+pub const CLIP_OVER_LIMIT: &str = "sc_over_limit";
+/// The rest reminder (`speedcam_rest_reminder`): "You have been driving for a long time. Please take a break."
+pub const CLIP_REST: &str = "sc_rest";
+/// Clips newer than the first packs: a pack may lack them, and speedcamd then plays a chime in
+/// their place. (Making them required would refuse every pack made before them.)
+pub const OPTIONAL_VOICE_CLIPS: &[&str] = &[CLIP_OVER_LIMIT, CLIP_REST];
+
 /// Camera type (`type`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kind {
@@ -838,6 +846,17 @@ pub const SETTING_TYPES: &str = "speedcam_types";
 /// `ON`: with the speaker off, alerts are still spoken, at [`SPEAKER_OFF_VOLUME`] (owner,
 /// 20 Dec 2026). Default `OFF`: with the speaker off they are on the screen only.
 pub const SETTING_SPEAK_WHEN_OFF: &str = "speedcam_speak_when_speaker_off";
+/// `ON` (default): too fast near a camera whose limit is known, the screen shows it and the
+/// camera says so.
+pub const SETTING_OVERSPEED: &str = "speedcam_overspeed";
+/// How far over the limit counts ([`OVERSPEED_TOLERANCES`], km/h).
+pub const SETTING_OVERSPEED_TOLERANCE: &str = "speedcam_overspeed_tolerance";
+/// `OFF` (default) or minutes of driving ([`REST_MINUTES`]) until the rest reminder.
+pub const SETTING_REST: &str = "speedcam_rest_reminder";
+/// `speedcam_overspeed_tolerance` options, km/h.
+pub const OVERSPEED_TOLERANCES: [u8; 5] = [0, 5, 10, 15, 20];
+/// `speedcam_rest_reminder` options besides `OFF`, minutes.
+pub const REST_MINUTES: [u16; 3] = [90, 120, 180];
 /// The level of an alert spoken with the speaker off (`speedcam_speak_when_speaker_off`): the
 /// quietest speaker step, the stock "Low" (speaker steps 0/40/70/100), never above
 /// `speedcam_volume`.
@@ -898,6 +917,12 @@ pub struct Settings {
     /// `speedcam_speak_when_speaker_off`: with the speaker off, speak at
     /// [`SPEAKER_OFF_VOLUME`] instead of showing the alert on the screen only.
     pub speak_when_speaker_off: bool,
+    /// `speedcam_overspeed`.
+    pub overspeed: bool,
+    /// `speedcam_overspeed_tolerance`, km/h.
+    pub overspeed_tolerance: u8,
+    /// `speedcam_rest_reminder`, minutes; 0 is off.
+    pub rest_min: u16,
 }
 
 impl Default for Settings {
@@ -907,6 +932,9 @@ impl Default for Settings {
             volume: 70,
             types: Types::All,
             speak_when_speaker_off: false,
+            overspeed: true,
+            overspeed_tolerance: 5,
+            rest_min: 0,
         }
     }
 }
@@ -916,6 +944,10 @@ impl Settings {
     pub fn from_json(b: &[u8]) -> Settings {
         let mut s: Settings = serde_json::from_slice(b).unwrap_or_default();
         s.volume = s.volume.min(100);
+        s.overspeed_tolerance = s.overspeed_tolerance.min(50);
+        if s.rest_min != 0 && !REST_MINUTES.contains(&s.rest_min) {
+            s.rest_min = 0;
+        }
         s
     }
 }
@@ -1113,8 +1145,14 @@ mod tests {
         assert_eq!(Types::parse("NO_MOBILE"), Some(Types::NoMobile));
         assert_eq!(
             serde_json::to_string(&Settings::default()).unwrap(),
-            r#"{"alerts":true,"volume":70,"types":"ALL","speak_when_speaker_off":false}"#
+            r#"{"alerts":true,"volume":70,"types":"ALL","speak_when_speaker_off":false,"overspeed":true,"overspeed_tolerance":5,"rest_min":0}"#
         );
+        // A file from before the overspeed warning and the rest reminder: their defaults.
+        let old = Settings::from_json(br#"{"alerts":true,"volume":70,"types":"ALL"}"#);
+        assert_eq!(old, Settings::default());
+        let s = Settings::from_json(br#"{"rest_min":7,"overspeed_tolerance":200}"#);
+        assert_eq!((s.rest_min, s.overspeed_tolerance), (0, 50));
+        assert_eq!(Settings::from_json(br#"{"rest_min":120}"#).rest_min, 120);
     }
 
     #[test]
@@ -1163,6 +1201,7 @@ mod tests {
             VOICE_CLIPS.len(),
             Kind::ALL.len() + EARLY_DISTANCES_M.len() + SPOKEN_LIMITS_KMH.len() + 3
         );
-        assert!(VOICE_CLIPS.len() <= crate::voicepack::MAX_CLIPS);
+        assert!(VOICE_CLIPS.len() + OPTIONAL_VOICE_CLIPS.len() <= crate::voicepack::MAX_CLIPS);
+        assert!(!OPTIONAL_VOICE_CLIPS.iter().any(|c| VOICE_CLIPS.contains(c)));
     }
 }

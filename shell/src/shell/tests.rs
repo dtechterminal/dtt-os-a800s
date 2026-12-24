@@ -910,6 +910,47 @@ fn a_key_skips_the_boot_screen_and_the_start_check_and_does_nothing_else() {
     assert_eq!(*s.shell.screen(), Screen::Home, "Menu key not acted on");
 }
 
+/// The owner's start picture takes the boot screen's place and nothing else: the same times,
+/// the same keys, and it is not kept in memory afterwards.
+#[test]
+fn a_start_picture_stands_in_for_the_boot_screen() {
+    let mut s = run(&format!(
+        "at 0 boot picture\nat 1000 status {READY}\nat 1000 status {{\"wifi\": {{\"mode\": \"hotspot\"}}}}"
+    ));
+    assert!(s.shell.comp.picture().is_some());
+    assert_eq!(s.shell.build().0.len(), 1, "the picture alone");
+    let frames = s.shell.stats().frames;
+    s.advance(2_000);
+    assert!(s.shell.booting());
+    assert_eq!(s.shell.stats().frames, frames, "drawn once");
+    s.advance(3_100);
+    assert!(!s.shell.booting(), "as long as the boot screen, no longer");
+    assert!(s.shell.comp.picture().is_none(), "its memory is free again");
+    assert!(has(&s, "READY"));
+    // A slow start says what it waits for.
+    let mut s = run("at 0 boot picture");
+    s.advance(7_000);
+    assert!(!has(&s, "Checking the memory card"));
+    s.advance(8_500);
+    assert!(has(&s, "Checking the memory card"));
+    s.advance(31_000);
+    assert!(!s.shell.booting());
+}
+
+#[test]
+fn an_impact_without_a_clip_is_not_called_saved() {
+    let mut s = run("at 0 status {}");
+    let now = s.shell.now;
+    s.shell
+        .on_event(&json!({"kind": "gsensor", "clip_ids": []}), now);
+    assert!(has(&s, "NOT SAVED") && has(&s, "No space left for event clips."));
+    s.shell.on_event(
+        &json!({"kind": "gsensor", "clip_ids": ["Event/EV20261217-101642-000201"]}),
+        now,
+    );
+    assert!(has(&s, "SAVED"));
+}
+
 #[test]
 fn boot_steps_follow_the_status() {
     use crate::screens::Step;
@@ -1038,7 +1079,10 @@ fn the_board_words_fit_their_columns() {
     s.shell.refresh_cam_settings();
     for m in MENUS {
         for (c, _) in s.shell.menu(m).cols.iter().flatten() {
-            let w = dots::width(crate::assets::Font::Key50, &c.word);
+            // LANGUAGE is the one word that takes the smaller style.
+            let (font, _) = dots::fitted(i18n::places::KEY.fonts, &c.word, dots::COL_W - 48);
+            assert!(font == crate::assets::Font::Key50 || c.word == "LANGUAGE");
+            let w = dots::width(font, &c.word);
             assert!(w <= dots::COL_W - 48, "{m:?} {}: {w}", c.word);
         }
     }
@@ -1476,7 +1520,7 @@ fn shell_socket_settings() {
     };
     assert_eq!(
         s.shell.on_ctl("settings", t),
-        json!({"ok": true, "values": {"driving_view": "live", "driving_keys": "hidden"}})
+        json!({"ok": true, "values": {"driving_view": "live", "driving_keys": "hidden", "language": "en"}})
     );
     assert!(!has(&s, "SAVE"));
     assert_eq!(

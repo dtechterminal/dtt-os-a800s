@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dtt.a800s.camera.SettingSpec
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.common.BlobIcon
 import dtt.a800s.ui.common.BlobTone
 import dtt.a800s.ui.common.BoardGroup
@@ -51,65 +52,68 @@ internal fun SpeedcamSection(
     onSources: () -> Unit,
     onIncludeOther: (Boolean) -> Unit,
     onVoice: (String) -> Unit,
+    onCountries: () -> Unit,
 ) {
     val s = MaterialTheme.colorScheme
-    val count = specs.size + 4 + if (ui.voice != null) 1 else 0
+    val india = ui.countries?.india ?: true
+    val count = specs.size + (if (india) 4 else 2) + if (ui.voice != null) 1 else 0
     var choosingVoice by remember { mutableStateOf(false) }
     Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
         BoardGroup {
             specs.forEachIndexed { i, spec -> settingRow(spec, groupShape(i, count), SHAPES[i % SHAPES.size]) }
             var i = specs.size
             // A phone setting (which cameras the phone sends), so no S9 check.
-            BoardRow(
-                "Other cameras", groupShape(i, count), subtitle = ui.otherSub,
+            if (india) BoardRow(
+                tr("Other cameras"), groupShape(i, count), subtitle = ui.otherSub,
                 leading = { BlobIcon(BoardIcons.Eye, SHAPES[i % SHAPES.size], BlobTone.Primary) },
                 toggled = ui.includeOther,
                 onToggle = onIncludeOther,
                 trailing = { BoardSwitch(ui.includeOther, null) },
             )
-            i++
+            if (india) i++
             // A phone choice (which carried pack the phone sends), so no S9 check, as above.
             ui.voice?.let { v ->
                 BoardRow(
-                    "Alert voice", groupShape(i, count), subtitle = v.sub,
+                    tr("Alert voice"), groupShape(i, count), subtitle = v.sub,
                     leading = { BlobIcon(DttIcons.Speaker, SHAPES[i % SHAPES.size], BlobTone.Primary) },
-                    onClick = { choosingVoice = true }, onClickLabel = "Choose the alert voice", trailing = { Chevron() },
+                    onClick = { choosingVoice = true }, onClickLabel = tr("Choose the alert voice"), trailing = { Chevron() },
                 )
                 i++
             }
-            BoardRow(
+            if (india) BoardRow(
                 ui.listTitle, groupShape(i, count), subtitle = ui.listSub,
                 leading = { BlobIcon(BoardIcons.Download, SHAPES[i % SHAPES.size], BlobTone.Primary) },
                 trailing = {
                     FilledTonalButton(onClick = { haptics.perform(HapticEvent.Press); onCheckNow() }, enabled = !ui.checking) {
-                        Text(if (ui.checking) "Checking" else "Check now")
+                        Text(if (ui.checking) tr("Checking") else tr("Check now"))
                     }
                 },
             )
-            i++
+            if (india) i++
             BoardRow(
-                "On the camera", groupShape(i, count), subtitle = ui.camera,
+                tr("On the camera"), groupShape(i, count), subtitle = ui.camera,
                 leading = { BlobIcon(BoardIcons.Videocam, SHAPES[i % SHAPES.size], BlobTone.Primary) },
             )
             i++
             BoardRow(
-                "Data sources", groupShape(i, count), subtitle = SpeedcamText.credits(ui.sources),
+                tr("Data sources"), groupShape(i, count), subtitle = SpeedcamText.credits(ui.sources),
                 leading = { BlobIcon(DttIcons.Info, SHAPES[i % SHAPES.size], BlobTone.Secondary) },
-                onClick = onSources, onClickLabel = "Licences", trailing = { Chevron() },
+                onClick = onSources, onClickLabel = tr("Licences"), trailing = { Chevron() },
             )
         }
-        if (ui.listError || ui.cameraError) {
+        if ((ui.listError && india) || ui.countries?.osmError == true || ui.cameraError) {
             Txt(
-                "Alerts keep using the list already on the camera.", style = BoardText.rowSub, color = s.onSurfaceVariant,
+                tr("Alerts keep using the list already on the camera."), style = BoardText.rowSub, color = s.onSurfaceVariant,
                 modifier = Modifier.padding(start = 4.dp, top = 6.dp),
             )
         }
+        ui.countries?.let { SpeedcamCountryGroup(it, haptics, onCountries, onCheckNow) }
     }
     val voice = ui.voice
     if (choosingVoice && voice != null) {
         AlertDialog(
             onDismissRequest = { choosingVoice = false },
-            title = { Text("Alert voice") },
+            title = { Text(tr("Alert voice")) },
             text = {
                 Column {
                     voice.options.forEach { o ->
@@ -128,7 +132,7 @@ internal fun SpeedcamSection(
                     }
                 }
             },
-            confirmButton = { PressTextButton(onClick = { choosingVoice = false }) { Text("Cancel") } },
+            confirmButton = { PressTextButton(onClick = { choosingVoice = false }) { Text(tr("Cancel")) } },
         )
     }
 }

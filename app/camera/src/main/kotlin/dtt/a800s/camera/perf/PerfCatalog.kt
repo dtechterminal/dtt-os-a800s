@@ -1,5 +1,8 @@
 package dtt.a800s.camera.perf
 
+import dtt.a800s.i18n.trKey
+import dtt.a800s.i18n.trOf
+
 /**
  * The tests the picker offers. The camera's own presets (§17.3: 0–100 km/h, 0–60 mph, 100–0
  * km/h, 60–0 mph) come first and are sent by id; the rest are the common speed ranges and
@@ -9,7 +12,11 @@ package dtt.a800s.camera.perf
  */
 object PerfCatalog {
 
-    enum class Group(val title: String) { ACCELERATION("Acceleration"), DISTANCE("Distance"), BRAKING("Braking") }
+    enum class Group(private val key: String) {
+        ACCELERATION(trKey("Acceleration")), DISTANCE(trKey("Distance")), BRAKING(trKey("Braking"));
+
+        val title: String get() = trOf(key)
+    }
 
     data class Entry(val id: String, val group: Group, val unit: SpeedUnit, val test: TestSetup) {
         val label: String get() = PerfMath.label(test)
@@ -88,5 +95,9 @@ object PerfCatalog {
             )
         }
 
-    enum class CustomKind(val title: String) { ACCELERATION("Acceleration"), DISTANCE("Distance"), BRAKING("Braking") }
+    enum class CustomKind(private val key: String) {
+        ACCELERATION(trKey("Acceleration")), DISTANCE(trKey("Distance")), BRAKING(trKey("Braking"));
+
+        val title: String get() = trOf(key)
+    }
 }

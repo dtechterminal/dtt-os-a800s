@@ -1,7 +1,8 @@
 //! `/tmp/speedcam.sock`: the local-service socket the screen reads (docs/CONTRACTS.md "Local
 //! services"): one command per line, at most 256 bytes; `status` → `{"ok":true,"data":{…}}`;
 //! `subscribe` → `{"type":"snapshot","data":{"speedcam":…}}`, then
-//! `{"type":"state","data":{"speedcam":…}}` whenever the section changes. A client that does
+//! `{"type":"state","data":{"speedcam":…}}` whenever the section changes. With a route to follow
+//! the data also has the `nav` section (docs/NAVIGATION.md), sent on its own when it changes. A client that does
 //! not keep up is dropped, never waited for.
 
 use std::io::{self, Read, Write};
@@ -26,6 +27,8 @@ pub struct Feed {
     listener: UnixListener,
     clients: Vec<Client>,
     section: Value,
+    /// The `nav` section (guidance); null without a route.
+    nav: Value,
 }
 
 impl Feed {
@@ -40,6 +43,7 @@ impl Feed {
             listener,
             clients: Vec::new(),
             section: Value::Null,
+            nav: Value::Null,
         })
     }
 
@@ -63,6 +67,7 @@ impl Feed {
             });
         }
         let section = self.section.clone();
+        let nav = self.nav.clone();
         self.clients.retain_mut(|c| {
             let mut buf = [0u8; 512];
             loop {
@@ -77,10 +82,10 @@ impl Feed {
                 let line: Vec<u8> = c.inbuf.drain(..=i).collect();
                 let cmd = String::from_utf8_lossy(&line).trim().to_string();
                 let reply = match cmd.as_str() {
-                    "status" => json!({"ok": true, "data": {"speedcam": section}}),
+                    "status" => json!({"ok": true, "data": {"speedcam": section, "nav": nav}}),
                     "subscribe" => {
                         c.subscribed = true;
-                        json!({"type": "snapshot", "data": {"speedcam": section}})
+                        json!({"type": "snapshot", "data": {"speedcam": section, "nav": nav}})
                     }
                     _ => json!({"ok": false, "error": "invalid_value",
                                 "message": "commands: status, subscribe"}),
@@ -108,6 +113,20 @@ impl Feed {
         }
         self.section = section;
         let msg = json!({"type": "state", "data": {"speedcam": self.section}});
+        self.clients
+            .retain_mut(|c| !c.subscribed || Self::write(c, &msg));
+    }
+}
+
+impl Feed {
+    /// Sets the `nav` section (`Value::Null`: no route); subscribers get it when it changed,
+    /// on its own, so the speed-camera section is not sent again with every metre driven.
+    pub fn publish_nav(&mut self, nav: Value) {
+        if nav == self.nav {
+            return;
+        }
+        self.nav = nav;
+        let msg = json!({"type": "state", "data": {"nav": self.nav}});
         self.clients
             .retain_mut(|c| !c.subscribed || Self::write(c, &msg));
     }

@@ -268,6 +268,60 @@ pub fn slot_update(pkg: &[u8]) -> Result<SlotUpdate, String> {
     }
 }
 
+/// The navigation add-on's program (`os/out/navd`), which no image holds, to try in the guest.
+const NAVD: &str = "DTT_EMU_NAVD";
+const NAVD_FILE: &str = "NAVD.BIN";
+
+/// navd (navd/README.md): without the add-on a start says so and nothing runs; with its program
+/// where the updater puts it ([`NAVD`]), it runs as its own user, on a socket for its group.
+fn navigation_add_on(q: &mut Qemu, r: &mut Report, with_program: bool) {
+    const CTL: &str = "dtt-supervisor --config /etc/dtt/services.toml ctl";
+    let (_, out) = sh(
+        q,
+        &format!("ls /usr/bin/navd /pkg/a/bin/navd 2>&1; {CTL} start navd 2>&1; {CTL} status 2>&1"),
+    );
+    r.check(
+        out.contains("not installed")
+            && out.matches("No such file").count() == 2
+            && service_state(&out, "navd") == Some("stopped"),
+        "navigation is an add-on: not in the image, and a start answers `not installed`",
+        &out,
+    );
+    if !with_program {
+        return;
+    }
+    let (_, out) = sh(
+        q,
+        &format!(
+            "mkdir -p /tmp/emu-sd /pkg/a/bin && mount -t vfat -o noatime /dev/vdb1 /tmp/emu-sd && \
+             cp /tmp/emu-sd/{NAVD_FILE} /pkg/a/bin/navd && chmod 0755 /pkg/a/bin/navd; \
+             umount /tmp/emu-sd; {CTL} start navd 2>&1; \
+             i=0; while [ $i -lt 15 ] && [ ! -S /tmp/navd.sock ]; do sleep 1; i=$((i+1)); done; \
+             ls -l /tmp/navd.sock 2>&1; ps -o user,args | grep '[/]navd --socket'; \
+             for u in camweb speedcam netd; do \
+             su -s /bin/sh $u -c '[ -w /tmp/navd.sock ]' && echo $u=yes || echo $u=no; done; \
+             {CTL} status 2>&1"
+        ),
+    );
+    let sock = out
+        .lines()
+        .find(|l| l.ends_with("/tmp/navd.sock"))
+        .unwrap_or("");
+    r.check(
+        service_state(&out, "navd") == Some("running")
+            && sock.starts_with("srw-rw----")
+            && sock.contains(" navd ")
+            && sock.contains(" dtt-nav ")
+            && out.contains("/pkg/a/bin/navd --socket")
+            && ["camweb=yes", "speedcam=yes", "netd=no"]
+                .iter()
+                .all(|w| out.contains(w)),
+        "the add-on's program runs as navd; camweb and speedcam reach its socket, netd does not",
+        &out,
+    );
+    let _ = sh(q, &format!("{CTL} stop navd; rm -f /pkg/a/bin/navd"));
+}
+
 /// In the running guest: the package staged as camweb stages it, then verified and installed by
 /// the updater's own user, on the MTD devices.
 fn install_slot_update(q: &mut Qemu, r: &mut Report, u: &SlotUpdate) {
@@ -868,6 +922,13 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     if let Some((b, _)) = &update {
         on_card.push((SLOT_UPDATE_FILE, b));
     }
+    let navd = match std::env::var_os(NAVD) {
+        Some(p) => Some(std::fs::read(&p).map_err(|e| format!("{NAVD}: {e}"))?),
+        None => None,
+    };
+    if let Some(b) = &navd {
+        on_card.push((NAVD_FILE, b));
+    }
     sd::create(&card, SD_CARD_SIZE, &on_card)?;
     let card_img = sd::read_dir(&card, "")?
         .unwrap_or_default()
@@ -1316,6 +1377,7 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         "perfd on request (`ctl start perfd`, as camweb asks): running, /tmp/perfd.sock 0660 root:dtt-ctl, answers `perfd ctl status`",
         &pf,
     );
+    navigation_add_on(q, &mut r, navd.is_some());
     // netd starts after wifi-driver, which waits for wlan0: QEMU has no Wi-Fi chip. In the
     // image netd is the same `dtt` binary as camweb (dtt/README.md).
     r.note(

@@ -26,6 +26,11 @@ data class AppJob(
         NEEDS_USER,
         FAILED,
     }
+
+    companion object {
+        /** The [detail] of a job the user cancelled; [UpdateCards] says it in the app's language. */
+        const val CANCELLED = "Cancelled"
+    }
 }
 
 /** The camera package of a release on its way to the camera (API §11). */

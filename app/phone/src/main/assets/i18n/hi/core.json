@@ -1,0 +1,16 @@
+{
+ "No camera link": "कैमरे से कनेक्शन नहीं है",
+ "No clip {0}.": "क्लिप {0} नहीं मिली।",
+ "No device key from pairing to verify the clips with": "क्लिप की पुष्टि के लिए पेयरिंग वाली डिवाइस कुंजी नहीं है",
+ "No key for signed calls": "साइन किए गए अनुरोधों के लिए कुंजी नहीं है",
+ "Only event and marked clips carry proof.": "सबूत सिर्फ़ इवेंट और आपकी लॉक की गई क्लिप के साथ होता है।",
+ "Request signing failed ({0})": "अनुरोध साइन नहीं हो सका ({0})",
+ "The camera did not answer in time": "कैमरे ने समय पर जवाब नहीं दिया",
+ "The camera did not finish checking the package": "कैमरे ने पैकेज की जांच पूरी नहीं की",
+ "The camera link was closed": "कैमरे से कनेक्शन बंद हो गया",
+ "The camera refused the package": "कैमरे ने पैकेज स्वीकार नहीं किया",
+ "The download was stopped": "डाउनलोड रोक दिया गया",
+ "The package on the phone does not match its SHA-256": "फ़ोन पर मौजूद पैकेज अपने SHA-256 से मेल नहीं खाता",
+ "The upload was stopped": "अपलोड रोक दिया गया",
+ "Unknown pairing session": "अनजान पेयरिंग सेशन"
+}

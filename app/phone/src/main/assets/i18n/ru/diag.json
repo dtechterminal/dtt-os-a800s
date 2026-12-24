@@ -1,0 +1,21 @@
+{
+ "A permission changed": "Изменилось разрешение",
+ "A process it needs ended": "Завершился нужный приложению процесс",
+ "Crashed": "Сбой",
+ "Crashed (native code)": "Сбой (нативный код)",
+ "Ended by the system": "Завершено системой",
+ "Ended while frozen": "Завершено в замороженном состоянии",
+ "Failed to start": "Не запустилось",
+ "Not responding (ANR)": "Не отвечало (ANR)",
+ "Over Android's memory limit for the app": "Превышен лимит памяти Android для приложения",
+ "Reason {0}": "Причина {0}",
+ "Stopped by a signal": "Остановлено сигналом",
+ "Stopped by you (Force stop)": "Остановлено вами («Остановить»)",
+ "Stopped by you (task manager)": "Остановлено вами (диспетчер задач)",
+ "The app closed itself": "Приложение закрылось само",
+ "The app was disabled": "Приложение отключено",
+ "The app was updated": "Приложение обновлено",
+ "The phone ran low on memory": "На телефоне не хватило памяти",
+ "The system saw unusual resource use": "Система заметила необычный расход ресурсов",
+ "Used too much of the phone's resources": "Слишком большой расход ресурсов телефона"
+}

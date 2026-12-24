@@ -1,9 +1,7 @@
 package dtt.a800s.voice
 
-import android.app.LocaleManager
 import android.content.Context
 import android.content.res.Resources
-import android.os.Build
 import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.VoiceStatus
@@ -13,6 +11,7 @@ import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.data.Prefs
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.AppLanguage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -27,11 +26,10 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.util.Locale
 
 /**
  * UI-13: keeps the camera speaking the voice the owner wants. By default that is the app's
- * language: English is the camera's built-in voice, Hindi the pack this app carries. A voice
+ * language: English is the camera's built-in voice, the others are packs this app carries. A voice
  * picked by hand on *Camera voice* stays until following is switched back on. Runs on every
  * connect, when the app's language changes, and when the choice changes.
  */
@@ -109,14 +107,8 @@ class VoiceSync(
     companion object {
         private const val TAG = "VoiceSync"
 
-        /** The app's language: the per-app choice (Android 13+), else the phone's. */
-        fun appLanguage(context: Context): String {
-            val perApp: Locale? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.getSystemService(LocaleManager::class.java)?.applicationLocales?.takeIf { !it.isEmpty }?.get(0)
-            } else {
-                null
-            }
-            return (perApp ?: Resources.getSystem().configuration.locales[0])?.language ?: "en"
-        }
+        /** The app's language: the one chosen for it, else the phone's. */
+        fun appLanguage(context: Context): String =
+            AppLanguage.chosen(context) ?: Resources.getSystem().configuration.locales[0]?.language ?: "en"
     }
 }

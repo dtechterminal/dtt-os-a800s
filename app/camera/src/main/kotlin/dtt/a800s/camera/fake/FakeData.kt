@@ -12,6 +12,7 @@ import dtt.a800s.camera.SettingType
 import dtt.a800s.camera.logic.ClipNames
 import dtt.a800s.camera.logic.Trips
 import dtt.a800s.camera.logic.fmt
+import dtt.a800s.i18n.I18n
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDateTime
@@ -45,6 +46,8 @@ object FakeSettingIds {
     const val DRIVING_VIEW = "driving_view"
     /** "hidden" (default): no button labels on the camera's screen while moving; "shown": every button reads SAVE. */
     const val DRIVING_KEYS = "driving_keys"
+    /** Other than "en" it needs the language's pack on the camera ([dtt.a800s.camera.CameraRepository.setScreenLanguage]). */
+    const val LANGUAGE = "language"
     const val SPEED_UNIT = "SpeedUnit"
     const val VOICE_MODE = "voice.mode"
     const val VOICE_VOLUME = "voice.volume"
@@ -55,6 +58,9 @@ object FakeSettingIds {
     /** ON: with the camera's speaker off, alerts are still spoken at its Low level. Default OFF. */
     const val SPEEDCAM_SPEAK_WHEN_OFF = "speedcam_speak_when_speaker_off"
     const val SPEEDCAM_TYPES = "speedcam_types"
+    const val SPEEDCAM_OVERSPEED = "speedcam_overspeed"
+    const val SPEEDCAM_OVERSPEED_TOLERANCE = "speedcam_overspeed_tolerance"
+    const val SPEEDCAM_REST = "speedcam_rest_reminder"
 
     // What the recorder burns into the clips, with camweb's ids (Phase 1 stock group "Watermark").
     const val WATERMARK = "watermark"
@@ -291,6 +297,9 @@ class FakeData(val now: Instant, val zone: ZoneId) {
 
     private val onOff = listOf(SettingOption("ON", "On"), SettingOption("OFF", "Off"))
 
+    private val whenFull = listOf(SettingOption("overwrite", "Overwrite the oldest"), SettingOption("keep", "Keep the old ones"))
+    private fun shares(none: String) = listOf(0, 5, 10, 15, 20, 30, 40, 50).map { SettingOption("$it", if (it == 0) none else "$it %") }
+
     val schema: List<SettingSpec> = listOf(
         SettingSpec(FakeSettingIds.FRONT_VIDEO, "Recording", "Front camera", null, SettingType.ENUM,
             listOf(SettingOption("3840x2160P30", "4K · H.265 · 24 Mbit/s"), SettingOption("2560x1440P30", "1440p · H.265 · 16 Mbit/s"), SettingOption("1920x1080P30", "1080p · H.265 · 10 Mbit/s")),
@@ -320,6 +329,9 @@ class FakeData(val now: Instant, val zone: ZoneId) {
         SettingSpec(FakeSettingIds.DRIVING_KEYS, "Camera screen", "Buttons while driving",
             "Show the button labels on the camera's screen while the car moves. While moving, every button saves the moment.",
             SettingType.ENUM, listOf(SettingOption("hidden", "Hidden"), SettingOption("shown", "Shown")), apply = ApplyMode.LIVE),
+        SettingSpec(FakeSettingIds.LANGUAGE, "Camera screen", "Language of the camera's screen",
+            "The menus and messages on the camera's own screen. Clips and photos do not change.",
+            SettingType.ENUM, I18n.LANGUAGES.map { (code, name) -> SettingOption(code, name) }, apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.SCREEN_TIMEOUT, "Camera screen", "Camera screen timeout", "Any button wakes it", SettingType.ENUM,
             listOf(SettingOption("30", "30 s"), SettingOption("60", "1 min"), SettingOption("300", "5 min"), SettingOption("0", "Never")), apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.VOICE_MODE, "Voice", "Voice prompts", "Spoken by the camera's own speaker, never the phone or car", SettingType.ENUM,
@@ -335,12 +347,25 @@ class FakeData(val now: Instant, val zone: ZoneId) {
             SettingType.ENUM, onOff, apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.SPEEDCAM_TYPES, "Speed cameras", "Which cameras", null, SettingType.ENUM,
             listOf(SettingOption("ALL", "All cameras"), SettingOption("NO_MOBILE", "Not mobile or other"), SettingOption("SPEED_ONLY", "Speed cameras only")), apply = ApplyMode.LIVE),
+        SettingSpec(FakeSettingIds.SPEEDCAM_OVERSPEED, "Speed cameras", "Warn when too fast",
+            "Near a camera whose speed limit is known, the camera warns on its screen and by voice while you drive over that limit.", SettingType.ENUM, onOff, apply = ApplyMode.LIVE),
+        SettingSpec(FakeSettingIds.SPEEDCAM_OVERSPEED_TOLERANCE, "Speed cameras", "Too fast starts at", "How far over the camera's limit you can be before the warning.",
+            SettingType.ENUM, (0..20 step 5).map { SettingOption("$it", if (it == 0) "At the limit" else "$it km/h over") }, apply = ApplyMode.LIVE),
+        SettingSpec(FakeSettingIds.SPEEDCAM_REST, "Speed cameras", "Break reminder",
+            "Reminds you to take a break after this much driving. A stop of 15 minutes starts the count again, and so does switching the camera off.", SettingType.ENUM,
+            listOf(SettingOption("OFF", "Off")) + listOf(90, 120, 180).map { SettingOption("$it", "After $it minutes") }, apply = ApplyMode.LIVE),
+        // recorderd's group "Card space" (API §10.1).
+        SettingSpec("card_event_percent", "Card space", "Space for event clips", null, SettingType.ENUM, shares("No limit, never deleted"), apply = ApplyMode.LIVE, numericOptions = true),
+        SettingSpec("card_event_full", "Card space", "When the space for event clips is full", null, SettingType.ENUM, whenFull, apply = ApplyMode.LIVE),
+        SettingSpec("card_parking_percent", "Card space", "Space for parking clips", null, SettingType.ENUM, shares("Shared with normal recording"), apply = ApplyMode.LIVE, numericOptions = true),
+        SettingSpec("card_parking_full", "Card space", "When the space for parking clips is full", null, SettingType.ENUM, whenFull, apply = ApplyMode.LIVE),
         // camweb adds the logo at the end of its schema, with apply restart (API §10.1).
         SettingSpec(FakeSettingIds.WATERMARK, "Watermark", "DTT OS logo on clips", "The DTT OS logo in the corner of every clip.", SettingType.ENUM, onOff,
             apply = ApplyMode.RESTART),
     )
 
     val initialValues: Map<String, String> = mapOf(
+        "card_event_percent" to "0", "card_event_full" to "keep", "card_parking_percent" to "0", "card_parking_full" to "overwrite",
         FakeSettingIds.FRONT_VIDEO to "3840x2160P30",
         FakeSettingIds.REAR_VIDEO to "1920x1080P30",
         FakeSettingIds.CLIP_LENGTH to "1",
@@ -354,6 +379,7 @@ class FakeData(val now: Instant, val zone: ZoneId) {
         FakeSettingIds.SCREEN_TIMEOUT to "60",
         FakeSettingIds.DRIVING_VIEW to "live",
         FakeSettingIds.DRIVING_KEYS to "hidden",
+        FakeSettingIds.LANGUAGE to "en",
         FakeSettingIds.VOICE_MODE to "important",
         FakeSettingIds.VOICE_VOLUME to "7",
         FakeSettingIds.WATERMARK to "ON",
@@ -364,6 +390,9 @@ class FakeData(val now: Instant, val zone: ZoneId) {
         FakeSettingIds.SPEEDCAM_VOLUME to "70",
         FakeSettingIds.SPEEDCAM_SPEAK_WHEN_OFF to "OFF",
         FakeSettingIds.SPEEDCAM_TYPES to "ALL",
+        FakeSettingIds.SPEEDCAM_OVERSPEED to "ON",
+        FakeSettingIds.SPEEDCAM_OVERSPEED_TOLERANCE to "5",
+        FakeSettingIds.SPEEDCAM_REST to "OFF",
     )
 
     companion object {

@@ -7,6 +7,7 @@
 //! - [`mp4`], [`clip`], [`recovery`]: append-only fragmented MP4 clips and the boot-time
 //!   repair that makes them power-safe.
 //! - [`storage`]: folders, the clip index, loop deletion, write latency.
+//! - [`cardspace`]: the owner's shares of the card for event and parking clips.
 //! - [`gsensor`], [`gps`], [`incident`], [`activity`]: events, the GPS log, Incident hashing
 //!   and signing, the S11 hash-chained activity log.
 //! - [`perfcard`]: the performance card burned into the front video, from perfd's feed.
@@ -29,6 +30,7 @@
 pub mod abcrops;
 pub mod activity;
 pub mod bell;
+pub mod cardspace;
 pub mod clip;
 #[cfg(feature = "encryption")]
 pub mod crypto;

@@ -1,0 +1,21 @@
+{
+ "a diagnostics bundle is being made": "собирается пакет диагностики",
+ "an event clip is being written": "записывается ролик события",
+ "critical": "критично",
+ "hot": "горячо",
+ "invalid settings; nothing was applied": "недопустимые настройки; ничего не изменено",
+ "live view is off while the camera is hot": "живое видео выключено, пока регистратор горячий",
+ "no SD card": "нет SD-карты",
+ "no SD card to stage the package": "нет SD-карты, чтобы сохранить пакет обновления",
+ "no rear camera": "нет задней камеры",
+ "normal": "обычный",
+ "the camera is pairing a phone": "регистратор привязывает телефон",
+ "the camera is too hot": "регистратор перегрелся",
+ "the clip is still being recorded": "ролик ещё записывается",
+ "the file is still being recorded": "файл ещё записывается",
+ "the recorder needs the SD card": "для записи нужна SD-карта",
+ "the updater does not answer": "служба обновления не отвечает",
+ "the updater is busy": "служба обновления занята",
+ "two live viewers already": "живое видео уже смотрят двое",
+ "warm": "тепло"
+}

@@ -1,0 +1,16 @@
+# Guidance over the map, on the made-up town (dtt_nav::fixture). Run with --maps town:
+#   cargo run -p shell --bin shell-sim -- shell/sim/guide.script OUT --maps town
+at 0 status {"recording":{"state":"recording","mode":"normal","audio":true,"since":"2026-12-18T08:19:00Z"},"cameras":{"front":{"state":"ok","resolution":"3840x2160","fps":30.0},"rear":{"state":"ok","resolution":"1920x1080","fps":30.0}},"sd":{"state":"ok","total_bytes":128000000000,"free_bytes":48640000000},"gps":{"fix":"3d","satellites":9,"lat":64.801799,"lon":-18.498733,"speed_mps":0.0,"heading_deg":90.0},"thermal":{"step":0,"step_name":"normal","soc_c":62.5,"battery_c":41.0,"actions":[]},"power":{"source":"acc","acc":true,"parking":false,"battery":{"mv":4120,"charging":true}}}
+at 500 key k1
+at 1000 key k4 900
+at 2500 snap 80-map-no-route
+at 3000 status {"nav":{"state":"on","route":1,"turn":"left","exit":0,"dist_m":340,"road":"3 Avenue","left_m":2140,"left_s":245}}
+at 4500 snap 81-guide-stopped
+at 5000 status {"gps":{"fix":"3d","satellites":9,"lat":64.801799,"lon":-18.497677,"speed_mps":11.0,"heading_deg":90.0},"nav":{"state":"on","route":1,"turn":"left","exit":0,"dist_m":290,"road":"3 Avenue","left_m":2090,"left_s":239}}
+at 6500 snap 82-guide-driving
+at 7000 status {"gps":{"fix":"3d","satellites":9,"lat":64.805396,"lon":-18.477822,"speed_mps":11.0,"heading_deg":90.0},"nav":{"state":"on","route":1,"turn":"roundabout","exit":2,"dist_m":160,"road":"East Road\u001eR2","left_m":1010,"left_s":92}}
+at 8500 snap 83-guide-roundabout
+at 9000 status {"gps":{"fix":"3d","satellites":9,"lat":64.805396,"lon":-18.477822,"speed_mps":11.0,"heading_deg":180.0},"nav":{"state":"off","route":1,"left_m":1010,"left_s":92}}
+at 10500 snap 84-guide-off-route
+at 11000 status {"gps":{"fix":"3d","satellites":9,"lat":64.805468,"lon":-18.457757,"speed_mps":0.0,"heading_deg":92.0},"nav":{"state":"arrived","route":1}}
+at 12500 snap 85-guide-arrived
