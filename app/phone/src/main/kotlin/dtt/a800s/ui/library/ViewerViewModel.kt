@@ -73,11 +73,14 @@ data class ViewerUi(
     /** Cameras that can play, front first. */
     val playable: List<CameraSide> get() = clip?.let(ClipPlayback::sides).orEmpty()
     val locked: Boolean get() = clip?.protected == true
-    /** km/h [positionMs] into the clip, from the GPS log; null: no fix with a speed at that time. */
+    /**
+     * km/h [positionMs] into the clip, from the GPS log, which has a fix a second: between two of
+     * them in proportion, so the number moves with the video. Null: no fix with a speed at that time.
+     */
     fun speedAt(positionMs: Long): Double? {
         val from = startS ?: return null
         val p = place?.takeIf { !it.parked } ?: return null
-        return TrackGeo.at(p.segment, from + positionMs / 1000, SPEED_GAP_S)?.speed
+        return TrackGeo.speedAlong(p.segment, from + positionMs / 1000.0, SPEED_GAP_S)
     }
 
     /** Latitude and longitude [positionMs] into the clip, on its part of the trip; null when it has none (parked). */

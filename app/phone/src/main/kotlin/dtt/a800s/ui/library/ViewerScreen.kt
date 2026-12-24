@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
@@ -136,7 +137,7 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
     val statusTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
     val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
     val impact = c?.let { impactOffset(it, ui.place) }
-    // What the player shows, ms into the clip; only the map reads it, outside composition.
+    // What the player shows, ms into the clip; only the map (outside composition) and the speed read it.
     val played = remember { mutableLongStateOf(0L) }
     val screen = LocalConfiguration.current
     // The whole picture at the screen's width; where that leaves too little below (landscape), lower.
@@ -159,7 +160,7 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
             ) {
                 if (c != null) {
                     Heading(c, ui)
-                    Figures(c, ui.place, impact != null)
+                    Figures(c, ui, { played.longValue }, impact != null)
                 } else {
                     val note = ui.offline
                     if (note != null) OfflineCard(note, extra = tr("The clip opens once the camera is back."))
@@ -466,13 +467,24 @@ private fun lockBadge(c: Clip): String? = when {
     else -> null
 }
 
-/** Speed (at the impact, else mid-clip) and peak g, with a hairline between; only what is known. */
+/**
+ * Speed and peak g, with a hairline between; only what is known. While the clip plays the speed is
+ * the one at [playedMs]; before, the one at the impact, else mid-clip.
+ */
 @Composable
-private fun Figures(c: Clip, p: TrackGeo.ClipPlace?, atImpact: Boolean) {
+private fun Figures(c: Clip, ui: ViewerUi, playedMs: () -> Long, atImpact: Boolean) {
     val locale = I18n.locale
+    val p = ui.place
+    val live = ui.playback?.playing == true
+    // Composed again only when the shown number changes, not at each step of the player.
+    val now by remember(ui, live) { derivedStateOf { if (live) ui.speedAt(playedMs())?.roundToInt() else null } }
     data class Fig(val value: String, val unit: String?, val label: String)
     val figs = buildList {
-        p?.point?.speed?.takeIf { !p.parked }?.let { add(Fig("${it.roundToInt()}", "km/h", if (atImpact) tr("speed at impact") else tr("speed"))) }
+        p?.point?.speed?.takeIf { !p.parked }?.let { still ->
+            // No fix at this moment of the video: a dash, so the figures below don't jump.
+            val value = if (live) now?.toString() ?: "–" else "${still.roundToInt()}"
+            add(Fig(value, "km/h", if (atImpact && !live) tr("speed at impact") else tr("speed")))
+        }
         c.gPeak?.let { add(Fig(String.format(locale, "%.1f", it), "g", tr("peak force"))) }
     }
     if (figs.isEmpty()) return
@@ -524,7 +536,8 @@ private fun ClipFacts(c: Clip, noPlace: Boolean, modifier: Modifier) {
 
 /**
  * The route map with the clip's place marked; its part of the trip drawn on top. While the clip
- * plays, the mark is where the car was at [playedMs], and an impact keeps its own. Tap opens the trip.
+ * plays, the map follows the car: it moves under a mark that stays in the middle, where the car was
+ * at [playedMs]; an impact keeps its own mark. Tap opens the trip.
  */
 @Composable
 private fun ClipMap(c: Clip, ui: ViewerUi, p: TrackGeo.ClipPlace, playedMs: () -> Long, onTrip: (Long) -> Unit, modifier: Modifier) {
@@ -558,6 +571,7 @@ private fun ClipMap(c: Clip, ui: ViewerUi, p: TrackGeo.ClipPlace, playedMs: () -
         interactive = false,
         fitPadding = PaddingValues(28.dp),
         moving = { if (moves) ui.placeAt(playedMs()) else null },
+        follow = moves,
     )
 }
 
