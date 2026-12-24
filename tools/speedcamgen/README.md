@@ -20,8 +20,11 @@ speedcamgen build --raw raw --out out --previous last  # make the files
 
 The run asks two Overpass servers that allow any project, in turn when one is busy:
 `overpass.private.coffee` and `maps.vk.com`. Not `overpass-api.de`, which is for people who edit
-the map. It asks for one country at a time with 10 s between them, waits when a server is busy,
-and stops when none answers. (On 23 and 24 Dec 2026 the first was overloaded and the second did
+the map. It asks for one country at a time with 10 s between them, 30 s after a failure. A
+country that fails is asked for again after all the others, four times at most. Countries without a
+list come first, then the list that changed longest ago (`--previous`), because the run ends after
+5 hours: the first one, on 24 Dec 2026, went by the alphabet and got as far as Iceland. It stops
+when no server answers. (On 23 and 24 Dec 2026 the first was overloaded and the second did
 the work.) `--endpoint` names others. Without any of them the same tags can be read from a planet
 file: ~90 GB, too much for a weekly run now.
 

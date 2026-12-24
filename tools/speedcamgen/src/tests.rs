@@ -195,3 +195,45 @@ fn a_list_that_loses_half_its_cameras_is_not_believed() {
     let empty = d.sub("raw0", &[]);
     assert!(lists::build(&empty, None, &d.sub("out0", &[])).is_err());
 }
+
+#[test]
+fn a_busy_server_does_not_keep_the_other_countries_waiting() {
+    let codes = ["AD", "AE", "EE"].map(String::from);
+    let servers = ["one", "two"].map(String::from);
+    let mut asked = Vec::new();
+    let mut waits = Vec::new();
+    // AD never answers, AE at its second try.
+    let any = crate::ask_all(
+        &codes,
+        &servers,
+        |server, code| {
+            asked.push(format!("{code} {server}"));
+            let n = asked.iter().filter(|a| a.starts_with(code)).count();
+            let ok = code == "EE" || (code == "AE" && n == 2);
+            ok.then_some(()).ok_or("busy".into())
+        },
+        |ok| waits.push(ok),
+    );
+    assert!(any);
+    assert_eq!(
+        asked,
+        [
+            "AD one", "AE two", "EE one", "AD one", "AE two", "AD two", "AD one"
+        ]
+    );
+    // Nothing to wait for after the last.
+    assert_eq!(waits, [false, false, true, false, true, false]);
+    // Servers that are down are left alone.
+    let mut n = 0;
+    let many = vec!["AD".to_string(); 50];
+    assert!(!crate::ask_all(
+        &many,
+        &servers,
+        |_, _| {
+            n += 1;
+            Err("down".into())
+        },
+        |_| ()
+    ));
+    assert_eq!(n, crate::GIVE_UP);
+}
