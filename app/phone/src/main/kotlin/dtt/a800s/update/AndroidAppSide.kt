@@ -69,9 +69,10 @@ class AndroidAppSide(private val context: Context) : AppSide {
     }
 
     /**
-     * A PackageInstaller session for [release]'s package. Android asks the user every time: it
-     * honours `USER_ACTION_NOT_REQUIRED` (12+) only for an app that also declares
-     * UPDATE_PACKAGES_WITHOUT_USER_ACTION, which this app does not.
+     * A PackageInstaller session for [release]'s package. Android 12+ installs it without
+     * asking (`USER_ACTION_NOT_REQUIRED` and the permission UPDATE_PACKAGES_WITHOUT_USER_ACTION)
+     * when it is this app itself or a package this app installed before; it may still ask, and
+     * older versions always do.
      */
     override fun install(apk: File, release: AppRelease) {
         val installer = pm.packageInstaller
