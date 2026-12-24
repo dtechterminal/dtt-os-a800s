@@ -17,6 +17,7 @@ pub mod diagnostics;
 pub mod events;
 pub mod files;
 pub mod http;
+pub mod language;
 pub mod listing;
 pub mod mains;
 pub mod mockrec;
@@ -91,6 +92,7 @@ pub const FEATURES_PHASE1: &[&str] = &[
     "speedcams",
     "diagnostics",
     "start_picture",
+    "screen_language",
     "nav",
 ];
 /// Every v1 feature (mock mode simulates the ones Phase 1 lacks).
@@ -117,6 +119,7 @@ pub const FEATURES_ALL: &[&str] = &[
     "speedcams",
     "diagnostics",
     "start_picture",
+    "screen_language",
     "nav",
 ];
 
@@ -468,7 +471,7 @@ impl V1 {
             voice,
             rec,
             speedcams: speedcams::Speedcams::new(cfg.speedcams_dir.clone()),
-            screen: screen::Screen::new(cfg.screen.clone()),
+            screen: screen::Screen::new(cfg.screen.clone(), cfg.data_dir.clone()),
             nav: nav::Nav::default(),
             inner: Mutex::new(Inner {
                 verifier: Verifier::new(keys, random_id()),
@@ -1290,6 +1293,9 @@ pub fn routes(state: &AppState, r: &mut Router) {
     r.route(g.clone(), PICTURE, Blocking(startpic::status));
     r.route(Method::PUT, PICTURE, Async(startpic::install));
     r.route(Method::DELETE, PICTURE, Blocking(startpic::reset));
+    const LANGUAGE: &str = "/api/v1/screen/language";
+    r.route(g.clone(), LANGUAGE, Blocking(language::status));
+    r.route(Method::PUT, LANGUAGE, Async(language::install));
     r.route(g.clone(), "/api/v1/speedcams", Blocking(speedcams::status));
     r.route(Method::PUT, "/api/v1/speedcams", Async(speedcams::install));
     r.route(

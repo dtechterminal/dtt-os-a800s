@@ -27,6 +27,7 @@ import dtt.a800s.data.CarDevice
 import dtt.a800s.data.PairedCamera
 import dtt.a800s.data.PairingStore
 import dtt.a800s.data.Prefs
+import dtt.a800s.data.ScreenLanguages
 import dtt.a800s.diag.AppLog
 import dtt.a800s.i18n.tr
 import dtt.a800s.i18n.trError
@@ -123,6 +124,8 @@ class SettingsViewModel(
     private val forgetClips: () -> Unit = {},
     /** The camera's settings as last read or changed, shared by the pages of Settings: each has its own view model and shows them at once. */
     private val docs: MutableStateFlow<SettingsDoc?> = MutableStateFlow(null),
+    /** Sends the camera the language it is to show, before that is set. */
+    private val languages: ScreenLanguages? = null,
 ) : ViewModel() {
     private val _ui = MutableStateFlow(SettingsUi(doc = docs.value, carChoiceSupported = carPresence.supported))
     val ui: StateFlow<SettingsUi> = _ui.asStateFlow()
@@ -173,12 +176,15 @@ class SettingsViewModel(
         show { it.copy(doc = it.doc?.with(id, value), pending = it.pending + id) }
         viewModelScope.launch {
             try {
+                if (id == ScreenLanguages.SETTING) {
+                    languages?.prepare(value) { name -> _ui.update { it.copy(message = tr("Sending {0} to the camera…", name)) } }
+                }
                 val applied = repo.updateSettings(mapOf(id to value))
                 val nextStart = OnTheVideo.appliesAtNextStart(id, applied[id]) || applied.values.any { it == ApplyMode.RESTART }
                 _ui.update { it.copy(pending = it.pending - id, message = if (nextStart) OnTheVideo.NEXT_START else null) }
             } catch (e: CameraApiException) {
                 // Only this setting goes back: others may have been changed meanwhile.
-                show { it.copy(doc = it.doc?.with(id, before[id]), pending = it.pending - id, message = e.message?.let(::trError) ?: tr("Not saved ({0})", e.code)) }
+                show { it.copy(doc = it.doc?.with(id, before[id]), pending = it.pending - id, message = ScreenLanguages.problem(e) ?: e.message?.let(::trError) ?: tr("Not saved ({0})", e.code)) }
                 _outcomes.tryEmit(HapticEvent.Error)
                 return@launch
             }

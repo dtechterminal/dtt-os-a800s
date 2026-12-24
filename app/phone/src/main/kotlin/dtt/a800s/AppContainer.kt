@@ -22,6 +22,7 @@ import dtt.a800s.data.AssetFrameSource
 import dtt.a800s.data.KeystorePairingStore
 import dtt.a800s.data.PairingStore
 import dtt.a800s.data.Prefs
+import dtt.a800s.data.ScreenLanguages
 import dtt.a800s.data.SettingsKeeper
 import dtt.a800s.diag.AndroidReportSource
 import dtt.a800s.diag.ProfileStore
@@ -113,8 +114,11 @@ class AppContainer(context: Context) {
     /** The camera's settings as last read, for every page of Settings; in memory only. */
     val cameraSettings = MutableStateFlow<dtt.a800s.camera.SettingsDoc?>(null)
 
+    /** The languages of the camera's screen, which this app carries. */
+    val screenLanguages = ScreenLanguages(repository, connection, ScreenLanguages.carried(app.assets), scope)
+
     /** The copy of the camera's settings on this phone, offered back after a factory reset. */
-    val settingsKeeper = SettingsKeeper(repository, connection, cameraSettings, java.io.File(app.filesDir, "camera-settings"), scope)
+    val settingsKeeper = SettingsKeeper(repository, connection, cameraSettings, java.io.File(app.filesDir, "camera-settings"), scope, languages = screenLanguages)
 
     /** Keeps in mind whether the camera has route guidance on: as read after connecting, and as changed in Settings. */
     fun followRouteGuidance() {

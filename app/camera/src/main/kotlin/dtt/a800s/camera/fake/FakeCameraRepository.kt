@@ -53,6 +53,7 @@ import dtt.a800s.camera.PowerSource
 import dtt.a800s.camera.Recording
 import dtt.a800s.camera.RecordingMode
 import dtt.a800s.camera.RecordingState
+import dtt.a800s.camera.ScreenLanguage
 import dtt.a800s.camera.SdCard
 import dtt.a800s.camera.SdState
 import dtt.a800s.camera.SettingType
@@ -80,6 +81,8 @@ import dtt.a800s.camera.logic.ClipNames
 import dtt.a800s.camera.logic.Fmp4Index
 import dtt.a800s.camera.logic.GpsLines
 import dtt.a800s.camera.logic.IncidentZip
+import dtt.a800s.camera.logic.LanguagePack
+import dtt.a800s.camera.logic.LanguagePackRef
 import dtt.a800s.camera.logic.StartPictureFile
 import dtt.a800s.camera.logic.Trips
 import dtt.a800s.camera.logic.VoicePacks
@@ -557,6 +560,39 @@ class FakeCameraRepository(
         requireFeature(Feature.START_PICTURE)
         synchronized(lock) { startPictureId = null }
         return StartPicture(null)
+    }
+
+    // ---- The camera screen's language (feature screen_language) ----
+
+    private var screenPack: LanguagePackRef? = null
+
+    /** What the simulated firmware's packs must be made for; null: any. */
+    @Volatile var screenStyles: String? = null
+
+    /** How many of its texts any pack lacks. */
+    @Volatile var screenMissing = 0
+
+    /** How many packs were sent. */
+    @Volatile var screenPacksSent = 0
+        private set
+
+    override suspend fun screenLanguage(): ScreenLanguage {
+        call(needsAuth = true)
+        requireFeature(Feature.SCREEN_LANGUAGE)
+        val p = synchronized(lock) { screenPack }
+        return ScreenLanguage(screenStyles, p?.language, p?.id, if (p == null) 0 else screenMissing)
+    }
+
+    override suspend fun setScreenLanguage(pack: ByteArray): ScreenLanguage {
+        call(needsAuth = true)
+        requireFeature(Feature.SCREEN_LANGUAGE)
+        val ref = LanguagePack.read(pack)
+            ?: throw CameraApiException(ErrorCodes.BAD_LANGUAGE_PACK, "language pack refused: checksum", 400, details = mapOf("reason" to "checksum"))
+        if (screenStyles != null && screenStyles != ref.styles) {
+            throw CameraApiException(ErrorCodes.LANGUAGE_PACK_VERSION, "the pack is for another version of the camera's software", 409)
+        }
+        synchronized(lock) { screenPack = ref; screenPacksSent++ }
+        return screenLanguage()
     }
 
     // ---- Speed cameras (feature speedcams) ----
@@ -1073,6 +1109,10 @@ class FakeCameraRepository(
             val code = if (errors.values.all { it == "unknown_setting" }) "unknown_setting" else ErrorCodes.INVALID_VALUE
             throw CameraApiException(code, "Nothing applied.", 400, details = errors)
         }
+        val language = values[FakeSettingIds.LANGUAGE] ?: "en"
+        if (language != "en" && Feature.SCREEN_LANGUAGE in features && synchronized(lock) { screenPack?.language } != language) {
+            throw CameraApiException(ErrorCodes.LANGUAGE_PACK_MISSING, "send the pack for this language first", 409)
+        }
         synchronized(lock) { settingsValues.putAll(values) }
         values[FakeSettingIds.AUDIO]?.let { a -> setSection { it.copy(recording = it.recording!!.copy(audio = a == "true")) } }
         return values.keys.associateWith { id -> data.schema.first { it.id == id }.apply }
@@ -1094,7 +1134,7 @@ class FakeCameraRepository(
             CameraAction.RECORD_STOP -> setSection { it.copy(recording = it.recording!!.copy(state = RecordingState.STOPPED, since = null)) }
             CameraAction.FACTORY_RESET -> {
                 val known = synchronized(lock) {
-                    activeVoice = null; speedcamList = null; speedcamVoicePack = null; startPictureId = null
+                    activeVoice = null; speedcamList = null; speedcamVoicePack = null; startPictureId = null; screenPack = null
                     settingsValues.putAll(data.initialValues)
                     cameraId = ByteArray(8).also(random::nextBytes).toHex()
                     clients.keys.toList().also { clients.clear(); clientMeta.clear() }

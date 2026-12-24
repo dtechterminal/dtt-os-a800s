@@ -859,6 +859,7 @@ fn phase1_features_report_not_supported() {
             "speedcams",
             "diagnostics",
             "start_picture",
+            "screen_language",
             "nav"
         ])
     );

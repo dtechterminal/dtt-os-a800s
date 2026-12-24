@@ -870,6 +870,18 @@ impl DttClient {
         Ok(self.inner.start_picture_reset()?)
     }
 
+    /// `GET /api/v1/screen/language`: the language pack of the camera's own screen (feature
+    /// `screen_language`).
+    pub fn screen_language(&self) -> Result<client::ScreenLanguage, DttError> {
+        Ok(self.inner.screen_language()?)
+    }
+
+    /// `PUT /api/v1/screen/language`: sends a `.dttlang` pack. Throws `Api(400,
+    /// bad_language_pack)`, or `Api(409, language_pack_version)`.
+    pub fn screen_language_set(&self, pack: Vec<u8>) -> Result<client::ScreenLanguage, DttError> {
+        Ok(self.inner.screen_language_set(&pack)?)
+    }
+
     /// `GET /api/v1/speedcams`: the camera's speed-camera list, or `None` when it has none
     /// (feature `speedcams`).
     pub fn speedcams_status(&self) -> Result<Option<client::SpeedcamStatus>, DttError> {

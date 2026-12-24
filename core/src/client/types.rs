@@ -739,6 +739,27 @@ pub struct StartPicture {
     pub bytes: u64,
 }
 
+/// `GET /api/v1/screen/language` (§10.8), also returned by sending a pack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ScreenLanguage {
+    /// What a pack must be made for (bytes 12 to 15 of its header); `None`: any (mock mode).
+    #[serde(default)]
+    pub styles: Option<String>,
+    /// The language of the pack on the camera; `None` without one.
+    #[serde(default)]
+    pub language: Option<String>,
+    /// The checksum of that pack.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// How many of the firmware's texts the pack does not have (they show in English).
+    #[serde(default)]
+    pub missing: u32,
+    /// Largest pack the camera takes.
+    #[serde(default)]
+    pub max_bytes: u64,
+}
+
 /// One source of a speed-camera list (`dtt-speedcams` v1 `sources`), as the phone credited it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]

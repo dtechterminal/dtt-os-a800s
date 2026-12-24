@@ -266,7 +266,7 @@ enum Act {
     Performance,
     /// Off → Speed → Speed + place → Place (camweb `SpeedStamp`, `GpsStamp`).
     CycleStamp,
-    /// The language of the camera's screens, the next in [`Lang::ALL`]; at once.
+    /// The language of the camera's screens: English and back to the phone's pack; at once.
     CycleLanguage,
     /// A recorderd on/off setting (camweb `setting <id> ON|OFF`), applied at once.
     ToggleCam(&'static str),
@@ -626,8 +626,29 @@ impl Shell {
             self.stack.retain(|s| !matches!(s, Screen::Message { .. }));
         }
         if !i18n::set(lang) {
-            self.note(format!("language {}: damaged, using English", lang.code()));
+            self.note(format!(
+                "language {}: no good pack, using English",
+                lang.code()
+            ));
         }
+    }
+
+    /// Reads the language pack camweb keeps, at the start and after it changed. Without a good
+    /// one a language on the screen stays there until the next start.
+    pub fn reload_language(&mut self) -> Result<(), &'static str> {
+        let lang = self.settings.language;
+        let r = i18n::reload(lang);
+        let what = match &r {
+            Ok(o) => format!("{} {:08x}, {} missing", o.lang.code(), o.id, o.missing),
+            Err(why) => (*why).to_string(),
+        };
+        self.note(format!("language pack: {what}"));
+        if r.is_ok_and(|o| o.lang == lang) {
+            // A message keeps the words it was made with.
+            self.stack.retain(|s| !matches!(s, Screen::Message { .. }));
+            self.render();
+        }
+        r.map(|_| ())
     }
 
     /// Shows the DTT OS boot screen until the camera is recording (the camera binary calls this
@@ -2304,8 +2325,11 @@ impl Shell {
                 self.save_settings();
             }
             Act::CycleLanguage => {
-                let all = Lang::ALL;
-                self.settings.language = all[(self.settings.language as usize + 1) % all.len()];
+                let other = i18n::offer().map(|o| o.lang);
+                self.settings.language = match i18n::lang() {
+                    Lang::En => other.unwrap_or_default(),
+                    _ => Lang::En,
+                };
                 self.use_language();
                 self.save_settings();
             }

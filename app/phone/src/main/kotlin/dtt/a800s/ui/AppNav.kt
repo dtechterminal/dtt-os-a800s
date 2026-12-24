@@ -224,7 +224,7 @@ fun AppNav(
     fun back() { haptics.perform(HapticEvent.Press); pop() }
 
     fun settingsVm() =
-        SettingsViewModel(c.repository, session, c.prefs, c.pairingStore, c.link, c.carPresence, c.pairNote, c.library::forget, c.cameraSettings)
+        SettingsViewModel(c.repository, session, c.prefs, c.pairingStore, c.link, c.carPresence, c.pairNote, c.library::forget, c.cameraSettings, c.screenLanguages)
     val settingsNav = SettingsNav(
         back = ::back, page = { go(Routes.SettingsPart(it)) }, system = { go(Routes.System) }, update = { go(Routes.Update) }, health = { go(Routes.Health) },
         phones = { go(Routes.PairedPhones) }, voice = { go(Routes.CameraVoice) }, licences = { go(Routes.Licences) },

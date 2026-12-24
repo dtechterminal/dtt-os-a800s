@@ -35,6 +35,7 @@ import dtt.a800s.camera.PairingPassword
 import dtt.a800s.camera.PairingSession
 import dtt.a800s.camera.SettingSpec
 import dtt.a800s.camera.SettingsDoc
+import dtt.a800s.camera.ScreenLanguage
 import dtt.a800s.camera.SpeedcamStatus
 import dtt.a800s.camera.SpeedcamVoiceStatus
 import dtt.a800s.camera.StartPicture
@@ -333,6 +334,14 @@ class CoreCameraRepository(
     override suspend fun setStartPicture(file: ByteArray): StartPicture = call { StartPicture(it.startPictureSet(file).id) }
 
     override suspend fun resetStartPicture(): StartPicture = call { StartPicture(it.startPictureReset().id) }
+
+    // ---- the camera screen's language (API §10.8) ----
+
+    override suspend fun screenLanguage(): ScreenLanguage = call { screenLanguage(it.screenLanguage()) }
+
+    override suspend fun setScreenLanguage(pack: ByteArray): ScreenLanguage = call { screenLanguage(it.screenLanguageSet(pack)) }
+
+    private fun screenLanguage(s: uniffi.dtt_core.ScreenLanguage) = ScreenLanguage(s.styles, s.language, s.id, s.missing.toInt())
 
     // ---- maps and the route (feature nav, API §20) ----
 

@@ -777,6 +777,8 @@ pub struct Config {
     pub zone_file: PathBuf,
     /// The owner's start picture ([`crate::startpic`]), which camweb keeps.
     pub start_picture: PathBuf,
+    /// The language pack ([`crate::pack`]), which camweb keeps.
+    pub language_pack: PathBuf,
     /// The shell's own socket (the app's display settings through camweb).
     pub socket: PathBuf,
     /// Frame buffer format.
@@ -800,6 +802,7 @@ impl Default for Config {
             settings: "/data/shell.json".into(),
             zone_file: "/data/camweb/utc_offset_s".into(),
             start_picture: "/data/camweb/start-picture.bin".into(),
+            language_pack: "/data/camweb/language.dttlang".into(),
             socket: "/tmp/shell.sock".into(),
             format: PixelFormat::Argb4444,
         }
@@ -879,6 +882,11 @@ pub fn run(cfg: Config) -> io::Result<()> {
         perfd: cfg.perfd.clone(),
         supervisor: cfg.supervisor.clone(),
     };
+    crate::i18n::keep_in(&cfg.language_pack);
+    match crate::i18n::reload(settings.language) {
+        Err(why) if why != crate::i18n::NO_FILE => eprintln!("shell: language pack: {why}"),
+        _ => {}
+    }
     let mut shell = Shell::new(
         Box::new(display),
         Box::new(ctl),

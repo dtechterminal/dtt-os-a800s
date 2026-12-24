@@ -91,6 +91,15 @@ interface CameraRepository {
     /** `DELETE /api/v1/start-picture`: the DTT OS start screen again. */
     suspend fun resetStartPicture(): StartPicture = notSupported("start_picture")
 
+    /** `GET /api/v1/screen/language` (§10.8, feature `screen_language`): the camera's screens speak English and this pack. */
+    suspend fun screenLanguage(): ScreenLanguage = notSupported("screen_language")
+
+    /**
+     * `PUT /api/v1/screen/language`: replaces the pack; the setting `language` then shows it. Throws
+     * `bad_language_pack`, `language_pack_version`, `too_large`.
+     */
+    suspend fun setScreenLanguage(pack: ByteArray): ScreenLanguage = notSupported("screen_language")
+
     // ---- Maps and the route (feature `nav`, API §20) ----
 
     /** `GET /api/v1/nav`: the camera's packs, room, position, route and where the drive stands. */
@@ -376,6 +385,12 @@ object ErrorCodes {
     const val REVOKED = "revoked"
     /** A voice pack the camera refused (API §10.6); `details.reason` says why. */
     const val BAD_VOICE_PACK = "bad_voice_pack"
+    /** A pack for the camera's screen it refused (API §10.8); `details.reason` says why. */
+    const val BAD_LANGUAGE_PACK = "bad_language_pack"
+    /** The pack is for another version of the camera's software. */
+    const val LANGUAGE_PACK_VERSION = "language_pack_version"
+    /** The setting `language` names one whose pack is not on the camera. */
+    const val LANGUAGE_PACK_MISSING = "language_pack_missing"
     /** A speed-camera list the camera refused; `details.reason` says why. */
     const val BAD_SPEEDCAMS = "bad_speedcams"
     const val TOO_LARGE = "too_large"
