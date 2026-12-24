@@ -1,0 +1,19 @@
+[package]
+name = "dtt-navpack"
+version = "0.1.0"
+description = "Builds DTT Dashcam map packs from OpenStreetMap extracts; inspects, draws and routes on them (docs/NAVIGATION.md). A computer tool, never on the camera."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dtt-navpack"
+path = "src/main.rs"
+
+[dependencies]
+dtt-nav = { path = "../../nav" }
+# Inflate for the extract's blocks (.osm.pbf is zlib-compressed protobuf). Already in the
+# workspace through png.
+flate2 = "1.1.11"
+# `render`: PNG pictures of the map.
+png = "0.18.1"

@@ -36,7 +36,9 @@ has no second implementation of any of it. The old unauthenticated routes (`/api
 | Incident hashes | `manifest/{path}` | no: `incident` absent, 501 | signed manifests (all fragments `catch_up`) |
 | Network | `network`, `network/home`, `network/hotspot/rotate` | no: `network` absent, 501 (needs `netd`) | simulated |
 | Update | `update`, `update/package/{sha256}`, `update/install` | with `-updater-socket` (services.toml): upload staged on the card or in `/data/update`, verify and install by `dtt-updater` (`src/v1/updater.rs`, started on demand with `-updater-on-demand`); without it absent, 501 | simulated |
-| Camera screen settings | settings `driving_view` and `driving_keys` (group `Camera screen`, API.md §10.1): validated here, forwarded to the shell's socket (`-shell-socket`, default `/run/dtt/shell.sock`; `none` turns them off), which owns `/data/shell.json` and shows a change at once. While the shell does not answer, `GET` leaves the group out and a `PATCH` naming it is refused (503 `camera_unavailable`) before anything is applied | yes, with cardv or recorderd as the recorder | in memory |
+| Camera screen settings | settings `driving_view`, `driving_keys` and `language` (group `Camera screen`, API.md §10.1): validated here, forwarded to the shell's socket (`-shell-socket`, default `/run/dtt/shell.sock`; `none` turns them off), which owns `/data/shell.json` and shows a change at once. While the shell does not answer, `GET` leaves the group out and a `PATCH` naming it is refused (503 `camera_unavailable`) before anything is applied | yes, with cardv or recorderd as the recorder | in memory |
+| Language of the screen | `screen/language` (GET/PUT, API.md §10.8): the pack's header and checksum are checked here, the rest by the shell; kept as `<data>/language.dttlang`. Not offered with `-shell-socket none` | yes | yes |
+| Start picture | `start-picture` (GET/PUT/DELETE, API.md §10.7): the finished file, checked and kept as `<data>/start-picture.bin` for the shell | yes | yes |
 | Speed cameras | `speedcams` (GET/PUT), `speedcams/voice` (GET/PUT), settings `speedcam_*` (API.md §18) | yes: stored in `/data/speedcams` for speedcamd (speedcam/README.md), with cardv or recorderd as the recorder | yes (`<data>/speedcams`) |
 | Performance, telemetry | `performance/*`, `telemetry/{clip_id}` (API.md §17, §8.7) | with `-perfd-socket /tmp/perfd.sock`: proxied to perfd (perf/README.md); off without it. The camera adds `-perfd-on-demand`: camweb asks the supervisor `start:perfd` (`-supervisor-socket`, default `/run/dtt/supervisor.sock`) when Performance is wanted (an events connection with `?performance=1`, a Performance request in the last minute, or an armed test or lap session) and perfd does not answer, and lets go of perfd otherwise, which then exits when idle. The section reads `inactive` while perfd is stopped that way, `unavailable` only when it did not start within 10 s. Only `performance` is offered then, not `telemetry` (perfd writes sidecars only when it runs while recording) | perfd and a simulated GPS run in-process (off with `-mock-phase1`) |
 
@@ -171,6 +173,24 @@ on its FIFO) first.
 * A browser with Media Source Extensions for live view: Safari 17.1+ on iPhone, Chrome/Edge/Firefox
   on Android and desktop. Rear-camera live view and 4K originals are H.265; Firefox can't decode
   those, while Safari and Chrome with hardware HEVC can.
+
+### Without the Android app
+
+What someone with an iPhone or a laptop gets from this page: join the camera's Wi-Fi with the
+password from its screen (*Phone › Wi-Fi*), open `http://192.168.1.1:8080/`, and sign in with the
+6-digit code of *Sign in a browser*. The session lasts 30 days, for that browser only. After that:
+
+* **Works:** live view of both cameras, photo, start and stop recording, mark a moment; the clips by
+  kind with preview, download and delete; every camera setting; clock (set by itself at sign-in when
+  the camera's is not set, more than 5 s off, or in another time zone), format, restart, factory reset;
+  GPS tracks as GPX; signing out other phones and browsers; installing a downloaded `.dttpkg`.
+* **Not there:** home Wi-Fi where netd is not offered; the voice and speed-camera lists (the app
+  sends those); Incident packs with their signatures; the start picture; trips on a map; alerts while
+  the page is closed; the car's screen.
+* **Know:** the camera's Wi-Fi has no internet. An iPhone may ask to leave it: stay. 4K originals
+  and the rear live view are H.265, which Safari plays and Firefox does not. *Preview* plays the
+  small copy, where a clip has one.
+* **Tested** in Chrome on Android against the mock. Not yet in Safari on an iPhone.
 
 ## Install
 

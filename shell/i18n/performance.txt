@@ -1,0 +1,688 @@
+# The Performance screens' texts (format: see screens.txt).
+
+== PERFORMANCE
+@ perf_title
+hi परफ़ॉर्मेंस
+es RENDIMIENTO
+pt DESEMPENHO
+ru ДИНАМИКА
+tr PERFORMANS
+pl OSIĄGI
+fa عملکرد
+
+== PERFORMANCE · TEST
+@ perf_title
+hi परफ़ॉर्मेंस · टेस्ट
+es RENDIMIENTO · PRUEBA
+pt DESEMPENHO · TESTE
+ru ДИНАМИКА · ЗАМЕР
+tr PERFORMANS · TEST
+pl OSIĄGI · POMIAR
+fa عملکرد · آزمون
+
+== PERFORMANCE · LAPS
+@ perf_title
+hi परफ़ॉर्मेंस · लैप
+es RENDIMIENTO · VUELTAS
+pt DESEMPENHO · VOLTAS
+ru ДИНАМИКА · КРУГИ
+tr PERFORMANS · TURLAR
+pl OSIĄGI · OKRĄŻENIA
+fa عملکرد · دورها
+
+== PERFORMANCE · HISTORY
+@ perf_title
+hi परफ़ॉर्मेंस · इतिहास
+es RENDIMIENTO · HISTORIAL
+pt DESEMPENHO · HISTÓRICO
+ru ДИНАМИКА · ИСТОРИЯ
+tr PERFORMANS · GEÇMİŞ
+pl OSIĄGI · HISTORIA
+fa عملکرد · تاریخچه
+
+== TEST
+@ perf_key
+@ perf_title
+hi टेस्ट
+es PRUEBA
+pt TESTE
+ru ЗАМЕР
+tr TEST
+pl POMIAR
+fa آزمون
+
+== TESTS
+@ perf_key
+hi टेस्ट
+es PRUEBAS
+pt TESTES
+ru ЗАМЕРЫ
+tr TESTLER
+pl POMIARY
+fa آزمون‌ها
+
+== LAPS
+@ perf_key
+@ perf_stat
+hi लैप
+es VUELTAS
+pt VOLTAS
+ru КРУГИ
+tr TURLAR
+pl OKRĄŻENIA
+fa دورها
+
+== HISTORY
+@ perf_key
+hi इतिहास
+es HISTORIAL
+pt HISTÓRICO
+ru ИСТОРИЯ
+tr GEÇMİŞ
+pl HISTORIA
+fa تاریخچه
+
+== ARM
+@ perf_key
+hi तैयार करें
+es ARMAR
+pt ARMAR
+ru ГОТОВ
+tr HAZIRLA
+pl UZBRÓJ
+fa آماده‌سازی
+
+== UP
+@ perf_key
+hi ऊपर
+es ARRIBA
+pt ACIMA
+ru ВВЕРХ
+tr YUKARI
+pl W GÓRĘ
+fa بالا
+
+== DOWN
+@ perf_key
+hi नीचे
+es ABAJO
+pt ABAIXO
+ru ВНИЗ
+tr AŞAĞI
+pl W DÓŁ
+fa پایین
+
+== SET LINE
+@ perf_key
+hi लाइन लगाएँ
+es FIJAR LÍNEA
+pt MARCAR LINHA
+ru ЛИНИЯ
+tr ÇİZGİYİ KOY
+pl USTAW LINIĘ
+fa ثبت خط
+
+== START@lap
+@ perf_key
+hi शुरू
+es EMPEZAR
+pt INICIAR
+ru СТАРТ
+tr BAŞLAT
+pl START
+fa شروع
+
+== STOP@lap
+@ perf_key
+hi रोकें
+es PARAR
+pt PARAR
+ru СТОП
+tr DURDUR
+pl STOP
+fa پایان
+
+== LAST USED
+@ perf_key
+hi पिछला
+es ÚLTIMA
+pt ÚLTIMO
+ru ПРОШЛЫЙ
+tr SON SEÇİLEN
+pl OSTATNI
+fa آخرین
+
+== MAX
+@ perf_stat
+hi अधिकतम
+es MÁX.
+pt MÁX.
+ru МАКС.
+tr EN YÜKSEK
+pl MAKS.
+fa بیشینه
+
+== AVERAGE
+@ perf_stat
+hi औसत
+es MEDIA
+pt MÉDIA
+ru СРЕДНЯЯ
+tr ORTALAMA
+pl ŚREDNIA
+fa میانگین
+
+== GPS · SATS
+@ perf_stat
+hi GPS · सैटेलाइट
+es GPS · SATÉLITES
+pt GPS · SATÉLITES
+ru GPS · СПУТНИКИ
+tr GPS · UYDU
+pl GPS · SATELITY
+fa ماهواره · GPS
+
+== LAST
+@ perf_stat
+hi पिछला
+es ÚLTIMA
+pt ÚLTIMA
+ru ПОСЛЕДНИЙ
+tr SON
+pl OSTATNIE
+fa آخرین
+
+== BEST
+@ perf_stat
+hi सबसे तेज़
+es MEJOR
+pt MELHOR
+ru ЛУЧШИЙ
+tr EN İYİ
+pl NAJLEPSZE
+fa بهترین
+
+== LAP {0}
+@ perf_lap 99
+hi लैप {0}
+es VUELTA {0}
+pt VOLTA {0}
+ru КРУГ {0}
+tr TUR {0}
+pl OKR. {0}
+fa دور {0}
+
+== S
+@ perf_unit
+hi से॰
+es S
+pt S
+ru С
+tr SN
+pl S
+fa ثانیه
+
+== {0} Hz
+@ perf_time 25
+hi {0} Hz
+es {0} Hz
+pt {0} Hz
+ru {0} Гц
+tr {0} Hz
+pl {0} Hz
+fa {0} Hz
+
+== {0} m
+@ perf_line 100,5
+hi {0} मी॰
+es {0} m
+pt {0} m
+ru {0} м
+tr {0} m
+pl {0} m
+fa {0} متر
+
+== Acceleration
+@ perf_choice
+hi रफ़्तार पकड़ना
+es Aceleración
+pt Aceleração
+ru Разгон
+tr Hızlanma
+pl Rozpędzanie
+fa شتاب‌گیری
+
+== Braking
+@ perf_choice
+hi ब्रेक लगाना
+es Frenada
+pt Frenagem
+ru Торможение
+tr Frenleme
+pl Hamowanie
+fa ترمزگیری
+
+== good
+@ perf_small
+@ perf_line
+hi अच्छा
+es buena
+pt boa
+ru хорошо
+tr iyi
+pl dobry
+fa خوب
+
+== fair
+@ perf_small
+@ perf_line
+hi ठीक-ठाक
+es regular
+pt regular
+ru средне
+tr orta
+pl średni
+fa متوسط
+
+== poor
+@ perf_small
+@ perf_line
+hi कमज़ोर
+es mala
+pt ruim
+ru плохо
+tr zayıf
+pl słaby
+fa ضعیف
+
+== The Performance service is not running
+@ perf_line
+hi परफ़ॉर्मेंस सेवा नहीं चल रही है
+es El servicio de rendimiento no funciona
+pt O serviço de desempenho não está ativo
+ru Служба замеров не работает
+tr Performans servisi çalışmıyor
+pl Usługa pomiarów nie działa
+fa سرویس عملکرد کار نمی‌کند
+
+== Waiting for GPS
+@ perf_line
+hi GPS का इंतज़ार
+es Esperando el GPS
+pt Aguardando o GPS
+ru Жду сигнал GPS
+tr GPS bekleniyor
+pl Czekam na GPS
+fa در انتظار GPS
+
+== STOP
+@ perf_headline
+hi रुकें
+es PARE
+pt PARE
+ru ОСТАНОВИТЕСЬ
+tr DURUN
+pl ZATRZYMAJ SIĘ
+fa بایستید
+
+== Come to a stop to arm
+@ perf_line
+hi तैयार करने के लिए गाड़ी रोकें
+es Detenga el coche para armar
+pt Pare o carro para armar
+ru Остановитесь, чтобы подготовить замер
+tr Hazırlamak için aracı durdurun
+pl Zatrzymaj auto, aby uzbroić pomiar
+fa برای آماده‌سازی، خودرو را نگه دارید
+
+== SLOW DOWN
+@ perf_headline
+hi धीमे चलें
+es MÁS DESPACIO
+pt MAIS DEVAGAR
+ru МЕДЛЕННЕЕ
+tr YAVAŞLAYIN
+pl ZWOLNIJ
+fa آهسته‌تر
+
+== Get below {0}
+@ perf_line 100 km/h
+hi {0} से नीचे आएँ
+es Baje de {0}
+pt Fique abaixo de {0}
+ru Снизьте скорость до {0}
+tr {0} altına inin
+pl Zejdź poniżej {0}
+fa به زیر {0} برسید
+
+== SPEED UP
+@ perf_headline
+hi तेज़ चलें
+es MÁS RÁPIDO
+pt MAIS RÁPIDO
+ru БЫСТРЕЕ
+tr HIZLANIN
+pl PRZYSPIESZ
+fa تندتر
+
+== Get near {0}
+@ perf_line 100 km/h
+hi {0} के पास पहुँचें
+es Acérquese a {0}
+pt Chegue perto de {0}
+ru Разгонитесь почти до {0}
+tr {0} hızına yaklaşın
+pl Zbliż się do {0}
+fa به نزدیک {0} برسید
+
+== CALIBRATE
+@ perf_headline
+hi कैलिब्रेट करें
+es CALIBRAR
+pt CALIBRAR
+ru КАЛИБРОВКА
+tr KALİBRE EDİN
+pl KALIBRACJA
+fa کالیبره کنید
+
+== Stand still, then drive straight
+@ perf_line
+hi रुकें, फिर सीधा चलाएँ
+es Quédese quieto y luego avance recto
+pt Fique parado e depois siga reto
+ru Постойте, затем поезжайте прямо
+tr Durun, sonra düz gidin
+pl Postój chwilę, potem jedź prosto
+fa بایستید، بعد مستقیم برانید
+
+== NO GPS
+@ perf_headline
+hi GPS नहीं
+es SIN GPS
+pt SEM GPS
+ru НЕТ GPS
+tr GPS YOK
+pl BRAK GPS
+fa بدون GPS
+
+== Waiting for a fix
+@ perf_line
+hi सिग्नल का इंतज़ार
+es Esperando señal
+pt Aguardando sinal
+ru Жду сигнал
+tr Konum bekleniyor
+pl Czekam na sygnał
+fa در انتظار سیگنال
+
+== Brake from {0}
+@ perf_line 100 km/h
+hi {0} से ब्रेक लगाएँ
+es Frene desde {0}
+pt Freie a partir de {0}
+ru Тормозите с {0}
+tr {0} hızdan fren yapın
+pl Hamuj od {0}
+fa از {0} ترمز کنید
+
+== Launch when ready
+@ perf_line
+hi तैयार हों तो चल पड़ें
+es Arranque cuando quiera
+pt Arranque quando quiser
+ru Стартуйте, когда будете готовы
+tr Hazır olunca kalkın
+pl Ruszaj, kiedy chcesz
+fa هر وقت آماده بودید حرکت کنید
+
+== Timing starts at {0}
+@ perf_line 100 km/h
+hi {0} पर टाइमिंग शुरू होगी
+es El tiempo empieza a {0}
+pt O tempo começa a {0}
+ru Отсчёт начнётся с {0}
+tr Süre {0} hızda başlar
+pl Pomiar zacznie się przy {0}
+fa زمان‌گیری از {0} شروع می‌شود
+
+== TIMING · {0} s · {1} m
+@ perf_line 59,9 | 1200
+hi टाइमिंग · {0} से॰ · {1} मी॰
+es MIDIENDO · {0} s · {1} m
+pt MEDINDO · {0} s · {1} m
+ru ЗАМЕР · {0} с · {1} м
+tr ÖLÇÜLÜYOR · {0} sn · {1} m
+pl POMIAR · {0} s · {1} m
+fa زمان‌گیری · {0} ثانیه · {1} متر
+
+== Ready for the next run
+@ perf_line
+hi अगली बार के लिए तैयार
+es Lista para otra prueba
+pt Pronta para o próximo teste
+ru Можно повторить замер
+tr Yeni ölçüme hazır
+pl Można mierzyć ponownie
+fa آماده برای آزمون بعدی
+
+== NOT ARMED
+@ perf_headline
+hi तैयार नहीं
+es SIN ARMAR
+pt NÃO ARMADO
+ru НЕ ГОТОВО
+tr HAZIR DEĞİL
+pl NIEUZBROJONY
+fa آماده نیست
+
+== Press ARM to start
+@ perf_line
+hi शुरू करने के लिए “तैयार करें” दबाएँ
+es Pulse ARMAR para empezar
+pt Aperte ARMAR para começar
+ru Нажмите ГОТОВ, чтобы начать
+tr Başlamak için HAZIRLA tuşuna basın
+pl Naciśnij UZBRÓJ, aby zacząć
+fa برای شروع، «آماده‌سازی» را بزنید
+
+== TO THE LINE
+@ perf_headline
+hi लाइन तक जाएँ
+es HASTA LA LÍNEA
+pt ATÉ A LINHA
+ru К ЛИНИИ СТАРТА
+tr ÇİZGİYE GİDİN
+pl DO LINII STARTU
+fa تا خط بروید
+
+== Timing starts at the start line
+@ perf_line
+hi स्टार्ट लाइन पर टाइमिंग शुरू होगी
+es El tiempo empieza en la línea de salida
+pt O tempo começa na linha de largada
+ru Отсчёт начнётся на линии старта
+tr Süre başlangıç çizgisinde başlar
+pl Pomiar zacznie się na linii startu
+fa زمان‌گیری از خط شروع آغاز می‌شود
+
+== LINE SET
+@ perf_headline
+hi लाइन लग गई
+es LÍNEA FIJADA
+pt LINHA MARCADA
+ru ЛИНИЯ ЗАДАНА
+tr ÇİZGİ HAZIR
+pl LINIA USTAWIONA
+fa خط ثبت شد
+
+== Press START, then cross the line
+@ perf_line
+hi “शुरू” दबाएँ, फिर लाइन पार करें
+es Pulse EMPEZAR y cruce la línea
+pt Aperte INICIAR e cruze a linha
+ru Нажмите СТАРТ и пересеките линию
+tr BAŞLAT tuşuna basın, sonra çizgiyi geçin
+pl Naciśnij START i przejedź przez linię
+fa «شروع» را بزنید، بعد از خط عبور کنید
+
+== NO LINE
+@ perf_headline
+hi लाइन नहीं लगी
+es SIN LÍNEA
+pt SEM LINHA
+ru НЕТ ЛИНИИ
+tr ÇİZGİ YOK
+pl BRAK LINII
+fa خط ثبت نشده
+
+== Stop on the start line, facing the way you drive
+@ perf_line
+hi स्टार्ट लाइन पर रुकें, चलने की दिशा में
+es Pare en la línea de salida, mirando hacia la marcha
+pt Pare na linha de largada, no sentido da volta
+ru Встаньте на линии старта по ходу движения
+tr Başlangıç çizgisinde, gidiş yönünde durun
+pl Stań na linii startu, przodem do kierunku jazdy
+fa روی خط شروع، رو به مسیر حرکت بایستید
+
+== then press SET LINE
+@ perf_line
+hi फिर “लाइन लगाएँ” दबाएँ
+es y pulse FIJAR LÍNEA
+pt e aperte MARCAR LINHA
+ru и нажмите ЛИНИЯ
+tr sonra ÇİZGİYİ KOY tuşuna basın
+pl i naciśnij USTAW LINIĘ
+fa بعد «ثبت خط» را بزنید
+
+== NO RESULTS
+@ perf_headline
+hi कोई नतीजा नहीं
+es SIN RESULTADOS
+pt SEM RESULTADOS
+ru НЕТ РЕЗУЛЬТАТОВ
+tr SONUÇ YOK
+pl BRAK WYNIKÓW
+fa نتیجه‌ای نیست
+
+== Saved tests and lap sessions show here
+@ perf_line
+hi सेव किए टेस्ट और लैप यहाँ दिखेंगे
+es Aquí verá las pruebas y vueltas guardadas
+pt Aqui aparecem os testes e as voltas salvos
+ru Здесь появятся сохранённые замеры и круги
+tr Kayıtlı testler ve turlar burada görünür
+pl Tu pojawią się zapisane pomiary i okrążenia
+fa آزمون‌ها و دورهای ذخیره‌شده اینجا می‌آیند
+
+== Best lap · {0} lap||Best lap · {0} laps
+@ perf_result 24
+hi सबसे तेज़ लैप · {0} लैप||सबसे तेज़ लैप · {0} लैप
+es Mejor vuelta · {0} vuelta||Mejor vuelta · {0} vueltas
+pt Melhor volta · {0} volta||Melhor volta · {0} voltas
+ru Лучший круг · {0} круг||Лучший круг · {0} круга||Лучший круг · {0} кругов
+tr En iyi tur · {0} tur||En iyi tur · {0} tur
+pl Najlepsze · {0} okrążenie||Najlepsze · {0} okrążenia||Najlepsze · {0} okrążeń
+fa بهترین دور · {0} دور||بهترین دور · {0} دور
+
+# ---- Notes in the top bar
+
+== No GPS fix yet
+@ perf_title
+hi अभी GPS सिग्नल नहीं
+es Aún sin señal GPS
+pt Ainda sem sinal de GPS
+ru Сигнала GPS пока нет
+tr Henüz GPS konumu yok
+pl Jeszcze bez sygnału GPS
+fa هنوز سیگنال GPS نیست
+
+== Drive a little first
+@ perf_title
+hi पहले थोड़ा चलाएँ
+es Conduzca un poco antes
+pt Ande um pouco antes
+ru Сначала немного проедьте
+tr Önce biraz sürün
+pl Najpierw trochę pojedź
+fa اول کمی برانید
+
+== Set the start line first
+@ perf_title
+hi पहले स्टार्ट लाइन लगाएँ
+es Fije antes la línea de salida
+pt Marque antes a linha de largada
+ru Сначала задайте линию старта
+tr Önce başlangıç çizgisini koyun
+pl Najpierw ustaw linię startu
+fa اول خط شروع را ثبت کنید
+
+== No lap session
+@ perf_title
+hi लैप टाइमिंग नहीं चल रही
+es No se están midiendo vueltas
+pt Nenhuma volta sendo medida
+ru Замер кругов не идёт
+tr Tur ölçümü yok
+pl Okrążenia nie są mierzone
+fa زمان‌گیری دور فعال نیست
+
+== Stop the lap session first
+@ perf_title
+hi पहले लैप टाइमिंग रोकें
+es Pare antes las vueltas
+pt Pare antes as voltas
+ru Сначала остановите круги
+tr Önce tur ölçümünü durdurun
+pl Najpierw zatrzymaj okrążenia
+fa اول زمان‌گیری دور را تمام کنید
+
+== Too hot for tests
+@ perf_title
+hi टेस्ट के लिए बहुत गर्म
+es Demasiado calor para pruebas
+pt Quente demais para testes
+ru Слишком жарко для замеров
+tr Testler için çok sıcak
+pl Za gorąco na pomiary
+fa برای آزمون خیلی داغ است
+
+== Performance not available
+@ perf_title
+hi परफ़ॉर्मेंस उपलब्ध नहीं
+es Rendimiento no disponible
+pt Desempenho não disponível
+ru Замеры недоступны
+tr Performans kullanılamıyor
+pl Pomiary niedostępne
+fa عملکرد در دسترس نیست
+
+== Max and average reset
+@ perf_title
+hi अधिकतम और औसत रीसेट हुए
+es Máxima y media a cero
+pt Máxima e média zeradas
+ru Макс. и средняя сброшены
+tr En yüksek ve ortalama sıfırlandı
+pl Maks. i średnia wyzerowane
+fa بیشینه و میانگین صفر شد
+
+== Start line set
+@ perf_title
+hi स्टार्ट लाइन लग गई
+es Línea de salida fijada
+pt Linha de largada marcada
+ru Линия старта задана
+tr Başlangıç çizgisi kondu
+pl Linia startu ustawiona
+fa خط شروع ثبت شد
+
+== Session saved
+@ perf_title
+hi लैप सेव हुए
+es Vueltas guardadas
+pt Voltas salvas
+ru Круги сохранены
+tr Turlar kaydedildi
+pl Okrążenia zapisane
+fa دورها ذخیره شد

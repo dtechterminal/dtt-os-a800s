@@ -1,0 +1,18 @@
+{
+ "Clip downloads": "Pobieranie nagrań",
+ "Not saved: the connection to the camera dropped": "Nie zapisano: połączenie z kamerą zostało przerwane",
+ "Paused while the camera records": "Wstrzymano na czas nagrywania przez kamerę",
+ "Progress while clips are saved from the camera, and the result.": "Postęp zapisywania nagrań z kamery i wynik.",
+ "Save cancelled": "Anulowano zapisywanie",
+ "Save failed ({0})": "Nie udało się zapisać ({0})",
+ "Saved {0} file to the gallery||Saved {0} files to the gallery": "Zapisano {0} plik w galerii||Zapisano {0} pliki w galerii||Zapisano {0} plików w galerii",
+ "Saved {0} file to the phone||Saved {0} files to the phone": "Zapisano {0} plik w telefonie||Zapisano {0} pliki w telefonie||Zapisano {0} plików w telefonie",
+ "Saving clips": "Zapisywanie nagrań",
+ "Saving front": "Zapisywanie: przód",
+ "Saving in the background. You can leave the app: the notification shows the progress.": "Zapisywanie w tle. Możesz wyjść z aplikacji: postęp widać w powiadomieniu.",
+ "Saving rear": "Zapisywanie: tył",
+ "Saving to the gallery": "Zapisywanie w galerii",
+ "Saving to the phone": "Zapisywanie w telefonie",
+ "Starting…": "Uruchamianie…",
+ "Waiting for the camera to come back": "Oczekiwanie na powrót kamery"
+}

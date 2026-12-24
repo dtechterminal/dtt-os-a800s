@@ -1,0 +1,65 @@
+# Where texts go on the screen (README "Languages"):
+#   place NAME ROOM LINES STYLE [SMALLER STYLE...]
+# ROOM is in pixels, the styles are build.rs `FONTS`. The code takes the styles from here
+# (`i18n::places`), build.rs pre-renders the characters each style needs, and the tests check
+# that every text fits. Smaller styles are for translations that do not fit in the first.
+
+# The band on top: a crumb or a state, with something on its right or not; its right side.
+place title 675 1 Caps22 Caps20
+place title_right 420 1 Caps22 Caps20
+place right_big 250 1 Caps22
+place right_small 280 1 Caps20
+place stat 130 1 Caps20
+place unit_band 110 1 Caps20
+# The four keys, and the columns of the menus.
+place key 176 1 Key50 Key36
+place sub 176 1 Sub20 Sub17
+place line 176 3 Line23
+place value 176 1 Value72 Lead40 Line23
+place status 176 1 Caps20
+# Small capitals across the screen.
+place label 832 1 Caps20
+# Driving views.
+place note 832 1 Caps26 Caps20
+place unit 130 1 Caps34
+place badge 130 1 Caps34
+place badge_rest 490 1 Key50 Key36
+place inset 120 1 Caps16
+# Stopped, parked, start check.
+place trip 832 1 Lead46 Lead40
+place guard 832 1 Line24
+place check_camera 250 1 Key64 Key50
+place check_state 460 1 Line28 Line24
+place check_label 144 1 Caps20
+place check_value 680 1 Line26 Line24
+place check_footer 832 1 Lead30w Line26
+# Banners.
+place banner_word 260 1 Key50 Key36
+place banner_line 544 1 Lead30 Line26
+place banner_body 544 1 Line24 Line23
+# Hazard screens.
+place hazard 800 1 Head130 Head84
+place hazard_reason 792 1 Lead46b Lead40
+place hazard_body 792 1 Line28 Line26
+place hot 800 1 Head164 Head130 Head84
+place hot_reason 792 1 Lead36 Lead30
+# Pages: a word, a code or a QR code, a line, quieter lines.
+place page_word 832 1 Head130 Head84
+place page_line 832 1 Lead40 Lead30
+place page_body 832 1 Line26 Line24
+place code_line 832 1 Lead34 Lead30
+place qr_word 536 1 Head84 Key64
+place qr_line 534 1 Lead30 Line26
+# Performance screens.
+place perf_title 450 1 Caps22 Caps20
+place perf_key 176 1 Caps22 Caps20
+place perf_headline 832 1 Head84
+place perf_line 832 1 Line28 Line26
+place perf_stat 277 1 Caps22 Caps20
+place perf_unit 130 1 Caps22
+place perf_choice 176 1 Line28 Line24
+place perf_back 176 1 Lead46 Lead30
+place perf_lap 200 1 Clock52 Lead46
+place perf_time 220 1 Lead46
+place perf_result 380 1 Line28 Line24
+place perf_small 200 1 Line24

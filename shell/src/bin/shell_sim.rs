@@ -5,12 +5,14 @@
 //! shell-sim --uboot-logo OUT.jpg
 //! shell-sim --misc-pictures DIR
 //! shell-sim --watermarks DIR
+//! shell-sim --language-packs DIR
 //! shell-sim --dots-gallery DIR
 //! ```
 //!
 //! `--uboot-logo` writes the power-on logo U-Boot shows from MISC (`os/board/a800s/misc/`);
 //! `--misc-pictures` writes it and the update pictures under their MISC file names;
 //! `--watermarks` writes the clip watermark bitmaps (`DIR/dtt`, `DIR/off`);
+//! `--language-packs` writes the packs the app carries (`shell/packs/`, README "Languages");
 //! `--dots-gallery` writes the 19 Two dots boards with their own sample values, as RGBA overlays,
 //! for comparing with the design.
 
@@ -64,12 +66,25 @@ fn main() -> ExitCode {
             }
         };
     }
+    if args.len() == 2 && args[0] == "--language-packs" {
+        let dir = std::path::Path::new(&args[1]);
+        std::fs::create_dir_all(dir).expect("directory");
+        for (l, pack) in shell::i18n::Lang::ALL[1..].iter().zip(shell::assets::PACKS) {
+            let p = dir.join(format!("{}.dttlang", l.code()));
+            std::fs::write(&p, pack).expect("pack");
+            println!("{} {}", p.display(), pack.len());
+        }
+        return ExitCode::SUCCESS;
+    }
     if args.len() < 2 {
-        eprintln!("usage: shell-sim SCRIPT OUTDIR [--format F] [--settings JSON]");
+        eprintln!(
+            "usage: shell-sim SCRIPT OUTDIR [--format F] [--settings JSON] [--maps DIR|town]"
+        );
         return ExitCode::from(2);
     }
     let mut format = PixelFormat::Argb4444;
     let mut settings = Settings::default();
+    let mut maps: Option<String> = None;
     let mut i = 2;
     while i + 1 < args.len() {
         match args[i].as_str() {
@@ -77,6 +92,7 @@ fn main() -> ExitCode {
                 format = serde_json::from_value(serde_json::json!(args[i + 1])).expect("format")
             }
             "--settings" => settings = serde_json::from_str(&args[i + 1]).expect("settings JSON"),
+            "--maps" => maps = Some(args[i + 1].clone()),
             _ => {}
         }
         i += 2;
@@ -98,6 +114,21 @@ fn main() -> ExitCode {
     let out = PathBuf::from(&args[1]);
     std::fs::create_dir_all(&out).expect("output directory");
     let mut sim = Sim::new(format, settings);
+    // Map packs for the navigation screens: a folder of `*.dttmap`, or `town` for the made-up
+    // town the tests use (dtt_nav::fixture).
+    if let Some(m) = maps {
+        use shell::mapview::{Engine, Navd, RouteAt, town_navd, town_route};
+        let (navd, route) = if m == "town" {
+            // With a route across the town, drawn when the script's `nav` section names it.
+            let pack = dtt_nav::fixture::town_pack();
+            (town_navd(&pack), RouteAt::Bytes(town_route(pack)))
+        } else {
+            let route = PathBuf::from(&m).join("route.bin");
+            let cfg = dtt_navd::server::Cfg::new(m);
+            (Navd::Here(cfg), RouteAt::File(route))
+        };
+        sim.shell.set_map_engine(Engine::inline(navd, route));
+    }
     let mut failed = false;
     sim.run(&steps, |s, name| {
         let p = out.join(format!("{name}.png"));

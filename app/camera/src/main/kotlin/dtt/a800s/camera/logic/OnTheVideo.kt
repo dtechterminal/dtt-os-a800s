@@ -2,6 +2,7 @@ package dtt.a800s.camera.logic
 
 import dtt.a800s.camera.ApplyMode
 import dtt.a800s.camera.SettingSpec
+import dtt.a800s.i18n.tr
 
 /**
  * The "On the video" settings group, as on the camera's own screen (shell: Camera › More › On the
@@ -15,18 +16,21 @@ import dtt.a800s.camera.SettingSpec
  */
 object OnTheVideo {
     const val GROUP = "On the video"
-    const val NEXT_START = "Applies at next camera start"
+    val NEXT_START: String get() = tr("Applies at next camera start")
 
     const val LOGO = "watermark"
     const val SPEED = "SpeedStamp"
     const val PLACE = "GpsStamp"
 
-    /** The camera screen's order, with its words. */
-    private val ROWS = linkedMapOf(
-        LOGO to ("Logo" to "DTT OS mark in the corner"),
-        SPEED to ("Speed" to "Your speed"),
-        PLACE to ("Place" to "Where you were (GPS position)"),
-    )
+    /** The camera screen's order. */
+    private val ROWS = listOf(LOGO, SPEED, PLACE)
+
+    /** A row's name and what it burns in, in the camera screen's words. */
+    private fun words(id: String): Pair<String, String> = when (id) {
+        LOGO -> tr("Logo") to tr("DTT OS mark in the corner")
+        SPEED -> tr("Speed") to tr("Your speed")
+        else -> tr("Place") to tr("Where you were (GPS position)")
+    }
 
     /** Schema groups that hold the camera's other on-video settings. */
     private val GROUPS = setOf("Watermark", GROUP)
@@ -44,7 +48,7 @@ object OnTheVideo {
     fun regroup(schema: List<SettingSpec>): List<Pair<String, List<SettingSpec>>> {
         val video = schema.filter(::isOnVideo)
         if (video.isEmpty()) return schema.groupBy { it.group }.toList()
-        val rows = ROWS.keys.mapNotNull { id -> video.firstOrNull { it.id == id }?.let(::relabel) } +
+        val rows = ROWS.mapNotNull { id -> video.firstOrNull { it.id == id }?.let(::relabel) } +
             video.filter { it.id !in ROWS }
         val out = mutableListOf<Pair<String, List<SettingSpec>>>()
         var placed = false
@@ -61,7 +65,7 @@ object OnTheVideo {
     }
 
     private fun relabel(spec: SettingSpec): SettingSpec {
-        val (label, what) = ROWS.getValue(spec.id)
+        val (label, what) = words(spec.id)
         return spec.copy(group = GROUP, label = label, help = "$what · $NEXT_START")
     }
 }

@@ -1,12 +1,14 @@
 package dtt.a800s.ui.map
 
 import android.os.SystemClock
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -24,6 +26,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -41,11 +44,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dtt.a800s.camera.logic.GpsLines
 import dtt.a800s.camera.logic.TrackGeo
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.haptics.rememberHaptics
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapLibreMapOptions
@@ -104,6 +109,15 @@ private const val MARKERS = "dtt-markers"
 private const val MOVING = "dtt-moving"
 private const val AREA = "dtt-area"
 
+/** How close a map that follows its dot is: the streets around the car, moving visibly at town speed. */
+private const val FOLLOW_ZOOM = 16.0
+
+/**
+ * How long the map takes to the dot's next place. A little longer than the player's steps come
+ * apart (200 ms), so the map is still moving when the next one comes and never stands in between.
+ */
+private const val FOLLOW_MS = 260
+
 /**
  * A map with a GPS track: MapLibre Native in a thin AndroidView wrapper (README "Maps").
  *
@@ -115,10 +129,12 @@ private const val AREA = "dtt-area"
  * Non-[interactive] maps ignore touches, so a scrolling screen still scrolls over them.
  *
  * [moving]: latitude and longitude of a dot that moves over the [content] (a clip being played), or
- * null for none. Read outside composition: its steps compose nothing and leave the camera alone.
+ * null for none. Read outside composition: its steps compose nothing and leave the camera alone,
+ * unless [follow] is set: then the map glides along under the dot, which stays in the middle.
  *
  * [area] is drawn over the content and leaves the camera alone too. [onTap] hears where the map was
- * tapped and how many metres a dp is there, to tell how exact a finger can be.
+ * tapped and how many metres a dp is there, to tell how exact a finger can be. [onLongPress] hears
+ * where a finger was held.
  */
 @Composable
 fun TrackMap(
@@ -129,8 +145,10 @@ fun TrackMap(
     fitPadding: PaddingValues = PaddingValues(32.dp),
     attributionPadding: PaddingValues = PaddingValues(8.dp),
     moving: () -> Pair<Double, Double>? = { null },
+    follow: Boolean = false,
     area: MapArea? = null,
     onTap: ((lat: Double, lon: Double, metresPerDp: Double) -> Unit)? = null,
+    onLongPress: ((lat: Double, lon: Double) -> Unit)? = null,
 ) {
     val env = LocalMapEnv.current
     val scheme = MaterialTheme.colorScheme
@@ -242,11 +260,12 @@ fun TrackMap(
 
     val density = LocalDensity.current
     val dir = LocalLayoutDirection.current
-    LaunchedEffect(style, content, size) {
+    LaunchedEffect(style, content, size, follow) {
         val s = style ?: return@LaunchedEffect
         val m = map ?: return@LaunchedEffect
         if (size.width == 0 || size.height == 0) return@LaunchedEffect
         updateOverlay(s, content)
+        if (follow) return@LaunchedEffect // The dot leads the camera (below).
         val b = content.bounds ?: return@LaunchedEffect
         with(density) {
             val l = fitPadding.calculateStartPadding(dir).roundToPx()
@@ -264,10 +283,18 @@ fun TrackMap(
     }
 
     val dot by rememberUpdatedState(moving)
-    LaunchedEffect(style) {
+    LaunchedEffect(style, follow) {
         val s = style ?: return@LaunchedEffect
+        val m = map ?: return@LaunchedEffect
+        var there = false
         snapshotFlow { dot() }.distinctUntilChanged().collect { at ->
-            val f = at?.let { (lat, lon) -> listOf(Feature.fromGeometry(Point.fromLngLat(lon, lat)).apply { addStringProperty("kind", MapMarker.Kind.CLIP.name) }) }
+            if (follow && at != null) {
+                val to = LatLng(at.first, at.second)
+                if (there) m.easeCamera(CameraUpdateFactory.newLatLng(to), FOLLOW_MS, false)
+                else m.moveCamera(CameraUpdateFactory.newLatLngZoom(to, FOLLOW_ZOOM))
+                there = true
+            }
+            val f = at?.takeIf { !follow }?.let { (lat, lon) -> listOf(Feature.fromGeometry(Point.fromLngLat(lon, lat)).apply { addStringProperty("kind", MapMarker.Kind.CLIP.name) }) }
             s.getSourceAs<GeoJsonSource>(MOVING)?.setGeoJson(FeatureCollection.fromFeatures(f.orEmpty()))
         }
     }
@@ -289,10 +316,26 @@ fun TrackMap(
         onDispose { m.removeOnMapClickListener(click) }
     }
 
+    val held by rememberUpdatedState(onLongPress)
+    if (onLongPress != null) DisposableEffect(map) {
+        val m = map ?: return@DisposableEffect onDispose {}
+        val hold = MapLibreMap.OnMapLongClickListener { at ->
+            held?.invoke(at.latitude, at.longitude)
+            true
+        }
+        m.addOnMapLongClickListener(hold)
+        onDispose { m.removeOnMapLongClickListener(hold) }
+    }
+
     val uri = LocalUriHandler.current
     val haptics = rememberHaptics()
     Box(modifier.semantics { this.contentDescription = contentDescription }.onSizeChanged { size = it }) {
         AndroidView(factory = { mapView }, modifier = Modifier.matchParentSize())
+        // Drawn here and not on the map: it stands still while the map moves. As the CLIP marker looks.
+        if (follow) Canvas(Modifier.align(Alignment.Center).size(24.dp)) {
+            drawCircle(Color(colors.end), radius = 9.dp.toPx())
+            drawCircle(Color(colors.markerStroke), radius = 10.5.dp.toPx(), style = Stroke(3.dp.toPx()))
+        }
         if (!interactive) {
             // Takes the touches without consuming them: the screen around keeps scrolling.
             Box(Modifier.matchParentSize().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } })
@@ -302,7 +345,7 @@ fun TrackMap(
                 color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.align(Alignment.BottomEnd).padding(attributionPadding)
-                    .clickable(onClickLabel = "OpenStreetMap copyright") { haptics.perform(HapticEvent.Press); uri.openUri(MapBases.COPYRIGHT_URL) },
+                    .clickable(onClickLabel = tr("OpenStreetMap copyright")) { haptics.perform(HapticEvent.Press); uri.openUri(MapBases.COPYRIGHT_URL) },
             ) {
                 Text(
                     text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface,

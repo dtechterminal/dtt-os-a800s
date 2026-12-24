@@ -1,0 +1,21 @@
+{
+ "a diagnostics bundle is being made": "डायग्नोस्टिक बंडल बनाया जा रहा है",
+ "an event clip is being written": "इवेंट क्लिप सेव हो रही है",
+ "critical": "बेहद गर्म",
+ "hot": "गर्म",
+ "invalid settings; nothing was applied": "सेटिंग सही नहीं हैं; कुछ भी लागू नहीं हुआ",
+ "live view is off while the camera is hot": "कैमरा गर्म होने पर लाइव व्यू बंद रहता है",
+ "no SD card": "SD कार्ड नहीं है",
+ "no SD card to stage the package": "पैकेज रखने के लिए SD कार्ड नहीं है",
+ "no rear camera": "रियर कैमरा नहीं है",
+ "normal": "सामान्य",
+ "the camera is pairing a phone": "कैमरा एक फ़ोन को पेयर कर रहा है",
+ "the camera is too hot": "कैमरा बहुत गर्म है",
+ "the clip is still being recorded": "क्लिप अभी रिकॉर्ड हो रही है",
+ "the file is still being recorded": "फ़ाइल अभी रिकॉर्ड हो रही है",
+ "the recorder needs the SD card": "रिकॉर्डर को SD कार्ड चाहिए",
+ "the updater does not answer": "अपडेटर जवाब नहीं दे रहा",
+ "the updater is busy": "अपडेटर व्यस्त है",
+ "two live viewers already": "दो लोग पहले से लाइव देख रहे हैं",
+ "warm": "हल्का गर्म"
+}

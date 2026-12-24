@@ -26,6 +26,8 @@ struct Fake {
     /// Supervisor starts.
     starts: AtomicUsize,
     running: AtomicBool,
+    /// The add-on's program: a package starting with `addon:` puts it there.
+    navd: std::sync::OnceLock<PathBuf>,
 }
 
 /// The updater: `status`, `verify` (a package starting with `refuse:<code>` fails with that
@@ -75,7 +77,16 @@ fn spawn_updater(sock: PathBuf, staging: Vec<PathBuf>, fake: Arc<Fake>) {
                     Ok(_) => json!({"ok": true, "state": "verified", "version": "0.0.2"}),
                     Err(e) => json!({"ok": false, "code": "refused", "error": e}),
                 },
+                Some("remove_addon") => {
+                    assert_eq!(req["name"], "navd");
+                    let _ = std::fs::remove_file(fake.navd.get().unwrap());
+                    json!({"ok": true})
+                }
                 Some("install") => match staged(&req["path"]) {
+                    Ok(b) if b.starts_with(b"addon:") => {
+                        std::fs::write(fake.navd.get().unwrap(), b"navd").unwrap();
+                        json!({"ok": true, "state": "idle", "restarted": ["navd"]})
+                    }
                     Ok(_) => {
                         for (s, p) in [("verifying", 0), ("installing", 50), ("installing", 100)] {
                             let ev = json!({"event": "progress", "state": s, "progress_pct": p});
@@ -151,7 +162,10 @@ fn setup() -> Setup {
     std::fs::create_dir_all(&data).unwrap();
     // Not there yet, as on an image without the RAM disk.
     let ram = dir.join("ram-update");
+    let navd = dir.join("navd");
+    fake.navd.set(navd.clone()).unwrap();
     let ts = test_server_opts(Opts {
+        navd_file: Some(navd),
         updater: Some(camweb::v1::updater::UpdaterCfg {
             socket: dir.join("updater.sock"),
             supervisor: Some(dir.join("supervisor.sock")),
@@ -430,4 +444,56 @@ fn no_updater_means_503_and_no_armed_field() {
             .join(format!("{sha}.pkg"))
             .exists()
     );
+}
+
+/// navd is not in the firmware: without it no map, route or guidance; the phone installs it on
+/// a camera that has no A/B boot script, and removes it again.
+#[test]
+fn the_navigation_add_on_comes_and_goes() {
+    let Setup { ts, fake, data, .. } = setup();
+    fake.armed.store(false, Ordering::SeqCst);
+    let p = ts.pair("phone");
+    let c = &p.client;
+    let refused = |e: dtt_core::client::ClientError| match e {
+        dtt_core::client::ClientError::Api { status, code, .. } => (status, code),
+        e => panic!("{e}"),
+    };
+    let missing = (409, "addon_missing".to_owned());
+    let mut on = serde_json::Map::new();
+    on.insert("route_guidance".into(), "ON".into());
+
+    assert!(!c.nav_status().expect("status").addon);
+    let e = c.nav_upload_chunk(&"0".repeat(32), 0, Some(4096), &[0; 4096]);
+    assert_eq!(refused(e.expect_err("map")), missing);
+    let e = c.nav_set_route(b"DTTRTE01").expect_err("route");
+    assert_eq!(refused(e), missing);
+    // The switch is the owner's wish: it is kept, and stays off here.
+    c.patch_settings(&on).expect("guidance");
+    assert!(c.nav_status().expect("status").guidance_on);
+    on.insert("route_guidance".into(), "OFF".into());
+    c.patch_settings(&on).expect("off");
+    on.insert("route_guidance".into(), "ON".into());
+
+    // An update is still refused; the add-on is taken.
+    let file = ts.dir.path().join("navigation.dttpkg");
+    std::fs::write(&file, [b"addon:".as_slice(), &[7; 60_000]].concat()).unwrap();
+    let e = c
+        .upload_update_file(&file, &mut |_| true)
+        .expect_err("not armed");
+    assert_eq!(refused(e), (409, "not_armed".into()));
+    let sent = c.upload_addon_file(&file, &mut |_| true).expect("sent");
+    wait_state(c, "verified");
+    c.install_update(&sent.sha256).expect("install");
+    wait_state(c, "idle");
+    assert!(!data.join(format!("{}.pkg", sent.sha256)).exists());
+    let st = c.nav_status().expect("status");
+    assert!(st.addon && !st.guidance_on);
+    c.patch_settings(&on).expect("guidance");
+    assert!(c.nav_status().expect("status").guidance_on);
+
+    // Removed: guidance goes off with it. Twice is no error.
+    for _ in 0..2 {
+        let st = c.nav_remove_addon().expect("removed");
+        assert!(!st.addon && !st.guidance_on);
+    }
 }

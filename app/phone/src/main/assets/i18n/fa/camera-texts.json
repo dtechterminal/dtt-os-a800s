@@ -1,0 +1,21 @@
+{
+ "a diagnostics bundle is being made": "در حال ساختن بستهٔ عیب‌یابی",
+ "an event clip is being written": "در حال نوشتن کلیپ رویداد",
+ "critical": "بحرانی",
+ "hot": "داغ",
+ "invalid settings; nothing was applied": "تنظیمات نامعتبر بود؛ چیزی اعمال نشد",
+ "live view is off while the camera is hot": "تا وقتی دوربین داغ است، تصویر زنده خاموش می‌ماند",
+ "no SD card": "کارت SD وجود ندارد",
+ "no SD card to stage the package": "کارت SD برای قرار دادن بسته وجود ندارد",
+ "no rear camera": "دوربین عقب وجود ندارد",
+ "normal": "عادی",
+ "the camera is pairing a phone": "دوربین در حال جفت شدن با یک گوشی است",
+ "the camera is too hot": "دوربین بیش از حد داغ است",
+ "the clip is still being recorded": "ضبط این کلیپ هنوز تمام نشده است",
+ "the file is still being recorded": "ضبط این فایل هنوز تمام نشده است",
+ "the recorder needs the SD card": "ضبط به کارت SD نیاز دارد",
+ "the updater does not answer": "به‌روزرسان پاسخ نمی‌دهد",
+ "the updater is busy": "به‌روزرسان مشغول است",
+ "two live viewers already": "دو بیننده از قبل تصویر زنده را می‌بینند",
+ "warm": "گرم"
+}

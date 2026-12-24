@@ -17,6 +17,7 @@ import dtt.a800s.R
 import dtt.a800s.camera.CameraState
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.RecordingState
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.common.Format
 
 /** The ongoing notification (System board: "A800S · Recording · 41°", Lock clip, Disconnect). */
@@ -31,14 +32,14 @@ object Notifications {
     fun createChannels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_LINK, context.getString(R.string.channel_link), NotificationManager.IMPORTANCE_LOW).apply {
-                description = context.getString(R.string.channel_link_desc)
+            NotificationChannel(CHANNEL_LINK, tr("Camera connection"), NotificationManager.IMPORTANCE_LOW).apply {
+                description = tr("Shown while the app holds the app-only Wi-Fi link to the camera.")
                 setShowBadge(false)
             },
         )
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_EVENTS, context.getString(R.string.channel_events), NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = context.getString(R.string.channel_events_desc)
+            NotificationChannel(CHANNEL_EVENTS, tr("Camera events"), NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = tr("Impacts and heat warnings from the camera.")
             },
         )
     }
@@ -85,21 +86,24 @@ object Notifications {
         var statusWord: String? = null
         val title = when (connection) {
             is ConnectionState.Connected -> {
-                val rec = if (state?.recording?.state == RecordingState.RECORDING) context.getString(R.string.recording) else context.getString(R.string.not_recording)
+                val rec = if (state?.recording?.state == RecordingState.RECORDING) tr("Recording") else tr("Not recording")
                 statusWord = rec
                 val heat = state?.thermal?.shownC?.let { " · " + Format.degrees(it) } ?: ""
                 // The board's "A800S · Recording · 41°": the model, not the hotspot name, so it fits.
                 "${dtt.a800s.ui.home.homeTitle(name)} · $rec$heat"
             }
-            is ConnectionState.Connecting -> context.getString(R.string.connecting_to, name)
-            else -> context.getString(R.string.not_connected_to, name)
+            is ConnectionState.Connecting -> tr("Connecting to {0}…", name)
+            else -> tr("{0} · not connected", name)
         }
-        val text = m.detail ?: context.getString(if (keepsOtherWifi) R.string.link_explainer else R.string.link_explainer_no_sta)
+        // Phones without STA+STA for local-only links lose their other Wi-Fi meanwhile
+        // (WifiManager.isStaConcurrencyForLocalOnlyConnectionsSupported).
+        val text = m.detail ?: if (keepsOtherWifi) tr("Connected over the app-only link. Phone internet unchanged.")
+        else tr("Connected over the app-only link. The phone's other Wi-Fi is off meanwhile.")
         val actions = buildList {
-            if (m.lockClip) add(Triple(R.drawable.ic_lock, context.getString(R.string.lock_clip), CameraConnectionService.pending(context, CameraConnectionService.ACTION_MARK)))
+            if (m.lockClip) add(Triple(R.drawable.ic_lock, tr("Lock clip"), CameraConnectionService.pending(context, CameraConnectionService.ACTION_MARK)))
             // Pairing happens in the app: Home shows "Pair again" for this state.
-            if (m.pairAgain) add(Triple(R.drawable.ic_stat_camera, context.getString(R.string.pair_again), open))
-            add(Triple(R.drawable.ic_close, context.getString(R.string.disconnect), CameraConnectionService.pending(context, CameraConnectionService.ACTION_DISCONNECT)))
+            if (m.pairAgain) add(Triple(R.drawable.ic_stat_camera, tr("Pair again"), open))
+            add(Triple(R.drawable.ic_close, tr("Disconnect"), CameraConnectionService.pending(context, CameraConnectionService.ACTION_DISCONNECT)))
         }
         if (Build.VERSION.SDK_INT >= 36) return liveUpdate(context, m, title, statusWord, text, open, actions)
 
@@ -200,8 +204,8 @@ object Notifications {
     fun tapToConnect(context: Context, name: String): Notification =
         NotificationCompat.Builder(context, CHANNEL_LINK)
             .setSmallIcon(R.drawable.ic_stat_camera)
-            .setContentTitle(context.getString(R.string.tap_to_connect_to, name))
-            .setContentText(context.getString(R.string.tap_to_connect_why))
+            .setContentTitle(tr("Tap to connect to {0}", name))
+            .setContentText(tr("Android didn't let the app connect on its own when the car connected."))
             .setAutoCancel(true)
             .setContentIntent(
                 PendingIntent.getForegroundService(

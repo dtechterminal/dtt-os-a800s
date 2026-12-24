@@ -41,6 +41,20 @@ data class CameraRelease(
     val url: String,
 )
 
+/** An add-on package of a release (`release.json` `addons[]`): only for a camera on exactly [version]. */
+@Serializable
+data class AddonRelease(
+    /** `navd`: navigation. */
+    val name: String,
+    val version: String,
+    val counter: Int,
+    val asset: String,
+    val sha256: String,
+    val size: Long,
+    val releaseKeyId: String,
+    val url: String,
+)
+
 /** A release's index (`release.json`, format 1) with every usable entry resolved to its asset. */
 @Serializable
 data class ReleaseIndex(
@@ -49,6 +63,7 @@ data class ReleaseIndex(
     val publishedAt: String? = null,
     val app: List<AppRelease> = emptyList(),
     val camera: CameraRelease? = null,
+    val addons: List<AddonRelease> = emptyList(),
 )
 
 /** A GitHub release (`GET /repos/{slug}/releases/latest`): its tag and asset download URLs by name. */
@@ -64,7 +79,9 @@ data class GitHubRelease(val tag: String, val draft: Boolean, val prerelease: Bo
  *  "app":[{"flavor":"full","package":"dtt.a800s","version_code":10200,"version_name":"1.2.0",
  *          "asset":"dtt-a800s-full-1.2.0.apk","sha256":"<64 hex>","size":123,"cert_sha256":"<64 hex>"}, …],
  *  "camera":{"version":"1.2.0","counter":42,"min_counter":40,"asset":"dtt-dashcam-1.2.0.dttpkg",
- *            "sha256":"<64 hex>","size":123,"release_key_id":"<16 hex>","scope":"reboot"}}
+ *            "sha256":"<64 hex>","size":123,"release_key_id":"<16 hex>","scope":"reboot"},
+ *  "addons":[{"name":"navd","version":"1.2.0","counter":42,"asset":"dtt-navigation-1.2.0.dttpkg",
+ *             "sha256":"<64 hex>","size":123,"release_key_id":"<16 hex>"}]}
  * ```
  *
  * Unknown fields are ignored. An unknown `format` ignores the whole release. An entry with a
@@ -151,7 +168,25 @@ object ReleaseIndexParser {
                 else -> asset(c.str("asset"), size, what)?.let { url -> CameraRelease(v, counter, min, c.str("asset")!!, sha, size, key, scope!!, url) }
             }
         }
-        return Result.Parsed(ReleaseIndex(tag, version, o.str("published_at"), app, camera), problems)
+        val addons = (o["addons"] as? JsonArray).orEmpty().mapIndexedNotNull { i, e ->
+            val a = e as? JsonObject ?: run { problems += "addons[$i]: not an object"; return@mapIndexedNotNull null }
+            val what = "addons[$i]"
+            val name = a.str("name")
+            val v = a.str("version")
+            val counter = a.int("counter")
+            val sha = a.str("sha256")?.lowercase()
+            val size = a.long("size")
+            val key = a.str("release_key_id")?.lowercase()
+            when {
+                name.isNullOrBlank() || v.isNullOrBlank() -> { problems += "$what: no name or version"; null }
+                counter == null || counter < 1 -> { problems += "$what: bad counter"; null }
+                sha == null || !HEX64.matches(sha) -> { problems += "$what: bad sha256"; null }
+                size == null || size <= 0 -> { problems += "$what: bad size"; null }
+                key == null || !HEX16.matches(key) -> { problems += "$what: bad release_key_id"; null }
+                else -> asset(a.str("asset"), size, what)?.let { url -> AddonRelease(name, v, counter, a.str("asset")!!, sha, size, key, url) }
+            }
+        }
+        return Result.Parsed(ReleaseIndex(tag, version, o.str("published_at"), app, camera, addons), problems)
     }
 
     private fun JsonObject.prim(k: String): JsonPrimitive? = this[k] as? JsonPrimitive

@@ -218,6 +218,8 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "dtt-core",
+ "dtt-nav",
+ "dtt-navd",
  "flate2",
  "hyper",
  "hyper-util",
@@ -616,6 +618,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "chacha20poly1305",
+ "dtt-nav",
  "ed25519-dalek",
  "flate2",
  "getrandom",
@@ -673,6 +676,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dtt-install"
+version = "0.1.0"
+dependencies = [
+ "dtt-fwpack",
+ "tempfile",
+]
+
+[[package]]
 name = "dtt-multicall"
 version = "0.1.0"
 dependencies = [
@@ -689,6 +700,28 @@ dependencies = [
  "speedcam",
  "stockbridge",
  "tokio",
+]
+
+[[package]]
+name = "dtt-nav"
+version = "0.1.0"
+
+[[package]]
+name = "dtt-navd"
+version = "0.1.0"
+dependencies = [
+ "dtt-nav",
+ "libc",
+ "serde_json",
+]
+
+[[package]]
+name = "dtt-navpack"
+version = "0.1.0"
+dependencies = [
+ "dtt-nav",
+ "flate2",
+ "png",
 ]
 
 [[package]]
@@ -1699,6 +1732,9 @@ version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "ab_glyph_rasterizer",
+ "dtt-nav",
+ "dtt-navd",
+ "flate2",
  "libc",
  "png",
  "powerd",
@@ -1784,9 +1820,20 @@ name = "speedcam"
 version = "0.1.0"
 dependencies = [
  "dtt-core",
+ "dtt-nav",
+ "dtt-navd",
  "libc",
  "perf",
  "serde_json",
+]
+
+[[package]]
+name = "speedcamgen"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
 ]
 
 [[package]]

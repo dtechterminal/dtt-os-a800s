@@ -817,6 +817,14 @@ impl Supervisor {
                 self.stop(i, now, true, sp);
                 After::Reply(json!({"ok": true}).to_string())
             }
+            // An add-on that is not installed is no failure of the service: say so instead.
+            ("start", Some(i))
+                if self.services[i].spec.on_demand
+                    && self.services[i].spec.pkg_override
+                    && !Path::new(&self.exec_for(&self.services[i].spec)[0]).exists() =>
+            {
+                fail("not installed")
+            }
             ("start", Some(i)) => {
                 self.services[i].gate_open = true;
                 self.services[i].stop_request = None;

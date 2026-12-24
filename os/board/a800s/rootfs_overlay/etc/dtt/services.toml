@@ -35,10 +35,12 @@ oom_score_adj = -1000
 [supervisor.control]
 # POST /api/v1/actions/reboot; settings whose `apply` is "restart" (API.md §10); the updater
 # and perfd, which run on demand, before camweb talks to their sockets (updater/README.md
-# "On demand", camweb/src/v1/performance.rs).
-camweb = ["reboot", "restart:cardv", "start:updater", "start:perfd"]
-# Service-scope updates restart what they replaced; slot updates reboot.
-updater = ["restart:camweb", "restart:netd", "reboot"]
+# "On demand", camweb/src/v1/performance.rs); mapstore the same, when a map pack is sent or
+# removed (camweb/src/mapstore.rs); navd, when a map or a route has to be checked.
+camweb = ["reboot", "restart:cardv", "start:updater", "start:perfd", "start:mapstore", "start:navd"]
+# Service-scope updates restart what they replaced; slot updates reboot. An add-on that is
+# removed is stopped.
+updater = ["restart:camweb", "restart:netd", "restart:navd", "stop:navd", "reboot"]
 
 # Logs (supervisor/README.md "Logs", docs/DIAGNOSTICS.md): every service's stdout and stderr
 # (one pty each), the supervisor's own messages and the kernel's warnings and errors, one line
@@ -228,7 +230,9 @@ nice = 19
 # recorder mounts the card itself; with vfat defaults files are world-readable
 # but only root can delete (PHASE0: mount options, os/README.md "SD card
 # access"). Group cardv-ctl: the stock control FIFO and nvconf store (Phase 1).
-# Group netd-ctl: netd's socket (/run/netd, rcS).
+# Group netd-ctl: netd's socket (/run/netd, rcS). Group gps: the GPS mux, asked only whether
+# the car moves before a map pack is written to the card (API.md §20; `subscribe`, never
+# `rate` or `mode`).
 # Delayed tier, the same gate as wifi-driver: nobody can reach camweb before the hotspot is up,
 # and the screen's pairing view waits for its control socket. `after` cardv orders the first
 # start only (or ends at the 20 s timeout): camweb runs and restarts with cardv stopped.
@@ -242,7 +246,7 @@ exec = ["/usr/bin/camweb", "-data", "/data/camweb", "-ctl-socket", "/run/dtt/cam
         "-updater-socket", "/run/dtt/updater.sock", "-updater-on-demand",
         "-perfd-socket", "/tmp/perfd.sock", "-perfd-on-demand"]
 user = "camweb"
-supplementary_groups = ["dtt-ctl", "media", "dtt-update", "cardv-ctl", "netd-ctl"]
+supplementary_groups = ["dtt-ctl", "media", "dtt-update", "cardv-ctl", "netd-ctl", "gps", "dtt-nav"]
 capabilities = ["CAP_SYS_TIME"]
 after = ["cardv"]
 critical = true
@@ -275,6 +279,46 @@ wait_for_timeout_s = 60
 start_delay_s = 120
 nice = 19
 
+# Map packs (camweb/src/mapstore.rs, docs/NAVIGATION.md): the one writer of /mnt/mmc/.dtt-maps.
+# A mode of the camweb binary with no network: camweb's own user cannot write the card, which
+# the recorder mounts root-only, so camweb checks a pack (it can read the card) and this
+# writes the bytes, names the checked file and removes files, in that folder only.
+# CAP_DAC_OVERRIDE to write there, as rearfix. Group dtt-ctl: its socket in /run/dtt (0660;
+# camweb reaches it, nobody else needs to). On demand: camweb asks `start:mapstore` when a
+# phone sends or removes a map; it exits 0 after 120 s without a request. Not critical.
+[[service]]
+name = "mapstore"
+exec = ["/usr/bin/camweb", "mapstore", "--sd", "/mnt/mmc", "--idle-exit-s", "120"]
+user = "sdfix"
+group = "dtt-ctl"
+supplementary_groups = ["media"]
+capabilities = ["CAP_DAC_OVERRIDE"]
+on_demand = true
+restart = "on-failure"
+max_failures = 3
+oom_score_adj = 500
+
+# navd (navd/README.md): the navigation add-on. NOT IN THIS IMAGE: the updater puts it at
+# /pkg/<slot>/bin/navd when the owner installs navigation from the app, and until then
+# `start:navd` answers "not installed" and nothing of this runs. It draws the map for the shell,
+# follows a route for speedcamd and checks maps and routes for camweb, which ask it over its
+# socket (0660, group dtt-nav: camweb, speedcam; the shell is root). It only reads: the packs in
+# /mnt/mmc/.dtt-maps (the card is mounted readable by all). A user of its own, no other group,
+# no capability. On demand: it exits 0 after 120 s without a connection, but not while a route
+# is stored (speedcamd may not start it). Not critical.
+[[service]]
+name = "navd"
+exec = ["/usr/bin/navd", "--socket", "/tmp/navd.sock", "--maps", "/mnt/mmc/.dtt-maps",
+        "--busy-file", "/tmp/nav/route.bin", "--idle-exit-s", "120"]
+user = "navd"
+group = "dtt-nav"
+on_demand = true
+pkg_override = true
+restart = "on-failure"
+max_failures = 3
+nice = 5
+oom_score_adj = 500
+
 # speedcamd (speedcam/README.md): spoken speed-camera alerts from the list the phone pushes to
 # /data/speedcams (camweb, API.md §18). Reads GPS from the mux (/tmp/gps.sock) and plays
 # through cardv's FIFO (`audioplay 1` of its own files under /tmp/dtt-speedcam, and `AoVol`
@@ -287,11 +331,14 @@ nice = 19
 # before the car moves. Its own user, no capabilities: group gps for the mux socket (root:gps
 # 0660, perf::muxd), cardv-ctl for cardv's FIFO and settings store (cardv-wrapper's --share),
 # dtt-audio for recorderd's audio socket; /data/speedcams is camweb:speedcam 2750 (rcS).
+# It also says the turns of the route the phone sent (speedcam/README.md "Guidance"): reads
+# /tmp/nav/route.bin (camweb's, 0644), asks navd (group dtt-nav), writes /tmp/nav-follow (its
+# own, 0755).
 [[service]]
 name = "speedcamd"
 exec = ["/usr/bin/speedcamd", "run"]
 user = "speedcam"
-supplementary_groups = ["gps", "cardv-ctl", "dtt-audio"]
+supplementary_groups = ["gps", "cardv-ctl", "dtt-audio", "dtt-nav"]
 after = ["cardv"]
 wait_for_file = "/tmp/cardv_rec"
 wait_for_timeout_s = 20

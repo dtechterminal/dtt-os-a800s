@@ -109,9 +109,11 @@ for is therefore covered by `PairingViewModelTest` (logic and states) instead of
 | phone, update/ | 42 | `ReleaseRulesTest`: `release.json` parsing (asset URLs from the GitHub release, unknown fields ignored, unknown `format` ignores the release, a missing asset or malformed field drops only its entry, sizes must match the GitHub asset), version comparison, which APK entry is this app's (flavour, package, version code), the certificate check (history contains the installed cert, current cert equals `cert_sha256`, wrong rotation, several signers, wrong package or version refused), counter/min_counter, upload pauses, data use, check cadence and GitHub's rate-limit headers. `FetchTest`: 404 quietly as "No releases yet", ETag → 304 without refetching `release.json`, rate limit held for Check now, unknown format, resumable downloads (Range + If-Range, a 200 starts over, a changed file is not spliced, wrong hash or size thrown away). `UpdatesFlowTest`: against the simulated camera, download → upload (link notification segment) → "Install now" only on the tap → installing → restarting → done; an upload resumed from the camera's offset after the link dropped; no upload during an event clip or a clip download; rolled back, failed with the code, refused (`rollback`), a camera below `min_counter`, 404, waiting for Wi-Fi and Data Saver; the app: verified and installed when the app is not in use, wrong certificate refused and deleted, "Install unknown apps" first, not while in use, Android's confirmation (still there after the next check, asked again by Install once swiped away), an install cut off by the end of the process, an older APK ignored; the install state machine |
 | phone, live/ Wi-Fi lock | 10 | `LiveWifiLockTest` (fake platform lock): one platform acquire for several holders, release at the last, a hold closes once, `releaseAll` and late closes, a refused lock logged, retried and never released; a stream holds it from its first frame to its end, early stop, failure and cancellation, none without a frame; the Live screen holds it while started and lets go on stop and when cleared; the car feed holds it through a `session_limit` reconnect and lets go when hidden or closed; the log lines |
 | phone, media/ | 13 | Android Auto media app: ids, tabs, voice search, words, events grouped Today/Earlier, status items, artwork cadence and tuning, the picture setting and the three artwork layouts, and that the media code never touches audio focus or audio output |
+| phone, navigation | 10 | `NavTest`: switched off the camera takes no route and the screen knows, no index is said plainly, an index keeps only what could be taken (https, hex ids, sizes), import takes only a pack and names the file by its id, a download must be the index's file, places in their file; the screen's model on the simulated link: a place by name, the route from the camera's position, start and stop, planned again when the car has moved, no position, no map for the place, the camera without the map, a `geo:` link with words, typed coordinates |
+| camera, navigation | 5 | `NavLogicTest`: `geo:` links (RFC 5870, `?q=` with coordinates, a label, words), what is refused, saved and recent places, their file, the camera's room for a pack |
 | core-bridge | 11 | dtt-core records → app model (live messages, summaries, delete and Not-an-event results, GPS, history, verification, actions, updates), settings JSON, error mapping (4002 → `revoked`, closed objects → `not_connected`), ETag sidecars, IP-literal rule. Never loads the native library |
 | core-bridge, opt-in | 6 | `CoreHostSmokeTest`, group `host`: see below |
-| core-bridge, opt-in | 16 | `CoreCamwebTest`, group `camweb`: against a real camweb, see below |
+| core-bridge, opt-in | 17 | `CoreCamwebTest`, group `camweb`: against a real camweb, see below |
 | core-bridge, opt-in | 5 | `CoreRecorderdTest`, group `camweb` + `-Pdtt.recorderd.bin`: Library, playback, a clip in parts by the camera's index, and Performance on a card recorderd wrote, and its settings on its own socket, see below |
 
 `./gradlew testDebugUnitTest` runs all of them except the opt-in group. Unit tests stay on the
@@ -141,7 +143,9 @@ thumbnails and summary, downloads (full, resume with `If-Range` from the stored 
 file recognised by `HEAD`, restart without a tag, cancel and resume, non-file sink), GPS tracks,
 a verified STORED Incident pack (and nothing written with a wrong device key), moments, Not an
 event, delete, actions, update upload, verify and install (and a refused package), the clients
-list and passphrase rotation, then unpair:
+list and passphrase rotation, a map pack and a route (the test town of `dtt-navpack fixture` in
+`src/test/resources/town.dttmap`: read, searched and routed on by `CoreMapPacks`, sent, the route taken, a
+damaged route and a route without its map refused, removed), then unpair:
 the events stream ends with `revoked` and the old key gets 401.
 
 ```sh
@@ -167,6 +171,60 @@ its own settings).
 CARGO_TARGET_DIR=/tmp/dtt-host cargo build -p camweb -p recorderd                                    # from the repo root
 ./gradlew :core-bridge:testDebugUnitTest -Pdtt.core.hostLibDir=/tmp/dtt-host/debug -Pdtt.camweb.bin=/tmp/dtt-host/debug/camweb -Pdtt.recorderd.bin=/tmp/dtt-host/debug/recorderd
 ```
+
+## Languages
+
+The app speaks English, Hindi, Spanish, Portuguese (Brazil), Russian, Turkish, Polish and Persian,
+as far as each is translated; a text without a translation stays English. It follows the phone's
+language, or the one chosen in Settings › This app › Language. On Android 13 and later that choice
+is Android's own per-app language, so the phone's settings show the same one; before that the app
+keeps it itself (`i18n/AppLanguage.kt`). A change starts the screens again and renews what is shown
+outside them: the link's notification, the notification channels, the widget, Android Auto and,
+where the camera has the voice, its spoken warnings. The car app `dtt.a800s.live` takes the
+language from the full app when its car session starts.
+
+**In the code** the English text is the key (`camera/…/i18n/Tr.kt`):
+
+| | |
+|---|---|
+| `tr("Format card")`, `tr("{0} of {1} clips", a, b)` | a text, with what goes in it |
+| `trn(n, "{0} clip", "{0} clips")` | a text that counts; `{0}` is the number, `{1}` … the rest |
+| `tr("Drive##drivetrain")` | words with two meanings: the note after `##` is for the translator and never shown |
+| `trKey("Events")` and later `trOf(key)` | a literal in a place that is made before the language is set: an enum's constructor |
+| `trOf(text)`, `trError(message)` | the camera's own English (errors, heat steps), listed in `i18n/camera.txt` |
+| `cameraText(text)` | the names, options and help of the camera's settings |
+
+Write whole sentences, not pieces joined with `+`: other languages order them differently. Only
+literals, and never in a top-level `val` or a `const`: it would keep the language it was made in.
+Don't compare translated texts. Units (km/h, MB, °C) are not translated. Dates and numbers use
+`Locale.getDefault()`, which the app sets with the language, in the phone's region. Clip names, the
+stamp on the video and everything sent to the camera or to GitHub stay in English.
+
+Persian runs from right to left. Layouts turn by themselves; what is drawn by hand uses
+`DrawScope.fromStart()` (`ui/common/Rtl.kt`), and what shows time (the player's bar, a clip's
+length) stays left to right. `Txt` keeps texts of only numbers and Latin names left to right. The
+digits are 0-9, as on the camera.
+
+**The texts.** `tools/i18n/extract.py` collects the keys into `i18n/keys/AREA.json`, one area per
+source folder, with the files that use each (`shared.json`: used in several areas). They are for
+translators and are not in the APK. A translation is
+`phone/src/main/assets/i18n/LANG/AREA.json`, `{"English": "translation"}`, with the same `{0}` …;
+a counting text has its key and its forms joined with `||`, in the order of `I18n.pluralForm`:
+two for es, pt, tr, hi and fa (one, other), three for ru and pl (one, few, many).
+
+```sh
+tools/i18n/extract.py               # after new or changed texts: write the keys, then check
+tools/i18n/extract.py --missing es  # what Spanish still lacks, by area
+```
+
+`./gradlew testDebugUnitTest` runs the check too (`checkTexts`, needs `python3`): a key that isn't
+a literal, a translation of a text the app doesn't have, other placeholders or a wrong number of
+plural forms fail it. Missing translations are only reported.
+
+**A new language**: its code and own name in `I18n.LANGUAGES`, its plural rule in `pluralForm`
+(and `RIGHT_TO_LEFT` if it is), the number of forms in `PLURALS` of `extract.py`, a line in
+`phone/src/main/res/xml/locales_config.xml`, and the tables in `assets/i18n/LANG/`. The few texts
+Android itself reads (the tile's and widget's names) are in `res/values-LANG/strings.xml`.
 
 ## Architecture
 
@@ -717,12 +775,79 @@ contributors, available under the Open Database Licence (ODbL) 1.0,
 https://www.openstreetmap.org/copyright. Nothing calls a routing service at run time. Fixes move
 along the polyline with 3–5 m of smooth noise (unit test: every fix within 5 m of the road).
 
+## Navigation
+
+`phone/src/main/kotlin/dtt/a800s/nav/` and `ui/nav/`; the model in `camera/.../nav/NavModel.kt`. Offline:
+the roads, names and routes come from a map pack (`.dttmap`, docs/NAVIGATION.md), never from a service.
+Navigation on the camera is an add-on (API §20.5, navd/README.md): `NavAddon` fetches it from the
+release the camera runs, sends it with `addon=1`, has it installed and switches guidance on; after an
+update of the camera it does so by itself while guidance is on. `NavAddonPanel` (Settings › Navigation,
+Maps, Navigation) installs it, shows how far it is and removes it. An update and the add-on never go
+to the camera at the same time.
+Route guidance is optional: the camera's setting `route_guidance` (API §20.4), off by default, in
+*Settings › Navigation*, with the maps. Home shows the *Navigation* tile only while it is on and the
+camera has the feature `nav`; the app remembers the last value it read, so the tile is there from the
+start. A `geo:` link from another app opens Navigation also when it is off, which then says so and
+leads to the switch.
+
+**Maps** (`MapLibrary`, `MapSender`, `ui/nav/MapPacksScreen.kt`). A pack is needed twice: on the phone,
+which finds places and routes on it, and on the camera, which draws it and follows the route. The phone's
+packs are `files/maps/<id>.dttmap`. They come from *Import a map file* (Android's file picker; the file is
+copied, then kept only if dtt-core reads it as a pack and its id is 32 hex digits) or from the download
+list: `index.json` (`dtt-map-index` v1, docs/CONTRACTS.md "Maps and the route") on the branch `map-data` of
+`BuildConfig.UPDATE_REPO`, read from `raw.githubusercontent.com` like the speed-camera country lists. **The
+project hosts no maps**, so that file does not exist and the page says so, with how to make a pack
+(`dtt-navpack build`). A download must have the index's size and SHA-256 and the pack's id; `https` only;
+the server learns which map was asked for, nothing about where anyone is. *Send* uploads a pack to the
+camera in 4 MiB chunks (`navSendPack`), in the app's scope with the link held (`Want.DOWNLOAD`), so it
+goes on when the screen is left; a stopped upload goes on where it stopped. The camera refuses while the
+car moves, and reads the file back before it keeps it. The page shows the camera's room for maps.
+
+**Where to** (`NavViewModel`, `ui/nav/NavScreen.kt`). A place comes from the names in the phone's packs
+(typed; coordinates typed as `64.15, -21.93` work too), from a long press on the app's map, from the saved
+and recent places, or from another app's `geo:` link (`GeoLink`; the activity's `VIEW` filter for the
+scheme `geo`). The route is worked out on the phone (`MapPacks.plan`, dtt-core `navplan`, the same router
+as the camera's) **from where the camera is**: `GET /api/v1/nav` gives the camera's GPS position, asked
+every 3 s while the screen shows. Without a fix the screen says so and plans when the fix comes. One
+route stays on one pack. *Start* plans again if the car has moved more than 100 m, then sends the route
+(`PUT /api/v1/nav/route`); *Stop navigation* removes it. Progress is the camera's `guidance` in the same
+answer. Distances are metric.
+
+**Guidance.** The camera follows the route and speaks (the follower in speedcamd, docs/NAVIGATION.md
+"Camera processes"); the screen shows its `guidance`: the next turn, what is left, off the route, arrived,
+or `lost` (the camera cannot read the map or the card any more), and until the first of these that the
+camera starts guiding with a GPS fix. Distances are metric here whatever the camera shows: outside
+Performance the app has no unit setting. The simulated camera has no navigation, so the tile does not
+show in the `fake` build. Nothing here has run on a phone: the proof is the unit tests and
+`CoreCamwebTest` against a real camweb.
+
+**Privacy.** Saved and recent places are `noBackupFilesDir/places.json`, on this phone only. The
+destination, the places, the query and the `geo:` link are in no log line, no diagnostics report and no
+request except the map download (which names a map) and the route to the camera (which is a list of road
+segments of the pack, not an address).
+
 ## Speed cameras
 
 `phone/src/main/kotlin/dtt/a800s/speedcam/`. The camera speaks speed-camera alerts from a list
 the phone gives it (contract `dtt-speedcams` v1, `PUT /api/v1/speedcams`, feature `speedcams`).
 
-**Source.** netbus.in has no API; it links static files under
+**Countries** (`WorldSpeedcams`, `CountryLists`, `ui/settings/SpeedcamCountries.kt`). Settings › Speed
+cameras › Countries: any number of countries, the first pick being the SIM's country, else the network's,
+else the language's region (never the position; a phone that already had netbus's list keeps India).
+India comes from netbus.in as below, and alone it is sent exactly as before. Every other country is a
+file made from OpenStreetMap by `tools/speedcamgen` on the branch `speedcam-data` of
+`BuildConfig.UPDATE_REPO`, read from `raw.githubusercontent.com`: `index.json` conditionally, on the same
+schedule and backoff as netbus.in, then the `<CC>.json` of the chosen countries whose `sha256` changed.
+GitHub learns the country codes, nothing else. Until the owner publishes that branch the page says that
+the lists are not published yet. With India not chosen nothing is asked of netbus.in.
+
+The lists of all chosen countries become one document (`files/speedcams/world/`). The camera holds 50,000
+cameras (about 1.2 MB gzipped, under its 2 MB): the phone's own country goes first, whole, then the
+countries whose cameras lie nearest to it, and of the first that does not fit the cameras nearest to
+home; the page says which country is sent in part or left out. OpenStreetMap had 79,918 speed cameras in
+the whole world on 23 Dec 2026, so only several large countries together can reach the limit.
+
+**netbus.in** has no API; it links static files under
 `https://netbus.in/drive-data/enforcement/`: `attribution.json` (dates, per-layer licences and
 counts, and `runtime_suppression.osm_ids_superseded_by_govt`), `cameras_govt_verified.json` and
 `cameras_osm.json` (header plus `records`: `id, lat, lon, type, speed_limit_kmh, bearing,
@@ -766,9 +891,9 @@ zeros). On 20 Dec 2026: 1,244 cameras by default (2026-12-15-b70ead586583, 27 kB
 /speedcams`, and `PUT` the gzipped document only when the versions differ; then the alert voice
 (`PUT /speedcams/voice`) when the camera has none or another one, also while the phone has no list
 yet. The voice is the carried pack in the language the owner picked (*Alert voice*, kept in
-`files/speedcams/voice.json`; English until then, and English when the app no longer carries the
-picked language). The `speedcamVoiceAssets` task
-copies `voice/packs/speedcam-*.dttvoice` (English and Hindi) into the full flavour's
+`files/speedcams/voice.json`); until then it follows the app's language, and it is English when
+the app has no voice for the language. The `speedcamVoiceAssets` task
+copies `voice/packs/speedcam-*.dttvoice` (eight languages) into the full flavour's
 `assets/speedcam/` (not `assets/voice/`, which holds the camera's language voices), read by
 `CarriedVoices(assets, CarriedVoices.SPEEDCAM)`; without them the app sends no voice and the
 camera chimes. Firmware from before the Hindi pack's `order` header field refuses it; the app
@@ -776,8 +901,9 @@ then says to update the camera, and the camera keeps its pack. Passing errors ar
 10 min; a refused list is shown, not retried.
 
 **Settings.** Settings › Speed cameras shows the camera's `speedcam_*` settings from its schema
-(alerts, volume as a stepped slider, *Speak alerts with the speaker off*, which cameras), the phone's *Other cameras* switch, *Alert
-voice* (English or हिन्दी, the pack's label, then what the camera has: "On the camera: English ·
+(alerts, volume as a stepped slider, *Speak alerts with the speaker off*, which cameras, *Warn when too
+fast* and its tolerance, *Break reminder*), the phone's *Other cameras* switch, *Alert
+voice* (each language by its own name, the pack's label, then what the camera has: "On the camera: English ·
 Kokoro Heart"), the netbus list (count, date, last check, *Check now*), what the camera holds, and the credits. Changing those settings goes through S9's
 check like every camera setting; `SettingGate.HARMLESS_GATED` in `ui/common/UserGate.kt` is the
 one switch if the owner decides harmless settings should not ask. *Speak alerts with the speaker
@@ -796,6 +922,48 @@ timestamps (`getPendingJobReasons`, `getPendingJobReasonsHistory`, API 36), from
 says since when the first reason has held; Android 17 also the total time per reason over the
 job's life (`getPendingJobReasonStats`, API 37). Android 10–13: only WorkManager's state and next
 run time. Neither history nor totals survive a reboot.
+
+## The camera screen's language
+
+The camera's software has English for its own screen. The app carries the other seven languages
+(`assets/screen/<lang>.dttlang`, 624 KB, full flavour only: the `screenLanguageAssets` task copies
+them from `shell/packs/`) and sends the one picked in *Settings › Camera screen* before it changes
+the setting (`data/ScreenLanguages.kt`, docs/API.md §10.8). On connecting it sends the pack again by
+itself when the camera's language has none, or one that lacks some of its texts, as after an update
+of the camera. Bringing back the settings after a factory reset sends it too.
+
+## Card space, start picture, settings kept on the phone
+
+**Card space** (Settings › Recording; `ui/settings/CardSpaceScreen.kt`, rules in `camera/logic/CardSpace.kt`)
+shows what normal, event and parking clips take (`files/summary`, read when the page opens and
+after a change) and sets recorderd's shares (docs/API.md §10.1 "Card space"). It asks before a
+change that makes the camera delete clips. The stock recorder has no such setting, so there the page
+shows the use only and says why.
+
+**Start picture** (Settings › Camera screen; `StartPictureScreen.kt`, `camera/logic/StartPictureFile.kt`):
+a photo from Android's picker, cropped to the panel's shape, dithered to 4 bits a colour and sent as
+the finished file (docs/API.md §10.7).
+
+**The camera's settings on the phone** (`data/SettingsKeeper.kt`, `camera/logic/SettingsBackup.kt`).
+What happens to what the owner set on the camera:
+
+| | Settings, pairings, start picture |
+|---|---|
+| DTT update over the air | kept: only the other slot, and `/pkg`, are written |
+| DTT image installed from the card | kept: our images never write UBI (tools/fwpack/README.md), where `/data` and the stock settings are |
+| Card formatted or replaced | kept: none of them is on the card |
+| Factory reset | erased, on purpose; the camera gets a new id |
+| The original firmware's card, then DTT again | erased: the vendor's image erases UBI (docs/PLAN.md §8) |
+
+For the last two, and for a replaced camera, the phone keeps a copy in its private files
+(`files/camera-settings/`, never in a backup, never on the card): every on/off, choice and number
+setting, and the start picture it sent. Free text, and any id that sounds like a password, network
+name or key, is left out; so are the home Wi-Fi and the pairings. When a camera with another id
+connects and differs, the app asks once whether to bring them back; nothing comes back by itself,
+and the old copy stays until that is answered. The voice and the speed-camera list are not in the
+copy because the app sends them again anyway. What is set only on the camera's own screen (its
+sleep time, the parking guard; `/data/shell.json`, `/data/powerd.json`) is not in the API and so
+not in the copy: a factory reset leaves it alone, the original firmware's card erases it.
 
 ## Clip downloads and the gallery
 
@@ -897,8 +1065,8 @@ current certificate equal to `cert_sha256`. Anything else is refused, deleted an
 
 | Android | Install |
 |---|---|
-| all | PackageInstaller session; Android asks the user for every update (`STATUS_PENDING_USER_ACTION`): opened at once when the app is on screen, else a notification "Update … Tap to finish installing" |
-| 12+ (API 31+) | the session also sets `setRequireUserAction(USER_ACTION_NOT_REQUIRED)`, but Android honours that only for an app that declares `UPDATE_PACKAGES_WITHOUT_USER_ACTION`. This app does not, so an update never installs without the question. 13+ also marks the source as a downloaded file |
+| all | PackageInstaller session. When Android asks the user (`STATUS_PENDING_USER_ACTION`; always before Android 12), the question is opened at once when the app is on screen, else a notification "Update … Tap to finish installing" |
+| 12+ (API 31+) | the session sets `setRequireUserAction(USER_ACTION_NOT_REQUIRED)` and the app declares `UPDATE_PACKAGES_WITHOUT_USER_ACTION` (since the version after 1.0.0), so an update of this app, or of a package it installed before, needs no question. Android may still ask, and the update from 1.0.0 does. 13+ also marks the source as a downloaded file |
 | all | "Install unknown apps" must be on for the app (`REQUEST_INSTALL_PACKAGES`, full flavour only): otherwise "Allow" on the Update screen and a notification open `ACTION_MANAGE_UNKNOWN_APP_SOURCES` |
 
 A downloaded update installs in the background only while the app is not on screen and the

@@ -364,6 +364,9 @@ pub struct FolderSummary {
     pub count: u64,
     /// Total size.
     pub bytes: u64,
+    /// Size of the low-resolution companions, not in `bytes` (0 from an older camera).
+    #[serde(default)]
+    pub low_bytes: u64,
 }
 
 /// Why one entry of a batch failed.
@@ -716,6 +719,42 @@ pub struct VoiceStatus {
     /// Clip ids this firmware plays; a pack without one of them is refused.
     #[serde(default)]
     pub required: Vec<String>,
+    /// Largest pack the camera takes.
+    #[serde(default)]
+    pub max_bytes: u64,
+}
+
+/// `GET /api/v1/start-picture` (§10.7), also returned by setting and removing it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct StartPicture {
+    /// The checksum of the owner's picture; `None`: the DTT OS start screen.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Pixels the camera wants.
+    pub width: u32,
+    /// See `width`.
+    pub height: u32,
+    /// The length of the file.
+    pub bytes: u64,
+}
+
+/// `GET /api/v1/screen/language` (§10.8), also returned by sending a pack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ScreenLanguage {
+    /// What a pack must be made for (bytes 12 to 15 of its header); `None`: any (mock mode).
+    #[serde(default)]
+    pub styles: Option<String>,
+    /// The language of the pack on the camera; `None` without one.
+    #[serde(default)]
+    pub language: Option<String>,
+    /// The checksum of that pack.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// How many of the firmware's texts the pack does not have (they show in English).
+    #[serde(default)]
+    pub missing: u32,
     /// Largest pack the camera takes.
     #[serde(default)]
     pub max_bytes: u64,

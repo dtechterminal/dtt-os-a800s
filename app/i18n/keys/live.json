@@ -1,0 +1,6 @@
+{
+ "Live video stopped: the decoder failed": "LivePlayer.kt",
+ "The camera sent a live stream this app can't read ({0})": "LivePlayer.kt",
+ "This device can't play H.265 live video": "LivePlayer.kt",
+ "This device can't play this live video": "LivePlayer.kt"
+}

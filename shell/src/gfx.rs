@@ -180,6 +180,21 @@ impl Canvas {
         }
     }
 
+    /// Copies an opaque `w`×`h` RGBA picture (alpha 255 throughout) to (`x`, `y`), inside the
+    /// clip. The map picture: no blending, one `memcpy` a row.
+    pub fn blit_opaque(&mut self, x: i32, y: i32, w: i32, h: i32, src: &[u8]) {
+        if src.len() < (w * h * 4) as usize {
+            return;
+        }
+        let r = Rect::new(x, y, w, h).intersect(&self.clip);
+        for yy in r.y..r.bottom() {
+            let d = ((yy * self.w + r.x) * 4) as usize;
+            let s = (((yy - y) * w + (r.x - x)) * 4) as usize;
+            let n = (r.w * 4) as usize;
+            self.px[d..d + n].copy_from_slice(&src[s..s + n]);
+        }
+    }
+
     /// Source-over fill of `r`.
     pub fn fill_rect(&mut self, r: Rect, c: Rgba) {
         if c.3 == 255 {

@@ -857,7 +857,10 @@ fn phase1_features_report_not_supported() {
             "time",
             "clients",
             "speedcams",
-            "diagnostics"
+            "diagnostics",
+            "start_picture",
+            "screen_language",
+            "nav"
         ])
     );
     let p = ts.pair("phone");

@@ -163,7 +163,7 @@ The U-Boot simulator in `tests/common/mod.rs` runs these variables with U-Boot 2
 
 ## Arming a camera
 
-**By SD card (every camera, the public way).** Install DTT OS from the SD card (`FW_DR2800.bin` from the owner site or tools/fwpack, default `--boot-env ab`). The script arms the camera in the same `saveenv` ("SD install resets the boot slots"); the first power-on already runs our boot script from slot A. Release images have no shell over the network and the A800S has no usable serial console, so this is how a public camera gets armed. A camera last installed with an older DTT OS image (which left 70mai's `bootcmd`) answers `not_armed` and the app says "This camera needs a one-time setup over the card"; one SD install with a current image fixes it.
+**By SD card (every camera, the public way).** Install DTT OS from the SD card (`FW_DR2800.bin` from tools/fwpack, default `--boot-env ab`). Not yet for the public: `dtt-install` and the owner site build `--boot-env stock`, the set-up proven on a camera, which leaves the camera not armed, until the A/B boot has run on one ("SD install resets the boot slots"). The script arms the camera in the same `saveenv` ("SD install resets the boot slots"); the first power-on already runs our boot script from slot A. Release images have no shell over the network and the A800S has no usable serial console, so this is how a public camera gets armed. A camera last installed with an older DTT OS image (which left 70mai's `bootcmd`) answers `not_armed` and the app says "This camera needs a one-time setup over the card"; one SD install with a current image fixes it.
 
 **From Linux (`arm`, lab image, maintainer).** `arm` runs on a lab image (os/README.md "Debug image: lab access"), over its SSH, as root. On a camera an SD install armed it is a check: slot A must hold the image given (length, SHA-256) and every variable must have its value; it writes only what differs (normally nothing). On a camera that still has 70mai's `bootcmd` (installed with `--boot-env stock` or an older image) it is the first switch:
 
@@ -258,9 +258,11 @@ dtt-release release-index --tag v1.2.0 --published-at 2026-12-20T12:00:00Z --pub
 
 The split flow still allows the key to stay off CI entirely, for example after a key compromise or if the owner goes back to S13. Remove `DTT_RELEASE_KEY` from the secrets (the sign-camera job then stops before signing); build the image with its release identity (`DTT_RELEASE_BUILD=1 DTT_RELEASE_VERSION=… DTT_RELEASE_COUNTER=… os/build.sh`, checked with `tools/release/check-slot.py`); run `prepare` on any machine, copy `rel/manifest.json` to the offline machine, `sign` there (`--key-file` or `--ssh-agent` with a hardware token, "Key options"), copy `manifest.sig` back, then `pack`, `verify`, `release-index` and attach the files to the release by hand, with the `sources.tar` the build wrote (`tools/release/check-sources.py`).
 
-### Dash-cam SD sets for the owner site
+### Dash-cam SD sets for the installers
 
-The owner site (os.dtechterminal.com `/dashcam/`) builds the first-install `FW_DR2800.bin` in the browser from the owner's own 70mai file (D9) and a **SD set**: the slot image and the MISC pictures, signed with the same release key. Format `dtt-sdcard-set-v1` (`tools/fwpack/src/sdset.rs`): `manifest.json` names `set`, `version`, `counter`, `release_key_id`, `slot` and each `misc` picture (and optionally `app` files) with size and SHA-256; `manifest.sig` is Ed25519 (`verify_strict`) over `"dtt-sdcard-set-v1" || 0x00 || SHA-512(manifest)` (82 bytes). The context differs from update packages, so a set signature is never a package signature or the reverse. The site pins the public keys from `DTT_RELEASE_PUBKEYS` (`tools/fwpack/web/build.sh`; for the release key: `DTT_RELEASE_PUBKEYS=$(sed 's/#.*//' updater/keys/release-pubkeys.txt | xargs)`).
+The release workflow makes and signs one for every release (`tools/release/package-sdset.sh`, asset `dtt-dashcam-X.Y.Z-sdcard-set.zip`); `dtt-install` (tools/install) has it beside it, and the owner site serves it (RELEASING.md "Opening the web installer").
+
+The owner site (os.dtechterminal.com `/dashcam/`) builds the first-install `FW_DR2800.bin` in the browser from the owner's own 70mai file (D9) and a **SD set**: the slot image and the MISC pictures, signed with the same release key. Format `dtt-sdcard-set-v1` (`tools/fwpack/src/sdset.rs`): `manifest.json` names `set`, `version`, `counter`, `release_key_id`, `install` (the boot set-up to build with, `{"boot_env": "stock", "mma_heap": "0x10000000"}`; a packer that builds another one, or doesn't know the field, refuses the set), `slot` and each `misc` picture (and optionally `app` files) with size and SHA-256; `manifest.sig` is Ed25519 (`verify_strict`) over `"dtt-sdcard-set-v1" || 0x00 || SHA-512(manifest)` (82 bytes). The context differs from update packages, so a set signature is never a package signature or the reverse. The site pins the public keys from `DTT_RELEASE_PUBKEYS` (`tools/fwpack/web/build.sh`; for the release key: `DTT_RELEASE_PUBKEYS=$(sed 's/#.*//' updater/keys/release-pubkeys.txt | xargs)`).
 
 ```sh
 dtt-release sdset-prepare --out set/ --set a800s-0.1.0 --version 0.1.0 --counter 1 --public-key <hex> \
@@ -284,6 +286,16 @@ dtt-release sdset-verify --dir set/ --public-key <hex>   # what the site checks:
 
 These are the options for the offline alternative. With signing in CI (D22) the key is a file: the GitHub secret, plus the owner's offline backup of the same seed (`~/a800s-dtt-build/release-keys/`, never in the repository). A leaked key is handled by a rotation (RELEASING.md): a release signed with the old key whose updater trusts both keys, then a release that trusts only the new one.
 
+## Add-ons
+
+A program that is not in the image but belongs to a release: `navd`, navigation (navd/README.md). `layout.toml` `[pkg] addons` lists the names. An add-on's package is an ordinary signed package with that one component, scope `service`, and three rules of its own:
+
+- it is taken only while the camera runs exactly its release: the manifest's `version` and `counter` equal the image's `release.json`, else `wrong_release`. So the anti-rollback rule holds without a counter of its own, and a program never meets a firmware it was not built with;
+- it changes neither the counter nor the floor, and is no update: `status.current` stays;
+- it comes alone: a package that mixes an add-on with anything else is `bad_manifest`.
+
+It is written to `/pkg/<slot>/bin/<name>` like a service override and watched for the health window; one that does not stay up is removed. It needs no `arm`. A slot update starts the other slot clean and an SD install clears slot A, so both drop it, and the phone installs the new release's. `{"op":"remove_addon","name":"navd"}` stops and removes it; `status` lists the installed ones in `addons`.
+
 ## Failure codes
 
 `bad_hash`, `bad_signature`, `rollback`, `wrong_product`, `no_space` (API.md §11), plus proposed additions:
@@ -295,6 +307,7 @@ These are the options for the offline alternative. With signing in CI (D22) the 
 | `refused` | the boot-chain guard refused a write, or a package path outside staging |
 | `busy` | a trial boot is pending |
 | `unhealthy` | a service-scope update did not come up; the previous binary was restored |
+| `wrong_release` | an add-on for another release than the one that runs |
 | `not_armed` | a slot update before the boot script is in the environment |
 | `io` | flash, file or environment I/O |
 | `rolled_back` | (`status.code` only) the last trial boot fell back |
@@ -317,7 +330,7 @@ If `/data` is lost during a trial (no marker, but `dtt_try` set), the updater do
 ```
 → {"op":"status"}
 ← {"ok":true,"current":{"version":"1.2.0","counter":42},"floor":40,"armed":true,
-   "running_slot":"a","confirmed_slot":"a","trial":null,"pending":null,"code":null}
+   "running_slot":"a","confirmed_slot":"a","trial":null,"pending":null,"addons":{"navd":"1.2.0"},"code":null}
 → {"op":"verify","path":"/run/dtt-update/<sha256>.pkg"}
 ← {"ok":true,"state":"verified","version":"1.2.1"}
 → {"op":"install","path":"/run/dtt-update/<sha256>.pkg"}
@@ -327,6 +340,8 @@ If `/data` is lost during a trial (no marker, but `dtt_try` set), the updater do
 ← {"ok":true,"state":"restarting","trial_slot":"b"}        slot: reboot follows
 → {"op":"confirm"}
 ← {"ok":true,"confirmed":false}
+→ {"op":"remove_addon","name":"navd"}
+← {"ok":true}
 failure: {"ok":false,"code":"rollback","error":"counter 41 is not above the installed 42"}
 ```
 

@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 use crate::gfx::{Canvas, H, Rect, W};
+use crate::i18n::{self, Lang, tr, trn, tx};
 use crate::input::{Gesture, Gestures};
 use crate::model::{Approval, DisplayFile, DrivingView, Key, Settings, SpeedUnit, Status};
 use crate::widget::Compositor;
@@ -230,6 +231,8 @@ pub enum Screen {
     },
     /// Performance mode ([`crate::perf`]).
     Performance(crate::perf::View),
+    /// Navigation: compass, map, guidance ([`crate::navui`]).
+    Nav(crate::navui::View),
     /// The rear camera full screen, from the Stopped screen in one press (hold PHOTO); any key
     /// goes back to the front.
     Rear,
@@ -263,6 +266,8 @@ enum Act {
     Performance,
     /// Off → Speed → Speed + place → Place (camweb `SpeedStamp`, `GpsStamp`).
     CycleStamp,
+    /// The language of the camera's screens: English and back to the phone's pack; at once.
+    CycleLanguage,
     /// A recorderd on/off setting (camweb `setting <id> ON|OFF`), applied at once.
     ToggleCam(&'static str),
 }
@@ -270,10 +275,10 @@ enum Act {
 /// The speed and place stamps cardv burns into the clips, in the order the key cycles them:
 /// the label and (`SpeedStamp`, `GpsStamp`).
 const STAMPS: [(&str, (bool, bool)); 4] = [
-    ("Off", (false, false)),
-    ("Speed", (true, false)),
-    ("Speed + place", (true, true)),
-    ("Place", (false, true)),
+    (tx("Off"), (false, false)),
+    (tx("Speed"), (true, false)),
+    (tx("Speed + place"), (true, true)),
+    (tx("Place"), (false, true)),
 ];
 
 /// What was saved (the SAVED signal and the trip tape).
@@ -367,7 +372,7 @@ pub struct Now {
 /// Keep the screen on this long after a key press while parked.
 const PARK_WAKE_MS: u64 = 30_000;
 /// The hazard screen's reason for `sd.state` `error`.
-const CARD_ERROR: &str = "Card error";
+const CARD_ERROR: &str = tx("Card error");
 /// Seconds the power key is held to switch the camera off (powerd `shutdown`).
 const POWER_OFF_HOLD_S: u32 = 3;
 /// Results such as "Paired with …".
@@ -383,6 +388,9 @@ const PERF_HOLD_RETRY_MS: u64 = 1_000;
 const PERF_RESULT_KEEP_MS: u64 = 60_000;
 /// The boot screen stays at least this long, so it never just flashes by.
 const BOOT_MIN_MS: u64 = 2_500;
+/// The owner's start picture stands alone this long; a start that takes longer says at the
+/// bottom what it waits for.
+const BOOT_PICTURE_MS: u64 = 8_000;
 /// "Ready" stays this long before the start check.
 const BOOT_READY_MS: u64 = 1_000;
 /// Wi-Fi gets this long to report before the boot screen stops waiting for it.
@@ -487,6 +495,14 @@ pub struct Shell {
     video_changed: bool,
     /// Performance mode data (perfd's feed).
     pub perf: crate::perf::Model,
+    /// The navigation add-on is on this camera ([`Shell::set_navigation`]).
+    navigation: bool,
+    /// Navigation screens' data ([`crate::navui`]).
+    pub nav: crate::navui::Model,
+    /// The map screen's state.
+    pub map: crate::navui::MapUi,
+    /// The map view held pictures at the last render.
+    map_open: bool,
     /// When the last `hold` went to perfd (monotonic ms) while a Performance screen shows.
     perf_hold_at: Option<u64>,
     /// A `hold` failed (perfd not running): the next try, not before (monotonic ms).
@@ -535,7 +551,7 @@ impl Shell {
         settings: Settings,
         settings_path: Option<PathBuf>,
     ) -> Shell {
-        Shell {
+        let mut shell = Shell {
             status: Status::default(),
             df: DisplayFile::default(),
             settings,
@@ -582,6 +598,10 @@ impl Shell {
             watermark: None,
             video_changed: false,
             perf: crate::perf::Model::default(),
+            navigation: true,
+            nav: crate::navui::Model::default(),
+            map: crate::navui::MapUi::default(),
+            map_open: false,
             perf_hold_at: None,
             perf_hold_retry: None,
             perf_start_at: None,
@@ -596,7 +616,42 @@ impl Shell {
             utc_offset_s: 0,
             boot: None,
             log: Vec::new(),
+        };
+        shell.use_language();
+        shell
+    }
+
+    /// Puts the texts into the language of the settings.
+    fn use_language(&mut self) {
+        let lang = self.settings.language;
+        if i18n::lang() != lang {
+            // A message keeps the words it was made with, and their glyphs go with the language.
+            self.stack.retain(|s| !matches!(s, Screen::Message { .. }));
         }
+        if !i18n::set(lang) {
+            self.note(format!(
+                "language {}: no good pack, using English",
+                lang.code()
+            ));
+        }
+    }
+
+    /// Reads the language pack camweb keeps, at the start and after it changed. Without a good
+    /// one a language on the screen stays there until the next start.
+    pub fn reload_language(&mut self) -> Result<(), &'static str> {
+        let lang = self.settings.language;
+        let r = i18n::reload(lang);
+        let what = match &r {
+            Ok(o) => format!("{} {:08x}, {} missing", o.lang.code(), o.id, o.missing),
+            Err(why) => (*why).to_string(),
+        };
+        self.note(format!("language pack: {what}"));
+        if r.is_ok_and(|o| o.lang == lang) {
+            // A message keeps the words it was made with.
+            self.stack.retain(|s| !matches!(s, Screen::Message { .. }));
+            self.render();
+        }
+        r.map(|_| ())
     }
 
     /// Shows the DTT OS boot screen until the camera is recording (the camera binary calls this
@@ -611,9 +666,21 @@ impl Shell {
         self.render();
     }
 
+    /// The owner's start picture, shown instead of the boot screen. Before
+    /// [`Shell::show_boot`]; it is dropped when the boot screen ends.
+    pub fn set_start_picture(&mut self, p: Option<crate::startpic::StartPicture>) {
+        self.comp.set_picture(p);
+    }
+
     /// Whether the boot screen is up.
     pub fn booting(&self) -> bool {
         self.boot.is_some()
+    }
+
+    /// How long the boot screen has been up.
+    fn boot_elapsed(&self) -> u64 {
+        self.boot
+            .map_or(0, |b| self.now.mono_ms.saturating_sub(b.since))
     }
 
     /// The boot steps, the progress line (0..1), the caption and whether the camera is ready.
@@ -627,9 +694,7 @@ impl Shell {
     ) {
         use crate::screens::Step;
         let st = &self.status;
-        let elapsed = self
-            .boot
-            .map_or(0, |b| self.now.mono_ms.saturating_sub(b.since));
+        let elapsed = self.boot_elapsed();
         let settled = |s: &str| !s.is_empty() && s != "starting";
         let sd = st.sd.is_some();
         let cam = st.cameras.as_ref().is_some_and(|c| settled(&c.front.state));
@@ -801,8 +866,8 @@ impl Shell {
         {
             self.note(format!("settings save {}: {e}", p.display()));
             self.message(
-                "NOT SAVED",
-                "The setting could not be saved.",
+                tr("NOT SAVED"),
+                tr("The setting could not be saved."),
                 &[],
                 Some(RESULT_MS),
             );
@@ -867,6 +932,7 @@ impl Shell {
         let was_done = self.perf.done();
         self.status.merge(data);
         self.perf.merge(data);
+        self.nav_gps();
         if self.perf.done() && !was_done && !self.perf_result_fresh() {
             // The result as perfd's state says it (its event may have been missed).
             self.perf_result_at = Some(now.mono_ms);
@@ -1021,6 +1087,12 @@ impl Shell {
         if section == "performance" {
             self.perf.forget();
         }
+        if section == "gps" {
+            self.nav.forget();
+        }
+        if section == "nav" {
+            self.map.guide = None;
+        }
     }
 
     /// An event from a local service (API §5.3 `data`).
@@ -1040,6 +1112,10 @@ impl Shell {
             self.remember_clips(&ev["clip_ids"]);
         }
         match kind {
+            // recorderd names the clips it saved; none: the owner's share of the card is full.
+            "gsensor" if ev["clip_ids"].as_array().is_some_and(Vec::is_empty) => {
+                self.no_event_space();
+            }
             "gsensor" => self.saved_signal(Saved::Impact),
             // A mark made here comes back from the recorder; a mark from the app is new.
             "moment_marked" => {
@@ -1053,7 +1129,7 @@ impl Shell {
                 }
             }
             "clip_saved" if ev["category"] == "Photo" => {
-                self.photo_note = Some(("saved", now.mono_ms + NOTE_MS));
+                self.photo_note = Some((tx("saved"), now.mono_ms + NOTE_MS));
             }
             "clip_saved" if ev["category"] == "Event" => {
                 let recent = self
@@ -1067,8 +1143,8 @@ impl Shell {
             }
             "power" if ev["change"] == "battery_low" => {
                 self.message(
-                    "BATTERY LOW",
-                    "The camera battery is low.",
+                    tr("BATTERY LOW"),
+                    tr("The camera battery is low."),
                     &[],
                     Some(RESULT_MS),
                 );
@@ -1138,8 +1214,8 @@ impl Shell {
             // camweb without the approval step: closing means a phone confirmed.
             self.close_pairing_screens();
             self.message(
-                "PAIRED",
-                "The phone can now use the camera.",
+                tr("PAIRED"),
+                tr("The phone can now use the camera."),
                 &[],
                 Some(RESULT_MS),
             );
@@ -1152,9 +1228,9 @@ impl Shell {
                 && was_state == "open"
             {
                 self.message(
-                    "CLOSED",
-                    "Pairing closed.",
-                    &["The code expired or there were too many tries."],
+                    tr("CLOSED"),
+                    tr("Pairing closed."),
+                    &[tr("The code expired or there were too many tries.")],
                     Some(RESULT_MS),
                 );
             }
@@ -1185,21 +1261,21 @@ impl Shell {
         let name = views::name(&a.client_name);
         match a.state.as_str() {
             "approved" => self.message(
-                "PAIRED",
+                tr("PAIRED"),
                 &format!("“{name}”"),
-                &["The phone can now use the camera."],
+                &[tr("The phone can now use the camera.")],
                 Some(RESULT_MS),
             ),
             "denied" => self.message(
-                "NOT PAIRED",
+                tr("NOT PAIRED"),
                 &format!("“{name}”"),
-                &["It was not allowed."],
+                &[tr("It was not allowed.")],
                 Some(RESULT_MS),
             ),
             _ => self.message(
-                "TIMED OUT",
-                "Nobody pressed a key in time.",
-                &["Pair again from the phone."],
+                tr("TIMED OUT"),
+                tr("Nobody pressed a key in time."),
+                &[tr("Pair again from the phone.")],
                 Some(RESULT_MS),
             ),
         }
@@ -1263,9 +1339,12 @@ impl Shell {
                 // Detail goes away while moving; windows camweb opened stay, and so does
                 // Performance while a test or lap session runs (a 0–100 run starts by moving).
                 let perf = self.perf_busy();
+                // Navigation is for driving: its screens stay.
                 self.stack.retain(|s| {
-                    matches!(s, Screen::Home | Screen::Pairing { .. } | Screen::Login)
-                        || (perf && matches!(s, Screen::Performance(_)))
+                    matches!(
+                        s,
+                        Screen::Home | Screen::Pairing { .. } | Screen::Login | Screen::Nav(_)
+                    ) || (perf && matches!(s, Screen::Performance(_)))
                 });
                 if perf && self.perf_shown() {
                     self.perf_kept = true;
@@ -1422,6 +1501,8 @@ impl Shell {
             self.rear_note.map(|n| n.1),
             self.perf_note.map(|n| n.1),
             self.start_until,
+            // A map picture is being drawn: look for it soon.
+            self.map.pending().then_some(self.now.mono_ms + 40),
         ]
         .into_iter()
         .flatten()
@@ -1437,10 +1518,10 @@ impl Shell {
             return None;
         }
         match self.status.sd.as_ref().map(|s| s.state.as_str()) {
-            Some("missing") => return Some("No card"),
+            Some("missing") => return Some(tx("No card")),
             Some("error") => return Some(CARD_ERROR),
-            Some("full") => return Some("Card full"),
-            Some("needs_format") => return Some("Card needs formatting"),
+            Some("full") => return Some(tx("Card full")),
+            Some("needs_format") => return Some(tx("Card needs formatting")),
             _ => {}
         }
         // Parked, the recorder may rest on purpose (parking guard).
@@ -1448,8 +1529,8 @@ impl Shell {
             return None;
         }
         match self.status.recording.as_ref().map(|r| r.state.as_str()) {
-            Some("stopped") => Some("Recording stopped"),
-            Some("error") => Some("Recorder error"),
+            Some("stopped") => Some(tx("Recording stopped")),
+            Some("error") => Some(tx("Recorder error")),
             _ => None,
         }
     }
@@ -1655,6 +1736,14 @@ impl Shell {
                 };
                 self.perf_effects(e);
             }
+            Screen::Nav(v) => {
+                let e = match g {
+                    Gesture::Short(k) => crate::navui::on_key(v, k, false),
+                    Gesture::Long(k) => crate::navui::on_key(v, k, true),
+                    _ => Vec::new(),
+                };
+                self.nav_effects(e);
+            }
             // Any key goes back to the front (a hold too; its release is not a key).
             Screen::Rear => {
                 if matches!(g, Gesture::Short(_) | Gesture::Long(_)) {
@@ -1688,6 +1777,10 @@ impl Shell {
             {
                 self.open_rear();
             }
+            // Navigation in one press: hold MENU.
+            Gesture::Long(Key::K4) if self.mode() == Mode::Stopped && self.navigation => {
+                self.open_nav()
+            }
             Gesture::Short(k) => match (self.mode(), k) {
                 // Any key goes on to the driving screen.
                 (Mode::Start, _) => self.start_until = None,
@@ -1702,6 +1795,89 @@ impl Shell {
                 _ => {}
             },
             _ => {}
+        }
+    }
+
+    /// Opens navigation over the driving screen (menus under it close).
+    fn open_nav(&mut self) {
+        self.stack
+            .retain(|s| !matches!(s, Screen::Menu(_) | Screen::Nav(_)));
+        self.push(Screen::Nav(crate::navui::View::Map));
+    }
+
+    /// Whether the navigation add-on is on the camera (docs/NAVIGATION.md "An add-on"). Without
+    /// it nothing of navigation shows: no hint at the key, no screens.
+    pub fn set_navigation(&mut self, on: bool) {
+        if self.navigation == on {
+            return;
+        }
+        self.navigation = on;
+        if !on {
+            self.stack.retain(|s| !matches!(s, Screen::Nav(_)));
+        }
+    }
+
+    /// Gives the map screen its drawer (the camera: a thread that asks navd).
+    pub fn set_map_engine(&mut self, e: crate::mapview::Engine) {
+        self.map.set_engine(e);
+    }
+
+    /// Whether the map view is what the panel shows.
+    fn map_shown(&self) -> bool {
+        self.overlay().is_none() && matches!(self.screen(), Screen::Nav(crate::navui::View::Map))
+    }
+
+    /// Keeps the map picture going while it shows; frees it when it does not.
+    fn map_tick(&mut self, panel_on: bool) {
+        if panel_on && self.map_shown() {
+            let night = self.night();
+            self.map
+                .tick(&self.nav, night, self.now.mono_ms, &mut self.comp);
+            self.map_open = true;
+        } else if self.map_open {
+            self.map_open = false;
+            self.map.close(&mut self.comp);
+        }
+    }
+
+    /// The `gps` section as the navigation screens use it.
+    fn nav_gps(&mut self) {
+        match &self.status.gps {
+            Some(g) => {
+                let fix = (g.fix == "2d" || g.fix == "3d") && g.lat.is_some();
+                let pos = g
+                    .lat
+                    .zip(g.lon)
+                    .map(|(lat, lon)| dtt_nav::geo::Pt::from_deg(lat, lon));
+                self.nav.on_gps(fix, pos, g.speed_mps, g.heading_deg);
+            }
+            None => self.nav.forget(),
+        }
+        self.map.guide = self.status.nav.as_ref().map(|n| crate::navui::Guide {
+            state: n.state.clone(),
+            turn: n.turn.clone(),
+            exit: n.exit,
+            dist_m: n.dist_m,
+            road: dtt_nav::format::Name::parse(&n.road)
+                .pick(|c| crate::mapview::label_size(c.encode_utf8(&mut [0; 4]), 0).is_some())
+                .to_string(),
+            left_m: n.left_m,
+            left_s: n.left_s,
+            route: n.route,
+        });
+    }
+
+    /// Carries out what a navigation key asked for.
+    fn nav_effects(&mut self, effects: Vec<crate::navui::Effect>) {
+        use crate::navui::Effect;
+        for e in effects {
+            match e {
+                Effect::Show(v) => self.set_top(Screen::Nav(v)),
+                Effect::Close => self.stack.retain(|s| !matches!(s, Screen::Nav(_))),
+                Effect::Zoom(closer) => self.map.step_zoom(closer),
+                Effect::AutoZoom => self.map.zoom = None,
+                Effect::ToggleNorth => self.map.north_up = !self.map.north_up,
+            }
         }
     }
 
@@ -1727,13 +1903,13 @@ impl Shell {
     /// Why the rear viewer cannot show now, if it cannot (the PHOTO key's note).
     fn rear_refusal(&self) -> Option<&'static str> {
         if !self.rear_ok() {
-            Some("no rear signal")
+            Some(tx("no rear signal"))
         } else if self.rear_unsupported {
-            Some("not available yet")
+            Some(tx("not available yet"))
         } else if self.no_picture() {
-            Some("no live picture")
+            Some(tx("no live picture"))
         } else if self.live_off() {
-            Some("off for heat")
+            Some(tx("off for heat"))
         } else {
             None
         }
@@ -1787,11 +1963,20 @@ impl Shell {
             self.set_top(Screen::Aim { rear: false });
         }
         let why = if e == "unsupported" {
-            "not available yet"
+            tx("not available yet")
         } else {
-            "no picture"
+            tx("no picture")
         };
         self.rear_note = Some((why, self.now.mono_ms + NOTE_MS));
+    }
+
+    fn no_event_space(&mut self) {
+        self.message(
+            tr("NOT SAVED"),
+            tr("No space left for event clips."),
+            &[tr("Recording goes on as before.")],
+            Some(RESULT_MS),
+        );
     }
 
     /// Mark this moment: the white SAVED banner when the recorder took it.
@@ -1804,10 +1989,12 @@ impl Shell {
                 }
                 self.saved_signal(Saved::Mark);
             }
+            // The owner keeps old event clips, and their share of the card is full.
+            Err(e) if e == "event_space_full" => self.no_event_space(),
             Err(_) => self.message(
-                "NOT SAVED",
-                "The recorder did not answer.",
-                &["Recording goes on as before."],
+                tr("NOT SAVED"),
+                tr("The recorder did not answer."),
+                &[tr("Recording goes on as before.")],
                 Some(RESULT_MS),
             ),
         }
@@ -1836,8 +2023,8 @@ impl Shell {
 
     fn photo(&mut self) {
         let note = match self.call(Service::Recorderd, "photo") {
-            Ok(_) => "taking",
-            Err(_) => "failed",
+            Ok(_) => tx("taking"),
+            Err(_) => tx("failed"),
         };
         self.photo_note = Some((note, self.now.mono_ms + NOTE_MS));
     }
@@ -1847,8 +2034,8 @@ impl Shell {
         let cmd = if on { "mic off" } else { "mic on" };
         if self.call(Service::Recorderd, cmd).is_err() {
             self.message(
-                "NOT CHANGED",
-                "The recorder did not answer.",
+                tr("NOT CHANGED"),
+                tr("The recorder did not answer."),
                 &[],
                 Some(RESULT_MS),
             );
@@ -1880,31 +2067,32 @@ impl Shell {
         match answer {
             Ok(v) => {
                 let n = v["revoked"].as_u64().unwrap_or(0);
-                let line = format!(
-                    "{n} {} signed out.",
-                    if n == 1 {
-                        "phone or browser"
-                    } else {
-                        "phones and browsers"
-                    }
+                let line = trn(
+                    n,
+                    "{0} phone or browser signed out.",
+                    "{0} phones and browsers signed out.",
+                    &[],
                 );
                 self.stack.retain(|s| !matches!(s, Screen::Phones { .. }));
                 let wifi: &[&str] = if v["rotated"] == true {
-                    &["The Wi-Fi password changed.", "Pair each phone again."]
+                    &[
+                        tr("The Wi-Fi password changed."),
+                        tr("Pair each phone again."),
+                    ]
                 } else {
                     &[
-                        "The Wi-Fi password did not change.",
-                        "To change it, do Forget all again.",
+                        tr("The Wi-Fi password did not change."),
+                        tr("To change it, do Forget all again."),
                     ]
                 };
-                self.message("FORGOTTEN", &line, wifi, None);
+                self.message(tr("FORGOTTEN"), &line, wifi, None);
             }
             Err(e) => {
                 let e = views::untrusted(&e);
                 self.message(
-                    "FAILED",
-                    "Forget all did not finish. Try again.",
-                    &["The Wi-Fi password may not have changed.", &e],
+                    tr("FAILED"),
+                    tr("Forget all did not finish. Try again."),
+                    &[tr("The Wi-Fi password may not have changed."), &e],
                     None,
                 )
             }
@@ -1919,15 +2107,15 @@ impl Shell {
             Ok(_) => {
                 self.refresh_clients();
                 self.message(
-                    "REMOVED",
+                    tr("REMOVED"),
                     &format!("“{name}”"),
-                    &["It can no longer use the camera."],
+                    &[tr("It can no longer use the camera.")],
                     Some(RESULT_MS),
                 );
             }
             Err(e) => {
                 let e = views::untrusted(&e);
-                self.message("FAILED", "It could not be removed.", &[&e], None)
+                self.message(tr("FAILED"), tr("It could not be removed."), &[&e], None)
             }
         }
     }
@@ -2109,7 +2297,12 @@ impl Shell {
                 }
                 Err(e) => {
                     let e = views::untrusted(&e);
-                    self.message("NOT AVAILABLE", "Pairing did not open.", &[&e], None)
+                    self.message(
+                        tr("NOT AVAILABLE"),
+                        tr("Pairing did not open."),
+                        &[&e],
+                        None,
+                    )
                 }
             },
             Act::Wifi => self.push(Screen::Wifi {
@@ -2117,7 +2310,7 @@ impl Shell {
             }),
             Act::Phones => match self.fetch_clients() {
                 Some(items) => self.push(Screen::Phones { items, sel: 0 }),
-                None => self.message("NOT AVAILABLE", "camweb did not answer.", &[], None),
+                None => self.message(tr("NOT AVAILABLE"), tr("camweb did not answer."), &[], None),
             },
             Act::LoginOpen => match self.call(Service::Camweb, "login-open") {
                 Ok(_) => {
@@ -2128,8 +2321,8 @@ impl Shell {
                 Err(e) => {
                     let e = views::untrusted(&e);
                     self.message(
-                        "NOT AVAILABLE",
-                        "Browser sign-in did not open.",
+                        tr("NOT AVAILABLE"),
+                        tr("Browser sign-in did not open."),
                         &[&e],
                         None,
                     )
@@ -2146,6 +2339,15 @@ impl Shell {
                     .position(|v| *v == self.settings.driving_view)
                     .unwrap_or(0);
                 self.settings.driving_view = all[(i + 1) % all.len()];
+                self.save_settings();
+            }
+            Act::CycleLanguage => {
+                let other = i18n::offer().map(|o| o.lang);
+                self.settings.language = match i18n::lang() {
+                    Lang::En => other.unwrap_or_default(),
+                    _ => Lang::En,
+                };
+                self.use_language();
                 self.save_settings();
             }
             Act::CycleScreenOff => {
@@ -2207,8 +2409,8 @@ impl Shell {
     fn not_changed(&mut self, e: &str) {
         let e = views::untrusted(e);
         self.message(
-            "NOT CHANGED",
-            "The camera did not take the setting.",
+            tr("NOT CHANGED"),
+            tr("The camera did not take the setting."),
             &[&e],
             None,
         )
@@ -2227,8 +2429,8 @@ impl Shell {
             .is_err()
         {
             self.message(
-                "NOT AVAILABLE",
-                "The power service did not answer.",
+                tr("NOT AVAILABLE"),
+                tr("The power service did not answer."),
                 &[],
                 Some(RESULT_MS),
             );
@@ -2414,10 +2616,14 @@ impl Shell {
                 self.note(format!("dim: {e}"));
             }
         }
+        self.map_tick(on);
         if !on {
             return;
         }
         let (widgets, bg, full) = self.build();
+        if self.boot.is_none() {
+            self.comp.set_picture(None);
+        }
         let damage = self.comp.compose(&mut self.canvas, bg, widgets, full);
         if !damage.is_empty()
             && let Err(e) = self.display.present(&self.canvas, &damage)
@@ -2448,4 +2654,9 @@ fn clock_text(local_s: i64) -> Option<String> {
 }
 
 #[cfg(test)]
+mod language_tests;
+#[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod nav_tests;

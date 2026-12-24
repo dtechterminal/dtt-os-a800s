@@ -74,6 +74,20 @@ object TrackGeo {
         return a.lat + (b.lat - a.lat) * f to a.lon + (b.lon - a.lon) * f
     }
 
+    /**
+     * The speed at [t] (Unix seconds) on [segment], in time order: between two fixes in proportion,
+     * else that of the nearest fix. Null when that is more than [maxGapS] away or has no speed.
+     */
+    fun speedAlong(segment: List<GpsLines.Line.Point>, t: Double, maxGapS: Long): Double? {
+        val next = segment.indexOfFirst { it.t > t }
+        val a = if (next < 0) segment.lastOrNull() else segment.getOrNull(next - 1)
+        val b = segment.getOrNull(next)
+        val from = a?.speed
+        val to = b?.speed
+        if (from != null && to != null && b.t - a.t <= maxGapS) return from + (to - from) * (t - a.t) / (b.t - a.t)
+        return listOfNotNull(a, b).minByOrNull { abs(it.t - t) }?.takeIf { abs(it.t - t) <= maxGapS }?.speed
+    }
+
     /** A closed ring of points [radiusM] metres around a point, as latitude and longitude. */
     fun ring(lat: Double, lon: Double, radiusM: Double, corners: Int = 72): List<Pair<Double, Double>> {
         val dLat = radiusM / M_PER_DEG

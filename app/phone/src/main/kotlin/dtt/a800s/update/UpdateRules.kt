@@ -1,6 +1,7 @@
 package dtt.a800s.update
 
 import dtt.a800s.camera.CameraState
+import dtt.a800s.i18n.tr
 
 /** Dotted version numbers (`1.10.2`, `v1.2.0`, `1.2.0-rc1`). */
 object Versions {
@@ -101,8 +102,8 @@ object CameraUpdateRules {
      * a time over the camera's Wi-Fi).
      */
     fun uploadBlocked(state: CameraState?, clipDownloads: Int): String? = when {
-        state?.recording?.eventActive == true -> "The camera is saving an event clip"
-        clipDownloads > 0 -> "Clips are being saved to the phone"
+        state?.recording?.eventActive == true -> tr("The camera is saving an event clip")
+        clipDownloads > 0 -> tr("Clips are being saved to the phone")
         else -> null
     }
 }
@@ -122,11 +123,11 @@ object DownloadPolicy {
      * then nothing large goes over a metered network, whatever the setting says.
      */
     fun decide(net: Net, allowMobile: Boolean, dataSaverOn: Boolean): Decision = when (net) {
-        Net.NONE -> Decision.Wait("Waiting for a network")
+        Net.NONE -> Decision.Wait(tr("Waiting for a network"))
         Net.UNMETERED -> Decision.Go
         Net.METERED -> when {
-            dataSaverOn -> Decision.Wait("Waiting for Wi-Fi (Data Saver is on)")
-            !allowMobile -> Decision.Wait("Waiting for Wi-Fi")
+            dataSaverOn -> Decision.Wait(tr("Waiting for Wi-Fi (Data Saver is on)"))
+            !allowMobile -> Decision.Wait(tr("Waiting for Wi-Fi"))
             else -> Decision.Go
         }
     }
@@ -148,12 +149,12 @@ object CheckPolicy {
 
     /** Why a check should not run now, or null. GitHub's rate limit ([notBeforeMs]) holds for every trigger. */
     fun skip(trigger: Trigger, lastCheckMs: Long?, notBeforeMs: Long?, nowMs: Long): String? {
-        if (notBeforeMs != null && nowMs < notBeforeMs) return "GitHub asked to wait"
+        if (notBeforeMs != null && nowMs < notBeforeMs) return tr("GitHub asked to wait")
         val since = lastCheckMs?.let { nowMs - it }?.takeIf { it >= 0 } ?: return null
         return when (trigger) {
-            Trigger.START -> if (since < START_MIN_MS) "checked less than 6 hours ago" else null
-            Trigger.SCHEDULED -> if (since < SCHEDULED_MIN_MS) "checked recently" else null
-            Trigger.MANUAL -> if (since < MANUAL_MIN_MS) "checked less than a minute ago" else null
+            Trigger.START -> if (since < START_MIN_MS) tr("checked less than 6 hours ago") else null
+            Trigger.SCHEDULED -> if (since < SCHEDULED_MIN_MS) tr("checked recently") else null
+            Trigger.MANUAL -> if (since < MANUAL_MIN_MS) tr("checked less than a minute ago") else null
         }
     }
 

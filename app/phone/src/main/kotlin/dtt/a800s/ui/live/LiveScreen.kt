@@ -56,7 +56,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -65,6 +65,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -76,6 +77,8 @@ import dtt.a800s.live.LivePlayer
 import dtt.a800s.live.PhoneLiveMode
 import dtt.a800s.live.windowPresented
 import androidx.lifecycle.repeatOnLifecycle
+import dtt.a800s.i18n.I18n
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.common.Badge
 import dtt.a800s.ui.common.BoardIcons
 import dtt.a800s.ui.common.DttIcons
@@ -127,8 +130,7 @@ private fun LiveContent(vm: LiveViewModel, onBack: () -> Unit) {
     LaunchedEffect(vm) { vm.messages.collect { snackbar.showSnackbar(it) } }
     HapticOutcomes(vm.outcomes)
     LivePlatformEffects(vm, ui)
-    val mainName = if (ui.main == CameraSide.FRONT) "Front" else "Rear"
-    val pipName = if (ui.main == CameraSide.FRONT) "Rear" else "Front"
+    val front = ui.main == CameraSide.FRONT
 
     // The full-screen button's choice; unspecified (follow the phone) until it is used.
     var orientation by rememberSaveable { mutableIntStateOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) }
@@ -147,7 +149,10 @@ private fun LiveContent(vm: LiveViewModel, onBack: () -> Unit) {
     Surface(color = Color.Black, modifier = Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val landscape = maxWidth > maxHeight
-            val mainDescription = "$mainName camera, " + if (ui.streaming) "live" else "not streaming"
+            val mainDescription = when {
+                ui.streaming -> if (front) tr("Front camera, live") else tr("Rear camera, live")
+                else -> if (front) tr("Front camera, not streaming") else tr("Rear camera, not streaming")
+            }
             // One call site for the video in and out of picture-in-picture, so its surface and
             // decoder survive the switch; PiP shows nothing else but a line when it isn't live.
             MainPicture(vm, ui, mainDescription, landscape)
@@ -174,14 +179,14 @@ private fun LiveContent(vm: LiveViewModel, onBack: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                PictureIconButton(BoardIcons.ChevronDown, "Close the live view", onBack)
-                if (ui.streaming) PicturePill("LIVE", dot = fixed.recording)
-                PicturePill(mainName)
+                PictureIconButton(BoardIcons.ChevronDown, tr("Close the live view"), onBack)
+                if (ui.streaming) PicturePill(tr("LIVE"), dot = fixed.recording)
+                PicturePill(if (front) tr("Front") else tr("Rear"))
                 Spacer(Modifier.weight(1f))
-                if (ui.recording == RecordingState.STOPPED) Badge("Not recording", fixed.heatContainer, fixed.onHeatContainer, style = Dt.style(12.5f, 700))
+                if (ui.recording == RecordingState.STOPPED) Badge(tr("Not recording"), fixed.heatContainer, fixed.onHeatContainer, style = Dt.style(12.5f, 700))
                 PictureIconButton(
                     if (landscape) DttIcons.ExitFullScreen else DttIcons.FullScreen,
-                    if (landscape) "Leave full screen" else "Full screen, landscape",
+                    if (landscape) tr("Leave full screen") else tr("Full screen, landscape"),
                     { orientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE },
                     iconSize = 20.dp,
                 )
@@ -189,18 +194,19 @@ private fun LiveContent(vm: LiveViewModel, onBack: () -> Unit) {
 
             val offline = ui.offline
             if (offline != null) OfflinePictureNote(offline, Modifier.align(Alignment.Center).padding(24.dp))
-            else if (ui.connecting) PicturePill("Connecting to the camera…", Modifier.align(Alignment.Center).padding(24.dp))
+            else if (ui.connecting) PicturePill(tr("Connecting to the camera…"), Modifier.align(Alignment.Center).padding(24.dp))
             else if (ui.phoneHeat == PhoneLiveMode.PAUSED) PhoneHotPaused(Modifier.align(Alignment.Center).padding(24.dp)) { haptics.perform(HapticEvent.Press); vm.resumeAfterHeat() }
             else ui.note?.let { PicturePill(it, Modifier.align(Alignment.Center).padding(24.dp)) }
             if (ui.phoneHeat == PhoneLiveMode.REDUCED && offline == null) {
-                PicturePill(PHONE_HOT_REDUCED, Modifier.align(Alignment.TopCenter).padding(top = top + 64.dp))
+                PicturePill(tr("Phone is hot · live view reduced"), Modifier.align(Alignment.TopCenter).padding(top = top + 64.dp))
             }
 
             Readout(ui, Modifier.align(Alignment.BottomStart).windowInsetsPadding(bars.only(WindowInsetsSides.Start)).padding(start = 20.dp, bottom = toolbarBottom + 98.dp))
 
             ui.pipFrame?.let { pip ->
                 Pip(
-                    pip, "$pipName camera, still picture. Drag to move, tap to swap.",
+                    pip,
+                    if (front) tr("Rear camera, still picture. Drag to move, tap to swap.") else tr("Front camera, still picture. Drag to move, tap to swap."),
                     areaWidth = maxWidth, areaHeight = maxHeight, top = top, bottom = toolbarBottom,
                     onSwap = { haptics.perform(HapticEvent.Tick); vm.swap() },
                 )
@@ -214,19 +220,17 @@ private fun LiveContent(vm: LiveViewModel, onBack: () -> Unit) {
                 onPhoto = { haptics.perform(HapticEvent.Press); vm.takePhoto() },
                 onRecord = { on ->
                     haptics.perform(HapticEvent.Press)
-                    if (on) vm.setRecording(true) else gate.check("Stop recording") { vm.setRecording(false) }
+                    if (on) vm.setRecording(true) else gate.check(tr("Stop recording")) { vm.setRecording(false) }
                 },
                 onLock = { haptics.perform(HapticEvent.Press); vm.lockClip() },
                 onMic = { on ->
                     haptics.toggle(on)
-                    gate.check(if (on) "Turn the camera's mic on" else "Turn the camera's mic off") { vm.setMic(on) }
+                    gate.check(if (on) tr("Turn the camera's mic on") else tr("Turn the camera's mic off")) { vm.setMic(on) }
                 },
             )
         }
     }
 }
-
-private const val PHONE_HOT_REDUCED = "Phone is hot · live view reduced"
 
 /**
  * What the platform tells the Live screen: picture-in-picture (Android 12+ auto-enter, actions by
@@ -271,9 +275,9 @@ private fun LivePlatformEffects(vm: LiveViewModel, ui: LiveUi) {
 @Composable
 private fun BoxScope.PipLine(ui: LiveUi) {
     val line = when {
-        ui.offline != null || ui.connecting -> "Not connected"
-        ui.phoneHeat == PhoneLiveMode.PAUSED -> "Phone is too hot"
-        ui.phoneHeat == PhoneLiveMode.REDUCED -> "Phone is hot"
+        ui.offline != null || ui.connecting -> tr("Not connected")
+        ui.phoneHeat == PhoneLiveMode.PAUSED -> tr("Phone is too hot")
+        ui.phoneHeat == PhoneLiveMode.REDUCED -> tr("Phone is hot")
         else -> ui.note
     }
     line?.let { PicturePill(it, Modifier.align(Alignment.BottomCenter).padding(6.dp)) }
@@ -283,12 +287,12 @@ private fun BoxScope.PipLine(ui: LiveUi) {
 @Composable
 private fun PhoneHotPaused(modifier: Modifier, onResume: () -> Unit) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        PicturePill("Phone is too hot · live view paused. The camera keeps recording.")
+        PicturePill(tr("Phone is too hot · live view paused. The camera keeps recording."))
         Box(
             Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.secondaryContainer)
                 .clickable(role = Role.Button, onClick = onResume).padding(horizontal = 18.dp, vertical = 10.dp),
         ) {
-            Txt("Tap to resume", style = Dt.style(14f, 600), color = MaterialTheme.colorScheme.onSecondaryContainer)
+            Txt(tr("Tap to resume"), style = Dt.style(14f, 600), color = MaterialTheme.colorScheme.onSecondaryContainer)
         }
     }
 }
@@ -296,7 +300,7 @@ private fun PhoneHotPaused(modifier: Modifier, onResume: () -> Unit) {
 /** Speed (only with a GPS fix), the time and the position, as on the board; nothing made up. */
 @Composable
 private fun Readout(ui: LiveUi, modifier: Modifier) {
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = I18n.locale
     val time = remember(locale) { DateTimeFormatter.ofPattern("d MMM HH:mm:ss", locale) }
     val now by produceState(LocalDateTime.now()) {
         while (true) {
@@ -331,6 +335,8 @@ private fun Pip(jpeg: ByteArray, description: String, areaWidth: Dp, areaHeight:
     val minY = top + 68.dp
     val maxY = (areaHeight - h - bottom - 84.dp).coerceAtLeast(minY)
     var pos by remember { mutableStateOf<DpOffset?>(null) }
+    // offset() counts from the right in a right-to-left language; the finger doesn't.
+    val towardsEnd = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     val p = pos ?: DpOffset(areaWidth - w - 16.dp, areaHeight - h - bottom - 98.dp)
     val at = DpOffset(p.x.coerceIn(minX, maxX), p.y.coerceIn(minY, maxY))
     val density = LocalDensity.current
@@ -341,10 +347,10 @@ private fun Pip(jpeg: ByteArray, description: String, areaWidth: Dp, areaHeight:
                 detectDragGestures { change, drag ->
                     change.consume()
                     val cur = pos ?: at
-                    with(density) { pos = DpOffset((cur.x + drag.x.toDp()).coerceIn(minX, maxX), (cur.y + drag.y.toDp()).coerceIn(minY, maxY)) }
+                    with(density) { pos = DpOffset((cur.x + (drag.x * towardsEnd).toDp()).coerceIn(minX, maxX), (cur.y + drag.y.toDp()).coerceIn(minY, maxY)) }
                 }
             }
-            .clickable(onClickLabel = "Swap cameras", role = Role.Button, onClick = onSwap),
+            .clickable(onClickLabel = tr("Swap cameras"), role = Role.Button, onClick = onSwap),
     ) {
         JpegImage(jpeg, contentDescription = description, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
@@ -363,8 +369,8 @@ private fun Controls(
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         val canSwap = !ui.rearAbsent || ui.main == CameraSide.REAR
-        BarButton(BoardIcons.Swap, if (canSwap) "Swap front and rear" else "Swap cameras (no rear camera connected)", onSwap, enabled = canSwap)
-        BarButton(BoardIcons.Photo, "Take photo", onPhoto)
+        BarButton(BoardIcons.Swap, if (canSwap) tr("Swap front and rear") else tr("Swap cameras (no rear camera connected)"), onSwap, enabled = canSwap)
+        BarButton(BoardIcons.Photo, tr("Take photo"), onPhoto)
         val known = ui.recording != null && ui.recording != RecordingState.UNKNOWN
         val rec = ui.recording == RecordingState.RECORDING || ui.recording == RecordingState.STARTING
         val corner by animateDpAsState(if (rec) 18.dp else 30.dp, MaterialTheme.motionScheme.fastSpatialSpec(), label = "record")
@@ -372,14 +378,14 @@ private fun Controls(
             Modifier.padding(horizontal = 4.dp).size(60.dp).clip(RoundedCornerShape(corner))
                 .background(if (rec) fixed.recording else Color(0xFFFFDAD6))
                 .clickable(enabled = known, role = Role.Button, onClickLabel = null) { onRecord(!rec) }
-                .semantics { contentDescription = if (rec) "Stop recording" else "Start recording" },
+                .semantics { contentDescription = if (rec) tr("Stop recording") else tr("Start recording") },
             contentAlignment = Alignment.Center,
         ) {
             Icon(if (rec) BoardIcons.Stop else BoardIcons.Record, contentDescription = null, tint = if (rec) fixed.onRecording else Color(0xFF410002), modifier = Modifier.size(30.dp))
         }
-        BarButton(BoardIcons.Lock, "Lock this clip", onLock)
+        BarButton(BoardIcons.Lock, tr("Lock this clip"), onLock)
         BarButton(
-            if (ui.mic) BoardIcons.Mic else BoardIcons.MicOff, if (ui.mic) "Microphone on" else "Microphone off", { onMic(!ui.mic) },
+            if (ui.mic) BoardIcons.Mic else BoardIcons.MicOff, if (ui.mic) tr("Microphone on") else tr("Microphone off"), { onMic(!ui.mic) },
             background = if (ui.mic) s.secondaryContainer else Color.Transparent,
         )
     }

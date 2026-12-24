@@ -77,7 +77,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -102,6 +101,10 @@ import dtt.a800s.camera.logic.PictureRules
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.JoinFailureWords
 import dtt.a800s.connection.WifiOffWords
+import dtt.a800s.i18n.I18n
+import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trOf
+import dtt.a800s.i18n.trn
 import dtt.a800s.live.LivePlayer
 import dtt.a800s.ui.common.Badge
 import dtt.a800s.ui.common.BigButton
@@ -117,6 +120,7 @@ import dtt.a800s.ui.common.JpegImage
 import dtt.a800s.ui.common.LocalNetwork
 import dtt.a800s.ui.common.PictureIconButton
 import dtt.a800s.ui.common.PicturePill
+import dtt.a800s.ui.common.fromStart
 import dtt.a800s.ui.common.rememberLocalNetworkGate
 import dtt.a800s.ui.common.rememberUserGate
 import dtt.a800s.ui.haptics.HapticEvent
@@ -138,6 +142,8 @@ class HomeNav(
     val trips: () -> Unit,
     /** Performance (shown when the camera says it has it). */
     val performance: () -> Unit,
+    /** Navigation (shown while the camera has route guidance on). */
+    val navigate: () -> Unit,
     val health: () -> Unit,
     val settings: () -> Unit,
     val update: () -> Unit,
@@ -233,24 +239,24 @@ private fun Title(ui: HomeUi, statusTop: Dp, onSettings: () -> Unit) {
                 Txt(connectionLine(ui), style = Dt.style(14f, 500), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        PictureIconButton(DttIcons.Settings, "Settings", onSettings, Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = statusTop + 6.dp))
+        PictureIconButton(DttIcons.Settings, tr("Settings"), onSettings, Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = statusTop + 6.dp))
     }
 }
 
 private fun connectionLine(ui: HomeUi): String = when (val c = ui.connection) {
     is ConnectionState.Connected -> when (ui.state?.recording?.state) {
-        RecordingState.RECORDING -> "Recording · connected"
-        RecordingState.STOPPED -> "Not recording · connected"
-        else -> "Connected"
+        RecordingState.RECORDING -> tr("Recording · connected")
+        RecordingState.STOPPED -> tr("Not recording · connected")
+        else -> tr("Connected")
     }
-    is ConnectionState.Connecting -> "Connecting…"
+    is ConnectionState.Connecting -> tr("Connecting…")
     is ConnectionState.Disconnected -> when {
-        c.needsPairing -> "Removed from the camera"
-        c.wifiOff -> "Not connected · ${WifiOffWords.SHORT}"
-        c.joinFailure != null -> "Not connected · ${JoinFailureWords.title(c.joinFailure, c.retrying)}"
-        else -> c.lastSeen?.let { "Not connected · last seen ${Format.time(it)}" } ?: "Not connected"
+        c.needsPairing -> tr("Removed from the camera")
+        c.wifiOff -> tr("Not connected") + " · " + WifiOffWords.SHORT
+        c.joinFailure != null -> tr("Not connected") + " · " + JoinFailureWords.title(c.joinFailure, c.retrying)
+        else -> c.lastSeen?.let { tr("Not connected · last seen {0}", Format.time(it)) } ?: tr("Not connected")
     }
-    ConnectionState.NotPaired -> "Not paired"
+    ConnectionState.NotPaired -> tr("Not paired")
 }
 
 /**
@@ -290,13 +296,13 @@ private fun Hero(ui: HomeUi, p: PictureController.Picture, raised: Boolean, onTa
     val fixed = LocalFixedColors.current
     val connected = ui.connection is ConnectionState.Connected
     val description = when (p.mode) {
-        PictureRules.Mode.LIVE -> "Front camera, live"
-        PictureRules.Mode.STILL -> "Front camera, still picture" + (p.capturedAt?.let { " from ${Format.time(it)}" } ?: "")
-        PictureRules.Mode.OFF -> "Front camera picture, paused"
+        PictureRules.Mode.LIVE -> tr("Front camera, live")
+        PictureRules.Mode.STILL -> p.capturedAt?.let { tr("Front camera, still picture from {0}", Format.time(it)) } ?: tr("Front camera, still picture")
+        PictureRules.Mode.OFF -> tr("Front camera picture, paused")
     }
     BoxWithConstraints(
         modifier.clipToBounds()
-            .clickable(enabled = connected && !raised, onClickLabel = if (p.mode == PictureRules.Mode.LIVE) "Full-screen live view" else "Watch live", role = Role.Button, onClick = rememberHaptics().onClick(action = onTap))
+            .clickable(enabled = connected && !raised, onClickLabel = if (p.mode == PictureRules.Mode.LIVE) tr("Full-screen live view") else tr("Watch live"), role = Role.Button, onClick = rememberHaptics().onClick(action = onTap))
             .semantics { contentDescription = description },
     ) {
         if (p.mode == PictureRules.Mode.LIVE && p.video) {
@@ -319,7 +325,7 @@ private fun Hero(ui: HomeUi, p: PictureController.Picture, raised: Boolean, onTa
             }
             if (p.rearAvailable && p.rear != null) {
                 JpegImage(
-                    p.rear, contentDescription = "Rear camera",
+                    p.rear, contentDescription = tr("Rear camera"),
                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 44.dp).width(136.dp).aspectRatio(16f / 9f)
                         .border(2.dp, Color.White, RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp)),
                 )
@@ -342,8 +348,8 @@ private fun PicturePills(ui: HomeUi, p: PictureController.Picture) {
     val fixed = LocalFixedColors.current
     if (ui.connection !is ConnectionState.Connected) return
     when (p.mode) {
-        PictureRules.Mode.LIVE -> PicturePill("Live · tap for full screen", dot = fixed.recording)
-        PictureRules.Mode.STILL -> PicturePill("Still · ${p.refreshS} s · tap for live", icon = BoardIcons.Clock)
+        PictureRules.Mode.LIVE -> PicturePill(tr("Live · tap for full screen"), dot = fixed.recording)
+        PictureRules.Mode.STILL -> PicturePill(tr("Still · {0} s · tap for live", p.refreshS), icon = BoardIcons.Clock)
         PictureRules.Mode.OFF -> Unit
     }
     p.note?.let { PicturePill(it) }
@@ -384,7 +390,7 @@ private fun LandscapeHome(ui: HomeUi, picture: PictureController.Picture, vm: Ho
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp),
                     )
                 }
-                IconButton(onClick = nav.settings) { Icon(DttIcons.Settings, contentDescription = "Settings", tint = MaterialTheme.colorScheme.onSurface) }
+                IconButton(onClick = nav.settings) { Icon(DttIcons.Settings, contentDescription = tr("Settings"), tint = MaterialTheme.colorScheme.onSurface) }
             }
             Row(
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp),
@@ -413,7 +419,7 @@ private fun recLabel(ui: HomeUi): String {
     val parts = listOf(CameraSide.FRONT, CameraSide.REAR).mapNotNull { side ->
         cams[side]?.takeIf { it.state == FeedState.OK }?.let { Format.resolution(it.resolution) }
     }
-    return if (parts.isEmpty()) "REC" else "REC " + parts.joinToString(" + ")
+    return if (parts.isEmpty()) tr("REC") else tr("REC {0}", parts.joinToString(" + "))
 }
 
 @Composable
@@ -447,16 +453,16 @@ private fun SheetContent(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit
                     layout(p.width, p.height - 12.dp.roundToPx()) { p.place(0, 0) }
                 }
                     .draggable(rememberDraggableState { d -> if (d < -8) drag(true) else if (d > 8) drag(false) }, Orientation.Vertical)
-                    .clickable(onClickLabel = if (raised) "Lower the sheet" else "Raise the sheet for details", role = Role.Button) { haptics.perform(HapticEvent.Press); onRaise(!raised) }
-                    .semantics { stateDescription = if (raised) "Details shown" else "Details hidden" },
+                    .clickable(onClickLabel = if (raised) tr("Lower the sheet") else tr("Raise the sheet for details"), role = Role.Button) { haptics.perform(HapticEvent.Press); onRaise(!raised) }
+                    .semantics { stateDescription = if (raised) tr("Details shown") else tr("Details hidden") },
                 contentAlignment = Alignment.Center,
             ) {
                 Box(Modifier.size(width = 36.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.outline))
             }
             when (ui.connection) {
-                ConnectionState.NotPaired -> NotConnected("No camera paired yet.", "Pair camera", nav.pair)
+                ConnectionState.NotPaired -> NotConnected(tr("No camera paired yet."), tr("Pair camera"), nav.pair)
                 is ConnectionState.Disconnected -> if (ui.connection.needsPairing) {
-                    NotConnected("This phone was removed from the camera. Pair it again to use the camera.", "Pair again", nav.pair)
+                    NotConnected(tr("This phone was removed from the camera. Pair it again to use the camera."), tr("Pair again"), nav.pair)
                 } else if (ui.connection.wifiOff) {
                     // A34: joining can't work; the app waits and connects once Wi-Fi is on.
                     val context = LocalContext.current
@@ -467,10 +473,10 @@ private fun SheetContent(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit
                     // A53: Android's reason the join failed (Android 14+).
                     val f = ui.connection.joinFailure
                     val words = JoinFailureWords.detail(f, ui.connection.retrying)
-                    if (ui.connection.wrongPassword) NotConnected(words, "Pair again", nav.pair)
-                    else NotConnected(words, "Connect", vm::reconnect)
+                    if (ui.connection.wrongPassword) NotConnected(words, tr("Pair again"), nav.pair)
+                    else NotConnected(words, tr("Connect"), vm::reconnect)
                 } else {
-                    NotConnected("The camera isn't in range, or it is off.", "Connect", vm::reconnect)
+                    NotConnected(tr("The camera isn't in range, or it is off."), tr("Connect"), vm::reconnect)
                 }
                 else -> Unit
             }
@@ -505,9 +511,9 @@ private fun LocalNetworkPrompt(onGranted: () -> Unit) {
     val lan = rememberLocalNetworkGate { denied = true }
     if (granted) return
     NotConnected(
-        if (denied) "DTT can't reach the camera without the Nearby devices permission. Allow it in Android's settings for DTT."
-        else "Android asks before DTT may reach the camera over its Wi-Fi.",
-        "Allow",
+        if (denied) tr("DTT Dashcam can't reach the camera without the Nearby devices permission. Allow it in Android's settings for DTT Dashcam.")
+        else tr("Android asks before DTT Dashcam may reach the camera over its Wi-Fi."),
+        tr("Allow"),
     ) { lan { granted = true; onGranted() } }
 }
 
@@ -522,12 +528,12 @@ private fun Actions(ui: HomeUi, vm: HomeViewModel) {
     val canMark = Feature.MOMENTS in ui.features
     val canAct = Feature.ACTIONS in ui.features
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        GroupButton("Photo", BoardIcons.Photo, vm::takePhoto, 0, 3, primary = true, enabled = canAct)
-        GroupButton("Lock clip", BoardIcons.Lock, vm::lockClip, 1, 3, enabled = canMark)
+        GroupButton(tr("Photo"), BoardIcons.Photo, vm::takePhoto, 0, 3, primary = true, enabled = canAct)
+        GroupButton(tr("Lock clip"), BoardIcons.Lock, vm::lockClip, 1, 3, enabled = canMark)
         GroupButton(
-            when (audio) { true -> "Mic on"; false -> "Mic off"; null -> "Mic" },
+            when (audio) { true -> tr("Mic on"); false -> tr("Mic off"); null -> tr("Mic") },
             if (audio == false) BoardIcons.MicOff else BoardIcons.Mic,
-            { gate.check(if (!mic) "Turn the camera's mic on" else "Turn the camera's mic off") { vm.setMic(!mic) } },
+            { gate.check(if (!mic) tr("Turn the camera's mic on") else tr("Turn the camera's mic off")) { vm.setMic(!mic) } },
             2, 3, enabled = audio != null, checked = mic,
         )
     }
@@ -540,29 +546,29 @@ private fun usedPercent(ui: HomeUi): Int? = ui.state?.sd?.takeIf { it.totalBytes
 private fun Figures(ui: HomeUi, onHealth: () -> Unit) {
     val s = ui.state
     val t = s?.thermal
-    val heatLabel = listOfNotNull(if (t?.shownIsChip == true) "Chip" else "Heat", t?.stepName).joinToString(" · ")
+    val heatLabel = listOfNotNull(if (t?.shownIsChip == true) tr("Chip") else tr("Heat"), t?.stepName?.let(::trOf)).joinToString(" · ")
     val gps = s?.gps
     val power = s?.power
     val cells = listOf(
-        Triple(usedPercent(ui)?.let { Format.percent(it) } ?: "–", "Storage", 1f),
+        Triple(usedPercent(ui)?.let { Format.percent(it) } ?: "–", tr("Storage"), 1f),
         Triple(t?.shownC?.let { Format.degrees(it) } ?: "–", heatLabel, 1f),
         when (gps?.fix) {
-            GpsFix.FIX_3D, GpsFix.FIX_2D -> Triple("${gps.satellites}", "GPS sats", 0.75f)
-            null, GpsFix.UNKNOWN -> Triple("–", "GPS", 0.75f)
-            GpsFix.NONE -> Triple("0", "No GPS fix", 0.75f)
+            GpsFix.FIX_3D, GpsFix.FIX_2D -> Triple("${gps.satellites}", tr("GPS sats"), 0.75f)
+            null, GpsFix.UNKNOWN -> Triple("–", tr("GPS"), 0.75f)
+            GpsFix.NONE -> Triple("0", tr("No GPS fix"), 0.75f)
         },
-        if (power?.parking == true) Triple("On", "Parking", 1.2f)
-        else Triple(powerSource(power?.source) ?: "–", "Power", 1.2f),
+        if (power?.parking == true) Triple(tr("On"), tr("Parking"), 1.2f)
+        else Triple(powerSource(power?.source) ?: "–", tr("Power"), 1.2f),
     )
     val line = MaterialTheme.colorScheme.outlineVariant
-    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Open device health", onClick = onHealth).padding(horizontal = 4.dp, vertical = 2.dp)) {
+    Row(Modifier.fillMaxWidth().clickable(onClickLabel = tr("Open device health"), onClick = onHealth).padding(horizontal = 4.dp, vertical = 2.dp)) {
         cells.forEachIndexed { i, (value, label, weight) ->
             // CSS flex: the hairline and 14 dp padding sit outside each column's share.
             if (i > 0) Spacer(Modifier.width(15.dp))
             Column(
                 Modifier.weight(weight).drawBehind {
                     if (i > 0) {
-                        val x = -14.5.dp.toPx()
+                        val x = fromStart(-14.5.dp.toPx())
                         drawLine(line, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
                     }
                 },
@@ -576,9 +582,9 @@ private fun Figures(ui: HomeUi, onHealth: () -> Unit) {
 }
 
 private fun powerSource(p: PowerSource?): String? = when (p) {
-    PowerSource.ACC -> "Car"
+    PowerSource.ACC -> tr("Car")
     PowerSource.USB -> "USB"
-    PowerSource.BATTERY -> "Battery"
+    PowerSource.BATTERY -> tr("Battery")
     else -> null
 }
 
@@ -590,8 +596,8 @@ private fun Details(ui: HomeUi, onHealth: () -> Unit) {
     val big = Dt.style(56f, 750, width = 122, lineHeight = 1f, tracking = -0.01f, tabular = true)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            Column(Modifier.weight(1.3f).clickable(onClickLabel = "Open device health", onClick = onHealth), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                ReadoutLabel(BoardIcons.Storage, "Storage")
+            Column(Modifier.weight(1.3f).clickable(onClickLabel = tr("Open device health"), onClick = onHealth), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ReadoutLabel(BoardIcons.Storage, tr("Storage"))
                 val used = usedPercent(ui)
                 Txt(used?.let { Format.percent(it) } ?: "–", style = big, color = MaterialTheme.colorScheme.onSurface)
                 if (used != null) {
@@ -609,22 +615,22 @@ private fun Details(ui: HomeUi, onHealth: () -> Unit) {
                     )
                 }
                 s?.sd?.let { sd ->
-                    Txt("${Format.bytes(sd.totalBytes)} · ${Format.bytes(sd.freeBytes)} free", style = BoardText.rowSub, color = muted)
+                    Txt(tr("{0} · {1} free", Format.bytes(sd.totalBytes), Format.bytes(sd.freeBytes)), style = BoardText.rowSub, color = muted)
                 }
             }
-            Column(Modifier.weight(1f).clickable(onClickLabel = "Open device health", onClick = onHealth), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.weight(1f).clickable(onClickLabel = tr("Open device health"), onClick = onHealth), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val t = s?.thermal
                 // The board puts the badge beside the number, where it runs past the screen edge
                 // ("Norma"); beside the label it reads whole.
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ReadoutLabel(BoardIcons.Heat, "Heat")
+                    ReadoutLabel(BoardIcons.Heat, tr("Heat"))
                     t?.stepName?.let { name ->
-                        val label = name.replaceFirstChar(Char::uppercase)
+                        val label = trOf(name.replaceFirstChar(Char::uppercase))
                         if ((t.step ?: 0) >= 2) Badge(label, LocalFixedColors.current.heatContainer, LocalFixedColors.current.onHeatContainer) else GoodBadge(label)
                     }
                 }
                 Txt(t?.shownC?.let { Format.degrees(it) } ?: "–", style = big, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
-                val parts = listOfNotNull(t?.socC?.let { "chip ${Format.degrees(it)}" }, t?.batteryC?.let { "battery ${Format.degrees(it)}" })
+                val parts = listOfNotNull(t?.socC?.let { tr("chip {0}", Format.degrees(it)) }, t?.batteryC?.let { tr("battery {0}", Format.degrees(it)) })
                 if (parts.isNotEmpty()) Txt(parts.joinToString(" · "), style = BoardText.rowSub, color = muted)
             }
         }
@@ -632,17 +638,17 @@ private fun Details(ui: HomeUi, onHealth: () -> Unit) {
             Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
             val gps = s?.gps
             if (gps != null) {
-                val fix = when (gps.fix) { GpsFix.FIX_3D -> "fix"; GpsFix.FIX_2D -> "2D fix"; GpsFix.NONE -> "no fix"; GpsFix.UNKNOWN -> null }
-                val synced = if (s.device?.timeValid == true) "time synced" else null
-                DetailRow(BoardIcons.Target, "GPS", listOfNotNull("${gps.satellites} sats", fix, synced).joinToString(" · "))
+                val fix = when (gps.fix) { GpsFix.FIX_3D -> tr("fix"); GpsFix.FIX_2D -> tr("2D fix"); GpsFix.NONE -> tr("no fix"); GpsFix.UNKNOWN -> null }
+                val synced = if (s.device?.timeValid == true) tr("time synced") else null
+                DetailRow(BoardIcons.Target, "GPS", listOfNotNull(trn(gps.satellites, "{0} sat", "{0} sats"), fix, synced).joinToString(" · "))
             }
             s?.power?.let { p ->
                 val value = listOfNotNull(
                     powerSource(p.source),
-                    if (p.parking) "parking mode on" else null,
-                    p.supplyMv?.let { String.format(LocalConfiguration.current.locales[0], "%.1f V", it / 1000.0) },
+                    if (p.parking) tr("parking mode on") else null,
+                    p.supplyMv?.let { String.format(I18n.locale, "%.1f V", it / 1000.0) },
                 ).joinToString(" · ")
-                if (value.isNotEmpty()) DetailRow(BoardIcons.Parking, if (p.parking) "Parking" else "Power", value)
+                if (value.isNotEmpty()) DetailRow(BoardIcons.Parking, if (p.parking) tr("Parking") else tr("Power"), value)
             }
         }
     }
@@ -679,7 +685,7 @@ private fun UpdateCard(title: String, detail: String, onClick: () -> Unit, insta
     val s = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(s.tertiaryContainer)
-            .clickable(onClickLabel = "Open update", role = Role.Button, onClick = onClick)
+            .clickable(onClickLabel = tr("Open update"), role = Role.Button, onClick = onClick)
             .heightIn(min = 60.dp)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -691,7 +697,7 @@ private fun UpdateCard(title: String, detail: String, onClick: () -> Unit, insta
             Txt(detail, style = BoardText.rowSub, color = s.onTertiaryContainer, maxLines = if (install != null) 3 else 1, overflow = TextOverflow.Ellipsis)
         }
         if (install != null) {
-            androidx.compose.material3.FilledTonalButton(onClick = rememberHaptics().onClick(action = install), modifier = Modifier.heightIn(min = 48.dp)) { Txt("Install now", style = Dt.style(14f, 600)) }
+            androidx.compose.material3.FilledTonalButton(onClick = rememberHaptics().onClick(action = install), modifier = Modifier.heightIn(min = 48.dp)) { Txt(tr("Install now"), style = Dt.style(14f, 600)) }
         } else {
             Icon(BoardIcons.ChevronRight, contentDescription = null, tint = s.onTertiaryContainer, modifier = Modifier.size(20.dp))
         }
@@ -702,20 +708,31 @@ private fun UpdateCard(title: String, detail: String, onClick: () -> Unit, insta
 @Composable
 private fun Sections(ui: HomeUi, nav: HomeNav) {
     val perf = Feature.PERFORMANCE in ui.features
+    val guides = ui.guidance && Feature.NAV in ui.features
+    // The second row: Performance, Navigation, both or neither.
+    val more = perf || guides
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            SectionTile("Library", "Clips by trip", BoardIcons.Clips, BlobShapes.Cookie, RoundedCornerShape(topStart = 28.dp, bottomStart = if (perf) 8.dp else 28.dp, topEnd = 8.dp, bottomEnd = 8.dp), { nav.library(null) })
+            SectionTile(tr("Library"), tr("Clips by trip"), BoardIcons.Clips, BlobShapes.Cookie, RoundedCornerShape(topStart = 28.dp, bottomStart = if (more) 8.dp else 28.dp, topEnd = 8.dp, bottomEnd = 8.dp), { nav.library(null) })
             SectionTile(
-                "Trips", ui.weekDistanceM?.let { "${Format.kmWhole(it)} this week" } ?: "From the GPS logs", BoardIcons.Route, BlobShapes.Clover,
-                RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = if (perf) 8.dp else 28.dp, bottomEnd = if (perf) 8.dp else 28.dp), nav.trips,
+                tr("Trips"), ui.weekDistanceM?.let { tr("{0} this week", Format.kmWhole(it)) } ?: tr("From the GPS logs"), BoardIcons.Route, BlobShapes.Clover,
+                RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = if (more) 8.dp else 28.dp, bottomEnd = if (more) 8.dp else 28.dp), nav.trips,
             )
         }
-        if (perf) {
-            Row(Modifier.fillMaxWidth()) {
-                SectionTile(
-                    "Performance", "Acceleration, braking, laps", BoardIcons.Gauge, BlobShapes.Burst,
-                    RoundedCornerShape(topStart = 8.dp, bottomStart = 28.dp, topEnd = 8.dp, bottomEnd = 28.dp), nav.performance,
-                )
+        if (more) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (perf) {
+                    SectionTile(
+                        tr("Performance"), tr("Acceleration, braking, laps"), BoardIcons.Gauge, BlobShapes.Burst,
+                        RoundedCornerShape(topStart = 8.dp, bottomStart = 28.dp, topEnd = 8.dp, bottomEnd = if (guides) 8.dp else 28.dp), nav.performance,
+                    )
+                }
+                if (guides) {
+                    SectionTile(
+                        tr("Navigation"), tr("Turn-by-turn on offline maps"), BoardIcons.Navigate, BlobShapes.Sunny,
+                        RoundedCornerShape(topStart = 8.dp, bottomStart = if (perf) 8.dp else 28.dp, topEnd = 8.dp, bottomEnd = 28.dp), nav.navigate,
+                    )
+                }
             }
         }
     }
@@ -742,11 +759,11 @@ private fun androidx.compose.foundation.layout.RowScope.SectionTile(title: Strin
 private fun RecentEvents(ui: HomeUi, vm: HomeViewModel, nav: HomeNav) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Txt(
-            "Recent events", style = BoardText.section, color = MaterialTheme.colorScheme.primary,
+            tr("Recent events"), style = BoardText.section, color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp).semantics { heading() },
         )
         if (ui.recentEvents.isEmpty()) {
-            Txt("No events.", BoardText.body, Modifier.padding(horizontal = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Txt(tr("No events."), BoardText.body, Modifier.padding(horizontal = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(ui.recentEvents.take(2).withIndex().toList(), key = { it.value.id }) { (i, c) ->
@@ -757,8 +774,8 @@ private fun RecentEvents(ui: HomeUi, vm: HomeViewModel, nav: HomeNav) {
                     val thumb = rememberThumb(vm.thumbs, next)
                     Box(
                         Modifier.width(48.dp).height(160.dp).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .clickable(onClickLabel = "All events in Library", role = Role.Button) { nav.library(ClipCategory.EVENT) }
-                            .semantics { contentDescription = "All events in Library" },
+                            .clickable(onClickLabel = tr("All events in Library"), role = Role.Button) { nav.library(ClipCategory.EVENT) }
+                            .semantics { contentDescription = tr("All events in Library") },
                         contentAlignment = Alignment.Center,
                     ) {
                         if (thumb != null) Image(thumb, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -773,15 +790,16 @@ private fun RecentEvents(ui: HomeUi, vm: HomeViewModel, nav: HomeNav) {
 @Composable
 private fun EventThumb(c: Clip, width: Dp, thumb: ImageBitmap?, onClick: () -> Unit) {
     val fixed = LocalFixedColors.current
+    val locked = c.category != ClipCategory.PARKING && (c.type == "MK" || c.reason == "marked")
     val kind = when {
-        c.category == ClipCategory.PARKING -> "Parked"
-        c.type == "MK" || c.reason == "marked" -> "Locked"
-        else -> "Event"
+        c.category == ClipCategory.PARKING -> tr("Parked")
+        locked -> tr("Locked")
+        else -> tr("Event")
     }
     val stamp = listOfNotNull(Format.dayTime(c.localTime, LocalDate.now()), c.gPeak?.let { Format.g(it) }).joinToString(" · ")
     Box(
         Modifier.width(width).height(160.dp).clip(RoundedCornerShape(24.dp)).background(Color.Black)
-            .clickable(onClickLabel = "Open clip", role = Role.Button, onClick = onClick)
+            .clickable(onClickLabel = tr("Open clip"), role = Role.Button, onClick = onClick)
             .semantics { contentDescription = "${clipLabel(c)}, $stamp" },
     ) {
         if (thumb != null) Image(thumb, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -789,7 +807,7 @@ private fun EventThumb(c: Clip, width: Dp, thumb: ImageBitmap?, onClick: () -> U
             Modifier.align(Alignment.TopStart).padding(10.dp).clip(RoundedCornerShape(8.dp)).background(fixed.scrim).padding(start = 5.dp, end = 7.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Icon(if (kind == "Locked") BoardIcons.Lock else BoardIcons.Bolt, contentDescription = null, tint = fixed.eventIcon, modifier = Modifier.size(14.dp))
+            Icon(if (locked) BoardIcons.Lock else BoardIcons.Bolt, contentDescription = null, tint = fixed.eventIcon, modifier = Modifier.size(14.dp))
             Txt(kind, style = Dt.style(11f, 700), color = fixed.onScrim)
         }
         Txt(

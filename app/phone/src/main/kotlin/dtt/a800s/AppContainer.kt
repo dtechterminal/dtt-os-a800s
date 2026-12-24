@@ -22,6 +22,8 @@ import dtt.a800s.data.AssetFrameSource
 import dtt.a800s.data.KeystorePairingStore
 import dtt.a800s.data.PairingStore
 import dtt.a800s.data.Prefs
+import dtt.a800s.data.ScreenLanguages
+import dtt.a800s.data.SettingsKeeper
 import dtt.a800s.diag.AndroidReportSource
 import dtt.a800s.diag.ProfileStore
 import dtt.a800s.diag.ReportSource
@@ -47,10 +49,12 @@ import dtt.a800s.update.FileUpdateStore
 import dtt.a800s.update.OkHttpUpdateHttp
 import dtt.a800s.update.UpdateNotifications
 import dtt.a800s.update.Updates
+import dtt.a800s.speedcam.CountryLists
 import dtt.a800s.speedcam.NetbusRefresher
 import dtt.a800s.speedcam.OkHttpNetbus
 import dtt.a800s.speedcam.SpeedcamPush
 import dtt.a800s.speedcam.SpeedcamStore
+import dtt.a800s.speedcam.WorldSpeedcams
 import dtt.a800s.voice.CarriedVoices
 import dtt.a800s.voice.VoiceSource
 import dtt.a800s.voice.VoiceSync
@@ -58,6 +62,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.launch
 
 /**
  * Manual dependency wiring. `-Pdtt.camera=fake` (default) runs the simulated camera with the
@@ -107,14 +115,59 @@ class AppContainer(context: Context) {
     /** The camera's settings as last read, for every page of Settings; in memory only. */
     val cameraSettings = MutableStateFlow<dtt.a800s.camera.SettingsDoc?>(null)
 
+    /** The languages of the camera's screen, which this app carries. */
+    val screenLanguages = ScreenLanguages(repository, connection, ScreenLanguages.carried(app.assets), scope)
+
+    /** The copy of the camera's settings on this phone, offered back after a factory reset. */
+    val settingsKeeper = SettingsKeeper(repository, connection, cameraSettings, java.io.File(app.filesDir, "camera-settings"), scope, languages = screenLanguages)
+
+    /** Keeps in mind whether the camera has route guidance on: as read after connecting, and as changed in Settings. */
+    fun followRouteGuidance() {
+        scope.launch {
+            merge(settingsKeeper.read, cameraSettings).filterNotNull().collect { d ->
+                prefs.setRouteGuidance(d.values[dtt.a800s.camera.nav.NavStatus.SETTING] == "ON")
+            }
+        }
+    }
+
     /** UI-13: the camera's voice, kept in the app's language unless the owner picked one. */
     val voices: VoiceSource = CarriedVoices(app.assets)
     val voice = VoiceSync(repository, connection, prefs, voices, scope) { VoiceSync.appLanguage(app) }
 
-    /** Speed cameras: netbus.in's list on the phone (daily check), and the camera kept in step with it. */
-    private val speedcamStore = SpeedcamStore(java.io.File(app.filesDir, "speedcams"))
-    val speedcams = NetbusRefresher(OkHttpNetbus("DTT-A800S-app/${BuildConfig.VERSION_NAME}"), speedcamStore)
-    val speedcamPush = SpeedcamPush(repository, connection, speedcams, CarriedVoices(app.assets, CarriedVoices.SPEEDCAM), speedcamStore, scope)
+    /** Speed cameras: the lists of the owner's countries on the phone (daily check), and the camera kept in step with them. */
+    private val speedcamDir = java.io.File(app.filesDir, "speedcams")
+    private val speedcamStore = SpeedcamStore(speedcamDir)
+    private val speedcamHttp = OkHttpNetbus("DTT-A800S-app/${BuildConfig.VERSION_NAME}")
+    val speedcams = WorldSpeedcams(
+        NetbusRefresher(speedcamHttp, speedcamStore),
+        CountryLists(speedcamHttp, java.io.File(speedcamDir, "countries"), CountryLists.base(BuildConfig.UPDATE_REPO)),
+        java.io.File(speedcamDir, "world"), region = { WorldSpeedcams.region(app) }, scope,
+    )
+    val speedcamPush = SpeedcamPush(repository, connection, speedcams, CarriedVoices(app.assets, CarriedVoices.SPEEDCAM), speedcamStore, scope, appLanguage = { VoiceSync.appLanguage(app) })
+
+    /** GitHub for updates and the navigation add-on; the simulated build asks a simulated one ([FakeReleases]). */
+    private val updateHttp = if (simulated) FakeReleases(BuildConfig.UPDATE_REPO) else OkHttpUpdateHttp("DTT-A800S-app/${BuildConfig.VERSION_NAME}")
+
+    /**
+     * Navigation: the map packs on this phone (searched and routed on by dtt-core), the one being
+     * sent to the camera, and the owner's places, which stay in this phone's files that are never backed up.
+     */
+    val mapPacks: dtt.a800s.camera.nav.MapPacks = dtt.a800s.core.CoreMapPacks()
+    val maps = dtt.a800s.nav.MapLibrary(
+        java.io.File(app.filesDir, "maps"), mapPacks,
+        // A map is a large file: an hour, where the lists have three minutes.
+        OkHttpNetbus("DTT-A800S-app/${BuildConfig.VERSION_NAME}", callTimeoutMin = 60), dtt.a800s.nav.MapLibrary.base(BuildConfig.UPDATE_REPO),
+    )
+    val mapSender = dtt.a800s.nav.MapSender(repository, connection, scope)
+    /** Navigation on the camera itself: an add-on this app installs on wish. */
+    val navAddon: dtt.a800s.nav.NavAddon = dtt.a800s.nav.NavAddon(
+        updateHttp, BuildConfig.UPDATE_REPO, java.io.File(app.filesDir, "nav-addon"), repository, connection, scope,
+        updateUnderWay = { updates.sendingToCamera },
+    )
+    val places = dtt.a800s.nav.PlacesStore(java.io.File(app.noBackupFilesDir, "places.json"))
+
+    /** A place another app handed over as a `geo:` link, until Navigation took it; in memory only. */
+    val navAsked = MutableStateFlow<dtt.a800s.camera.logic.GeoLink?>(null)
 
     val trips = TripsRepository(repository, connection, scope, fakeCamera?.data?.places ?: emptyList())
 
@@ -146,8 +199,8 @@ class AppContainer(context: Context) {
     val appSide = AndroidAppSide(app)
     val updateNotifications = UpdateNotifications(app)
     private val updateDir = java.io.File(app.filesDir, "updates")
-    val updates = Updates(
-        http = if (simulated) FakeReleases(BuildConfig.UPDATE_REPO) else OkHttpUpdateHttp("DTT-A800S-app/${BuildConfig.VERSION_NAME}"),
+    val updates: Updates = Updates(
+        http = updateHttp,
         store = FileUpdateStore(java.io.File(updateDir, "state.json")),
         dir = updateDir,
         appSide = appSide,
@@ -155,6 +208,7 @@ class AppContainer(context: Context) {
         session = connectionManager,
         linkProgress = linkProgress,
         clipDownloads = transfers.runner.active,
+        addonBusy = navAddon.state.map { it.step != null },
         notifier = updateNotifications,
         netInfo = { AndroidAppSide.netInfo(app) },
         scope = scope,

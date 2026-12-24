@@ -27,6 +27,8 @@ import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Offline
 import dtt.a800s.connection.OfflineNote
+import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trn
 import dtt.a800s.ui.common.BigButton
 import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.common.Format
@@ -115,7 +117,7 @@ class PlacePickViewModel(
                     repo.trips()
                     _ui.update { it.copy(known = repo.known(), loading = false) }
                 } catch (e: CameraApiException) {
-                    _ui.update { it.copy(loading = false, error = "Couldn't read the camera's GPS logs (${e.code})") }
+                    _ui.update { it.copy(loading = false, error = tr("Couldn't read the camera's GPS logs ({0})", e.code)) }
                 }
             }
         }
@@ -173,12 +175,12 @@ fun PlacePickScreen(vm: PlacePickViewModel, onBack: () -> Unit) {
         )
     }
     MapSheetScreen(
-        title = "Clips near a place",
+        title = tr("Clips near a place"),
         onBack = onBack,
         mapFraction = 0.7f,
         map = { modifier, fit, attribution ->
             TrackMap(
-                map, "Map of ${ui.known?.trips?.size ?: 0} drives. Tap a place to find the clips recorded near it", modifier, fitPadding = fit, attributionPadding = attribution,
+                map, trn(ui.known?.trips?.size ?: 0, "Map of {0} drive. Tap a place to find the clips recorded near it", "Map of {0} drives. Tap a place to find the clips recorded near it"), modifier, fitPadding = fit, attributionPadding = attribution,
                 area = ui.place?.let { MapArea(it.lat, it.lon, it.radiusM.toDouble()) },
                 onTap = { lat, lon, mPerDp -> if (ui.hasFixes) haptics.perform(HapticEvent.Tick); vm.tap(lat, lon, mPerDp) },
             )
@@ -187,19 +189,19 @@ fun PlacePickScreen(vm: PlacePickViewModel, onBack: () -> Unit) {
         val s = MaterialTheme.colorScheme
         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             when {
-                !ui.hasFixes && ui.offline != null -> OfflineCard(ui.offline!!, extra = "Your drives are read from the camera's GPS logs.")
+                !ui.hasFixes && ui.offline != null -> OfflineCard(ui.offline!!, extra = tr("Your drives are read from the camera's GPS logs."))
                 !ui.hasFixes && ui.loading -> {
-                    Txt("Reading your drives from the camera…", style = BoardText.body, color = s.onSurfaceVariant)
+                    Txt(tr("Reading your drives from the camera…"), style = BoardText.body, color = s.onSurfaceVariant)
                     LinearWavyProgressIndicator(Modifier.fillMaxWidth())
                 }
-                !ui.hasFixes -> Txt(ui.error ?: "The camera has no GPS positions yet.", style = BoardText.body, color = if (ui.error != null) s.error else s.onSurfaceVariant)
+                !ui.hasFixes -> Txt(ui.error ?: tr("The camera has no GPS positions yet."), style = BoardText.body, color = if (ui.error != null) s.error else s.onSurfaceVariant)
                 else -> {
                     Txt(placeText(ui), style = BoardText.body, color = s.onSurfaceVariant)
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PlacePickViewModel.RADII.forEach { r -> FilterPill(Format.radius(r), ui.radiusM == r) { vm.setRadius(r) } }
                     }
                     val n = ui.clips ?: 0
-                    BigButton(if (n == 1) "Show 1 clip" else if (n > 1) "Show $n clips" else "Show clips", { vm.show(); onBack() }, enabled = n > 0)
+                    BigButton(if (n > 0) trn(n, "Show {0} clip", "Show {0} clips") else tr("Show clips"), { vm.show(); onBack() }, enabled = n > 0)
                 }
             }
         }
@@ -207,11 +209,10 @@ fun PlacePickScreen(vm: PlacePickViewModel, onBack: () -> Unit) {
 }
 
 internal fun placeText(ui: PlacePickUi): String {
-    if (ui.place == null) return "Tap the map to pick a place. Lines are your drives, small rings are where the car stood."
-    val n = ui.clips ?: return "Looking…"
-    val around = "within ${Format.radius(ui.radiusM)}"
-    return when (n) {
-        0 -> "No clips $around. Try a place on a line or a ring."
-        else -> (if (n == 1) "1 clip" else "$n clips") + " $around, on " + if (ui.days == 1) "1 day." else "${ui.days} days."
-    }
+    if (ui.place == null) return tr("Tap the map to pick a place. Lines are your drives, small rings are where the car stood.")
+    val n = ui.clips ?: return tr("Looking…")
+    val radius = Format.radius(ui.radiusM)
+    if (n == 0) return tr("No clips within {0}. Try a place on a line or a ring.", radius)
+    // Two counts in one sentence: each has its own plural, so one of them comes as a text.
+    return trn(n, "{0} clip within {1}, on {2}.", "{0} clips within {1}, on {2}.", radius, trn(ui.days, "{0} day", "{0} days"))
 }

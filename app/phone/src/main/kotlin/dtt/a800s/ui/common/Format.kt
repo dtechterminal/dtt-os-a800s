@@ -1,5 +1,6 @@
 package dtt.a800s.ui.common
 
+import dtt.a800s.i18n.tr
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -40,12 +41,15 @@ object Format {
     fun time(t: Instant, zone: ZoneId = ZoneId.systemDefault()): String = time(LocalDateTime.ofInstant(t, zone))
 
     fun day(d: LocalDate, today: LocalDate = LocalDate.now()): String = when (d) {
-        today -> "Today"
-        today.minusDays(1) -> "Yesterday"
+        today -> tr("Today")
+        today.minusDays(1) -> tr("Yesterday")
         else -> d.format(DateTimeFormatter.ofPattern("EEE d MMM", Locale.getDefault()))
     }
 
     fun dayTime(t: LocalDateTime, today: LocalDate = LocalDate.now()): String = "${day(t.toLocalDate(), today)} ${time(t)}"
+
+    /** "Office → Home". The arrow points to the second name, which is on the left when the names are Persian. */
+    fun way(from: String, to: String): String = if (hasRightToLeft(from) || hasRightToLeft(to)) "$from ← $to" else "$from → $to"
 
     fun g(g: Double): String = String.format(Locale.getDefault(), "%.1f g", g)
 

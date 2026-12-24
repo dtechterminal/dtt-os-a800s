@@ -36,6 +36,7 @@ import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.ReaderException
 import com.google.zxing.common.HybridBinarizer
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.haptics.onClick
 import dtt.a800s.ui.haptics.rememberHaptics
 import java.util.concurrent.Executors
@@ -105,11 +106,11 @@ fun QrScanner(onText: (String) -> Unit, modifier: Modifier = Modifier, denied: @
             Column {
                 denied()
                 Button(onClick = rememberHaptics().onClick { permission.launch(Manifest.permission.CAMERA) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Text("Allow the camera")
+                    Text(tr("Allow the camera"))
                 }
             }
         } else {
-            Text("Waiting for camera permission…", style = MaterialTheme.typography.bodyMedium)
+            Text(tr("Waiting for camera permission…"), style = MaterialTheme.typography.bodyMedium)
         }
         return
     }

@@ -8,6 +8,8 @@ import dtt.a800s.connection.Notifications
 import dtt.a800s.diag.AppLog
 import dtt.a800s.diag.ExitReasons
 import dtt.a800s.diag.ProfilingTriggers
+import dtt.a800s.i18n.AppLanguage
+import dtt.a800s.i18n.SystemTexts
 import dtt.a800s.speedcam.NetbusWorker
 import dtt.a800s.update.UpdateWorker
 import dtt.a800s.widget.CameraWidget
@@ -26,18 +28,24 @@ class DttApp : Application() {
     override fun onCreate() {
         super.onCreate()
         AppLog.init(this, "app ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) ${BuildConfig.CAMERA_BACKEND}")
+        // Before the first text is made.
+        AppLanguage.apply(this)
         container = AppContainer(this)
         Notifications.createChannels(this)
         AndroidAutoTrigger(this).start()
         container.voice.start()
+        container.screenLanguages.start()
         container.speedcamPush.start()
         container.library.start()
+        container.settingsKeeper.start()
+        container.followRouteGuidance()
         NetbusWorker.schedule(this)
         // Updates (README "Updates"): the daily check, one after start when 6 h have passed, and
         // the camera package going to the camera whenever it is connected.
         container.updateNotifications.createChannel()
         container.updates.onNeedsNetwork = { net, allowMobile -> UpdateWorker.scheduleDownload(this, net, allowMobile) }
         container.updates.start()
+        container.navAddon.start()
         UpdateWorker.schedule(this, container.updates.record.value.lastCheckMs, System.currentTimeMillis())
         container.scope.launch { container.tidyAssociations() }
         // The chosen car (UI-6): forget it if its association was removed, else keep observing it.
@@ -67,7 +75,17 @@ class DttApp : Application() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        updateLanguage(newConfig)
         container.voice.languageChanged()
+        container.speedcamPush.languageChanged()
+    }
+
+    /** Takes over a change of language from [config], and makes again what is shown outside the activities. The link's notification and Android Auto follow [AppLanguage.shown]. */
+    fun updateLanguage(config: Configuration): Boolean {
+        if (!AppLanguage.apply(this, config)) return false
+        container.scope.launch { SystemTexts.refresh(this@DttApp) }
+        container.voice.languageChanged()
+        return true
     }
 
     override fun onTrimMemory(level: Int) {

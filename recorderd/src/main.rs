@@ -1108,13 +1108,14 @@ mod camera {
                     gps_socket.display()
                 );
             }
-            // 2 Hz is enough for the stamp, the drive log and the clock; Performance mode holds
-            // its own 10 Hz lease while it is in use, and every client then gets 10 Hz.
+            // 5 Hz: the stamp shows the speed of every fix, and at 2 Hz it was seen to lag behind
+            // the car (drive of 24 Dec 2026). The drive log keeps one fix a second. Performance mode
+            // holds its own 10 Hz lease while it is in use, and every client then gets 10 Hz.
             let hz = a
                 .value("--gps-hz")
                 .and_then(|s| s.parse().ok())
                 .filter(|h| [2, 5, 10].contains(h))
-                .unwrap_or(2);
+                .unwrap_or(5);
             Some(Box::new(devices::GpsSocket::new(
                 &gps_socket,
                 hz,

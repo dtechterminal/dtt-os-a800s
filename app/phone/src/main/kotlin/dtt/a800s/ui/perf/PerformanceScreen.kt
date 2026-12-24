@@ -35,6 +35,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.camera.perf.Perf
 import dtt.a800s.camera.perf.SpeedUnit
+import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trn
 import dtt.a800s.ui.common.Badge
 import dtt.a800s.ui.common.BlobIcon
 import dtt.a800s.ui.common.BlobShapes
@@ -77,7 +79,7 @@ fun PerformanceScreen(vm: PerformanceViewModel, nav: PerfNav) {
     LaunchedEffect(vm) { vm.messages.collect { snackbar.showSnackbar(it) } }
     HapticOutcomes(vm.outcomes)
     Box(Modifier.fillMaxSize()) {
-        SubScreen("Performance", nav.back) {
+        SubScreen(tr("Performance"), nav.back) {
             Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Dashboard(ui)
                 Controls(ui, vm, nav)
@@ -106,7 +108,7 @@ private fun Dashboard(ui: DashboardUi) {
         }
         val speed = PerfFormat.speedNumber(smp?.speedMps, ui.unit)
         Row(
-            Modifier.fillMaxWidth().semantics(mergeDescendants = true) { contentDescription = "Speed ${PerfFormat.speed(smp?.speedMps, ui.unit)}" },
+            Modifier.fillMaxWidth().semantics(mergeDescendants = true) { contentDescription = tr("Speed {0}", PerfFormat.speed(smp?.speedMps, ui.unit)) },
             verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Txt(speed, style = Dt.style(92f, 700, width = 120, lineHeight = 1f, tabular = true), color = s.onSurface)
@@ -115,16 +117,16 @@ private fun Dashboard(ui: DashboardUi) {
         Txt(ui.hint, BoardText.body, color = s.onSurfaceVariant)
         smp?.run?.let { r ->
             Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                Figure(PerfFormat.seconds(r.elapsedS), "Running", color = toneColor(ui.tone))
-                Figure(PerfFormat.distance(r.distanceM, ui.unit), "Distance")
+                Figure(PerfFormat.seconds(r.elapsedS), tr("Running"), color = toneColor(ui.tone))
+                Figure(PerfFormat.distance(r.distanceM, ui.unit), tr("Distance"))
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             GCircle(ui.gTrail, ui.peakG)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Figure(PerfFormat.speed(smp?.maxSpeedMps, ui.unit), "Max")
-                Figure(PerfFormat.speed(smp?.avgSpeedMps, ui.unit), "Average")
-                Figure(PerfFormat.g(ui.peakG.takeIf { it > 0 }), "Peak g")
+                Figure(PerfFormat.speed(smp?.maxSpeedMps, ui.unit), tr("Max"))
+                Figure(PerfFormat.speed(smp?.avgSpeedMps, ui.unit), tr("Average"))
+                Figure(PerfFormat.g(ui.peakG.takeIf { it > 0 }), tr("Peak g"))
             }
         }
     }
@@ -135,17 +137,17 @@ private fun Controls(ui: DashboardUi, vm: PerformanceViewModel, nav: PerfNav) {
     val can = ui.connected && ui.available && !ui.busy
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         BoardRow(
-            ui.testLabel, groupShape(0, 1), subtitle = "Test · tap to change",
+            ui.testLabel, groupShape(0, 1), subtitle = tr("Test · tap to change"),
             leading = { BlobIcon(BoardIcons.Timer, BlobShapes.Cookie, BlobTone.Primary) },
-            onClick = nav.tests, onClickLabel = "Choose a test", trailing = { Chevron() },
+            onClick = nav.tests, onClickLabel = tr("Choose a test"), trailing = { Chevron() },
         )
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             if (ui.armed) {
-                GroupButton("Cancel", BoardIcons.Close, vm::cancel, 0, 2, weight = 1.4f, primary = true, enabled = can)
+                GroupButton(tr("Cancel"), BoardIcons.Close, vm::cancel, 0, 2, weight = 1.4f, primary = true, enabled = can)
             } else {
-                GroupButton("Arm", BoardIcons.Target, vm::arm, 0, 2, weight = 1.4f, primary = true, enabled = can)
+                GroupButton(tr("Arm"), BoardIcons.Target, vm::arm, 0, 2, weight = 1.4f, primary = true, enabled = can)
             }
-            GroupButton("Reset", BoardIcons.History, vm::speedReset, 1, 2, enabled = can, contentDescription = "Reset max, average and trip")
+            GroupButton(tr("Reset"), BoardIcons.History, vm::speedReset, 1, 2, enabled = can, contentDescription = tr("Reset max, average and trip"))
         }
     }
 }
@@ -156,14 +158,14 @@ private fun LastResult(r: dtt.a800s.camera.perf.PerfResult, unit: SpeedUnit, ope
     val (qb, qf) = qualityColors(r.quality)
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(s.primaryContainer)
-            .clickable(role = Role.Button, onClickLabel = "Open the result", onClick = open).padding(16.dp),
+            .clickable(role = Role.Button, onClickLabel = tr("Open the result"), onClick = open).padding(16.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Txt(PerfFormat.title(r), BoardText.rowTitle, color = s.onPrimaryContainer)
             Txt(PerfFormat.headline(r), Dt.style(34f, 700, width = 118, lineHeight = 1f, tabular = true), color = s.onPrimaryContainer)
             val extra = listOfNotNull(
-                r.trapSpeedMps?.let { "Trap ${PerfFormat.speed(it, unit)}" },
+                r.trapSpeedMps?.let { tr("Trap {0}", PerfFormat.speed(it, unit)) },
                 r.distanceM?.takeIf { r.kind == Perf.DECEL }?.let { PerfFormat.distance(it, unit) },
                 slopeWords(r.slopePct),
             ).joinToString(" · ")
@@ -171,7 +173,7 @@ private fun LastResult(r: dtt.a800s.camera.perf.PerfResult, unit: SpeedUnit, ope
         }
         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Badge(PerfFormat.quality(r.quality), qb, qf)
-            Txt("Dismiss", BoardText.rowSub, color = s.onPrimaryContainer, modifier = Modifier.clickable(role = Role.Button, onClick = rememberHaptics().onClick(action = dismiss)).padding(4.dp))
+            Txt(tr("Dismiss"), BoardText.rowSub, color = s.onPrimaryContainer, modifier = Modifier.clickable(role = Role.Button, onClick = rememberHaptics().onClick(action = dismiss)).padding(4.dp))
         }
     }
 }
@@ -180,15 +182,15 @@ private fun LastResult(r: dtt.a800s.camera.perf.PerfResult, unit: SpeedUnit, ope
 private fun Sections(ui: DashboardUi, nav: PerfNav) {
     BoardGroup {
         BoardRow(
-            "Laps", groupShape(0, 3), subtitle = ui.state?.lap?.let { l -> if (l.state == "off") "Start/finish line and lap times" else "${l.laps} laps · best ${PerfFormat.lap(l.bestLapS)}" },
+            tr("Laps"), groupShape(0, 3), subtitle = ui.state?.lap?.let { l -> if (l.state == "off") tr("Start/finish line and lap times") else trn(l.laps, "{0} lap · best {1}", "{0} laps · best {1}", PerfFormat.lap(l.bestLapS)) },
             leading = { BlobIcon(BoardIcons.Route, BlobShapes.Clover, BlobTone.Tertiary) }, onClick = nav.laps, trailing = { Chevron() },
         )
         BoardRow(
-            "History", groupShape(1, 3), subtitle = "Results, graphs, sharing and export",
+            tr("History"), groupShape(1, 3), subtitle = tr("Results, graphs, sharing and export"),
             leading = { BlobIcon(BoardIcons.History, BlobShapes.Pent, BlobTone.Secondary) }, onClick = nav.history, trailing = { Chevron() },
         )
         BoardRow(
-            "Garage", groupShape(2, 3), subtitle = ui.vehicle?.let { "${it.name} · ${it.summary}" } ?: "Add your car for power estimates",
+            tr("Garage"), groupShape(2, 3), subtitle = ui.vehicle?.let { "${it.name} · ${it.summary}" } ?: tr("Add your car for power estimates"),
             leading = { BlobIcon(BoardIcons.Car, BlobShapes.Sunny, BlobTone.Primary) }, onClick = nav.garage, trailing = { Chevron() },
         )
     }
@@ -197,19 +199,19 @@ private fun Sections(ui: DashboardUi, nav: PerfNav) {
 @Composable
 private fun Settings(ui: DashboardUi, vm: PerformanceViewModel) {
     val s = MaterialTheme.colorScheme
-    BoardSection("Settings")
+    BoardSection(tr("Settings"))
     Segmented(SpeedUnit.entries, ui.unit, { it.label }, vm::setUnit)
     BoardGroup {
         BoardRow(
-            "Mirror for windscreen", groupShape(0, 2), subtitle = "Flip the dashboard to read its reflection",
+            tr("Mirror for windscreen"), groupShape(0, 2), subtitle = tr("Flip the dashboard to read its reflection"),
             toggled = ui.settings.hudMirror, onToggle = vm::setMirror, trailing = { BoardSwitch(ui.settings.hudMirror, null) },
         )
         var open by remember { mutableStateOf(false) }
         val haptics = rememberHaptics()
         val mode = ui.state?.gps?.mode
         BoardRow(
-            "Satellites", groupShape(1, 2), subtitle = PerformanceViewModel.GPS_MODES[mode] ?: mode ?: "–",
-            onClick = { open = true }, enabled = ui.connected && ui.available, onClickLabel = "Choose satellite systems",
+            tr("Satellites"), groupShape(1, 2), subtitle = PerformanceViewModel.GPS_MODES[mode] ?: mode ?: "–",
+            onClick = { open = true }, enabled = ui.connected && ui.available, onClickLabel = tr("Choose satellite systems"),
             trailing = {
                 Box {
                     Chevron()

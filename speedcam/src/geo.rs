@@ -39,6 +39,11 @@ pub fn angle_diff(a: f64, b: f64) -> f64 {
     if d > 180.0 { 360.0 - d } else { d }
 }
 
+/// Bearing `a` seen from bearing `b`: positive clockwise, -180 to 180.
+pub fn turn(a: f64, b: f64) -> f64 {
+    (a - b + 540.0).rem_euclid(360.0) - 180.0
+}
+
 /// Along-track (ahead positive) and cross-track (absolute) parts of a distance `d` at
 /// `delta` degrees off the course.
 pub fn along_cross(d: f64, delta_deg: f64) -> (f64, f64) {
@@ -63,6 +68,7 @@ mod tests {
         assert_eq!(angle_diff(350.0, 10.0), 20.0);
         assert_eq!(angle_diff(10.0, 190.0), 180.0);
         assert_eq!(norm360(-30.0), 330.0);
+        assert_eq!((turn(10.0, 350.0), turn(350.0, 10.0)), (20.0, -20.0));
         let (a, c) = along_cross(100.0, 30.0);
         assert!((a - 86.6).abs() < 0.1 && (c - 50.0).abs() < 1e-9);
     }

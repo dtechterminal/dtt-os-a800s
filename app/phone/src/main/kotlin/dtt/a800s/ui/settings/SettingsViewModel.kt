@@ -2,8 +2,8 @@ package dtt.a800s.ui.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import dtt.a800s.camera.ApplyMode
 import dtt.a800s.camera.ActionResult
+import dtt.a800s.camera.ApplyMode
 import dtt.a800s.camera.CameraAction
 import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraRepository
@@ -15,28 +15,33 @@ import dtt.a800s.camera.logic.OnTheVideo
 import dtt.a800s.camera.logic.PairingRules
 import dtt.a800s.connection.AssociationTarget
 import dtt.a800s.connection.CameraLink
-import dtt.a800s.connection.CdmAssociations
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.CarPresence
-import dtt.a800s.connection.NoCarPresence
+import dtt.a800s.connection.CdmAssociations
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.connection.LinkException
+import dtt.a800s.connection.NoCarPresence
 import dtt.a800s.connection.Offline
 import dtt.a800s.connection.OfflineNote
-import dtt.a800s.connection.LinkException
 import dtt.a800s.data.CarDevice
 import dtt.a800s.data.PairedCamera
 import dtt.a800s.data.PairingStore
 import dtt.a800s.data.Prefs
+import dtt.a800s.data.ScreenLanguages
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trError
 import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.pair.PendingAssociationUi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -64,16 +69,16 @@ sealed interface ResetStep {
 data class ActionQuestion(val title: String, val text: String, val button: String, val gateReason: String?) {
     companion object {
         fun of(a: CameraAction): ActionQuestion? = when (a) {
-            CameraAction.REBOOT -> ActionQuestion("Restart the camera?", "It stops recording until it is back, about a minute.", "Restart", null)
+            CameraAction.REBOOT -> ActionQuestion(tr("Restart the camera?"), tr("It stops recording until it is back, about a minute."), tr("Restart"), null)
             CameraAction.FORMAT_SD -> ActionQuestion(
-                "Format the card?",
-                "Everything on the card is erased: every clip, also locked ones, and any other files. The camera sets the card up again as DTTOS and goes on recording.",
-                "Format", "Format the camera's card",
+                tr("Format the card?"),
+                tr("Everything on the card is erased: every clip, also locked ones, and any other files. The camera sets the card up again as DTTOS and goes on recording."),
+                tr("Format"), tr("Format the camera's card"),
             )
             CameraAction.FACTORY_RESET -> ActionQuestion(
-                "Reset the camera?",
-                "Settings, pairings and the home Wi-Fi are erased, and the camera's Wi-Fi password changes. Every phone must pair again, this one too. Clips stay on the card.",
-                "Reset", "Reset the camera",
+                tr("Reset the camera?"),
+                tr("Settings, pairings and the home Wi-Fi are erased, and the camera's Wi-Fi password changes. Every phone must pair again, this one too. Clips stay on the card."),
+                tr("Reset"), tr("Reset the camera"),
             )
             CameraAction.RECORD_START, CameraAction.RECORD_STOP, CameraAction.PHOTO -> null
         }
@@ -121,6 +126,8 @@ class SettingsViewModel(
     private val forgetClips: () -> Unit = {},
     /** The camera's settings as last read or changed, shared by the pages of Settings: each has its own view model and shows them at once. */
     private val docs: MutableStateFlow<SettingsDoc?> = MutableStateFlow(null),
+    /** Sends the camera the language it is to show, before that is set. */
+    private val languages: ScreenLanguages? = null,
 ) : ViewModel() {
     private val _ui = MutableStateFlow(SettingsUi(doc = docs.value, carChoiceSupported = carPresence.supported))
     val ui: StateFlow<SettingsUi> = _ui.asStateFlow()
@@ -135,7 +142,7 @@ class SettingsViewModel(
     init {
         viewModelScope.launch { docs.collect { d -> _ui.update { it.copy(doc = d?.let { now -> it.keepPending(now) }) } } }
         viewModelScope.launch {
-            session.connection.collect { c ->
+            session.connection.collectLatest { c ->
                 _ui.update { it.copy(connected = c is ConnectionState.Connected, offline = Offline.note(c)) }
                 if (c is ConnectionState.Connected) load()
             }
@@ -147,12 +154,17 @@ class SettingsViewModel(
         }
     }
 
-    private suspend fun load() {
+    /** Reads the settings; a busy camera that does not answer in time is asked again before the user hears of it. */
+    private suspend fun load(again: Boolean = true) {
         try {
             val d = repo.settings()
             show { it.copy(doc = it.keepPending(d)) }
         } catch (e: CameraApiException) {
-            _ui.update { it.copy(message = "Couldn't read camera settings (${e.code})") }
+            if (again && e.code == ErrorCodes.NOT_CONNECTED) {
+                delay(READ_AGAIN_MS)
+                return load(again = false)
+            }
+            _ui.update { it.copy(message = tr("Couldn't read camera settings ({0})", e.code)) }
         }
     }
 
@@ -171,12 +183,15 @@ class SettingsViewModel(
         show { it.copy(doc = it.doc?.with(id, value), pending = it.pending + id) }
         viewModelScope.launch {
             try {
+                if (id == ScreenLanguages.SETTING) {
+                    languages?.prepare(value) { name -> _ui.update { it.copy(message = tr("Sending {0} to the camera…", name)) } }
+                }
                 val applied = repo.updateSettings(mapOf(id to value))
                 val nextStart = OnTheVideo.appliesAtNextStart(id, applied[id]) || applied.values.any { it == ApplyMode.RESTART }
                 _ui.update { it.copy(pending = it.pending - id, message = if (nextStart) OnTheVideo.NEXT_START else null) }
             } catch (e: CameraApiException) {
                 // Only this setting goes back: others may have been changed meanwhile.
-                show { it.copy(doc = it.doc?.with(id, before[id]), pending = it.pending - id, message = e.message ?: "Not saved (${e.code})") }
+                show { it.copy(doc = it.doc?.with(id, before[id]), pending = it.pending - id, message = ScreenLanguages.problem(e) ?: e.message?.let(::trError) ?: tr("Not saved ({0})", e.code)) }
                 _outcomes.tryEmit(HapticEvent.Error)
                 return@launch
             }
@@ -198,10 +213,10 @@ class SettingsViewModel(
         viewModelScope.launch {
             try {
                 repo.action(a)
-                _ui.update { it.copy(message = "Sent: ${a.wire.replace('_', ' ')}") }
+                _ui.update { it.copy(message = sentText(a)) }
                 _outcomes.tryEmit(HapticEvent.Success)
             } catch (e: CameraApiException) {
-                _ui.update { it.copy(message = "Failed (${e.code})") }
+                _ui.update { it.copy(message = tr("Failed ({0})", e.code)) }
                 _outcomes.tryEmit(HapticEvent.Error)
             }
         }
@@ -216,7 +231,7 @@ class SettingsViewModel(
     private fun factoryReset() {
         if (_ui.value.reset == ResetStep.Working) return
         if (session.connection.value !is ConnectionState.Connected) {
-            _ui.update { it.copy(message = "The camera isn't connected, so it wasn't reset.") }
+            _ui.update { it.copy(message = tr("The camera isn't connected, so it wasn't reset.")) }
             _outcomes.tryEmit(HapticEvent.Error)
             return
         }
@@ -226,8 +241,8 @@ class SettingsViewModel(
                 repo.action(CameraAction.FACTORY_RESET)
             } catch (e: CameraApiException) {
                 if (e.httpStatus != 0) {
-                    val why = if (e.code == ErrorCodes.PAIRING_MODE) "It is pairing a phone. Try again in a moment." else "(${e.code})"
-                    _ui.update { it.copy(reset = ResetStep.Idle, message = "The camera wasn't reset. $why") }
+                    val message = if (e.code == ErrorCodes.PAIRING_MODE) tr("The camera wasn't reset. It is pairing a phone. Try again in a moment.") else tr("The camera wasn't reset. ({0})", e.code)
+                    _ui.update { it.copy(reset = ResetStep.Idle, message = message) }
                     _outcomes.tryEmit(HapticEvent.Error)
                     return@launch
                 }
@@ -267,23 +282,23 @@ class SettingsViewModel(
         _ui.update { it.copy(unpair = UnpairStep.Working) }
         viewModelScope.launch {
             val problem = if (session.connection.value !is ConnectionState.Connected) {
-                "The camera isn't connected, so it can't be told to forget this phone."
+                tr("The camera isn't connected, so it can't be told to forget this phone.")
             } else {
                 try {
                     repo.unpair()
                     null
                 } catch (e: CameraApiException) {
                     when (e.code) {
-                        ErrorCodes.NOT_CONNECTED -> "Couldn't reach the camera."
-                        ErrorCodes.PAIRING_MODE -> "The camera is pairing another phone. Try again in a moment."
-                        else -> "The camera didn't unpair this phone (${e.code})."
+                        ErrorCodes.NOT_CONNECTED -> tr("Couldn't reach the camera.")
+                        ErrorCodes.PAIRING_MODE -> tr("The camera is pairing another phone. Try again in a moment.")
+                        else -> tr("The camera didn't unpair this phone ({0}).", e.code)
                     }
                 }
             }
             _outcomes.tryEmit(if (problem == null) HapticEvent.Success else HapticEvent.Error)
             if (problem == null) {
                 forgetOnPhone()
-                _ui.update { it.copy(unpair = UnpairStep.Idle, message = "Unpaired. The camera no longer accepts this phone.") }
+                _ui.update { it.copy(unpair = UnpairStep.Idle, message = tr("Unpaired. The camera no longer accepts this phone.")) }
             } else {
                 _ui.update { it.copy(unpair = UnpairStep.Failed(problem)) }
             }
@@ -327,19 +342,19 @@ class SettingsViewModel(
             val message = try {
                 val c = carPresence.choose(associationUi)
                 _outcomes.tryEmit(HapticEvent.Success)
-                "Done. The connection starts when ${c.name} connects."
+                tr("Done. The connection starts when {0} connects.", c.name)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: LinkException) {
                 if (e.reason != LinkException.Reason.CANCELLED) _outcomes.tryEmit(HapticEvent.Error)
                 when (e.reason) {
-                    LinkException.Reason.CANCELLED -> "No car chosen."
-                    LinkException.Reason.NOT_FOUND -> "No Bluetooth device found. Turn Bluetooth and the car on, then try again."
-                    else -> e.message ?: e.reason.name
+                    LinkException.Reason.CANCELLED -> tr("No car chosen.")
+                    LinkException.Reason.NOT_FOUND -> tr("No Bluetooth device found. Turn Bluetooth and the car on, then try again.")
+                    else -> e.message?.let(::trError) ?: e.reason.name
                 }
             } catch (e: Exception) {
                 _outcomes.tryEmit(HapticEvent.Error)
-                "Android couldn't ask (${e.message ?: e.javaClass.simpleName})."
+                tr("Android couldn't ask ({0}).", e.message ?: e.javaClass.simpleName)
             }
             _ui.update { it.copy(carChoosing = false, message = message) }
         }
@@ -349,7 +364,7 @@ class SettingsViewModel(
     fun removeCar() {
         val c = _ui.value.car ?: return
         carPresence.remove()
-        _ui.update { it.copy(message = "${c.name} removed. Any car's Bluetooth starts the connection again.") }
+        _ui.update { it.copy(message = tr("{0} removed. Any car's Bluetooth starts the connection again.", c.name)) }
     }
 
     /**
@@ -369,7 +384,7 @@ class SettingsViewModel(
                     current == null -> null // unpaired meanwhile
                     !PairingRules.bssidMatches(current.bssid, a.bssid) -> {
                         _outcomes.tryEmit(HapticEvent.Error)
-                        "Android chose a different network. Try again."
+                        tr("Android chose a different network. Try again.")
                     }
                     else -> {
                         val kept = current.withAssociation(a.id)
@@ -377,7 +392,7 @@ class SettingsViewModel(
                         session.reloadPairing()
                         CdmAssociations.stale(link.associations(), kept.associationId, kept.bssid).forEach(link::disassociate)
                         _outcomes.tryEmit(HapticEvent.Success)
-                        "Done. The car can now start the connection."
+                        tr("Done. The car can now start the connection.")
                     }
                 }
             } catch (e: CancellationException) {
@@ -385,13 +400,13 @@ class SettingsViewModel(
             } catch (e: LinkException) {
                 if (e.reason != LinkException.Reason.CANCELLED) _outcomes.tryEmit(HapticEvent.Error)
                 when (e.reason) {
-                    LinkException.Reason.CANCELLED -> "Not allowed. Try again when you're ready."
-                    LinkException.Reason.NOT_FOUND -> "Camera not found. Turn it on, stay near it and try again."
-                    else -> e.message ?: e.reason.name
+                    LinkException.Reason.CANCELLED -> tr("Not allowed. Try again when you're ready.")
+                    LinkException.Reason.NOT_FOUND -> tr("Camera not found. Turn it on, stay near it and try again.")
+                    else -> e.message?.let(::trError) ?: e.reason.name
                 }
             } catch (e: Exception) {
                 _outcomes.tryEmit(HapticEvent.Error)
-                "Android couldn't ask (${e.message ?: e.javaClass.simpleName})."
+                tr("Android couldn't ask ({0}).", e.message ?: e.javaClass.simpleName)
             }
             _ui.update { it.copy(carStartAsking = false, message = message, carStartMissing = carStartMissing(session.paired.value)) }
         }
@@ -403,15 +418,27 @@ class SettingsViewModel(
         /** How long the camera closing the connection may come after a reset's lost answer. */
         const val REVOKED_WAIT_MS = 5_000L
 
+        /** How long after an unanswered read of the settings the next one comes. */
+        const val READ_AGAIN_MS = 1_500L
+
+        private fun sentText(a: CameraAction): String = when (a) {
+            CameraAction.REBOOT -> tr("Sent: reboot")
+            CameraAction.FORMAT_SD -> tr("Sent: format sd")
+            CameraAction.FACTORY_RESET -> tr("Sent: factory reset")
+            CameraAction.RECORD_START -> tr("Sent: record start")
+            CameraAction.RECORD_STOP -> tr("Sent: record stop")
+            CameraAction.PHOTO -> tr("Sent: photo")
+        }
+
         /** What the pairing screen says after a reset: a new Wi-Fi password only when the camera said so. */
         fun resetNote(r: ActionResult): String = listOfNotNull(
             when (r.rotated) {
-                true -> "The camera was reset and its Wi-Fi password changed."
-                false -> "The camera was reset, but its Wi-Fi password did not change. To change it, choose Forget all on the camera first: Phone, More, Phones, All."
-                null -> "The camera didn't say whether its Wi-Fi password changed."
+                true -> tr("The camera was reset and its Wi-Fi password changed.")
+                false -> tr("The camera was reset, but its Wi-Fi password did not change. To change it, choose Forget all on the camera first: Phone, More, Phones, All.")
+                null -> tr("The camera didn't say whether its Wi-Fi password changed.")
             },
-            if (r.homeCleared == false) "Its home Wi-Fi may still be saved." else null,
-            "To pair again, choose Phone, then Pair on the camera.",
+            if (r.homeCleared == false) tr("Its home Wi-Fi may still be saved.") else null,
+            tr("To pair again, choose Phone, then Pair on the camera."),
         ).joinToString(" ")
     }
 }

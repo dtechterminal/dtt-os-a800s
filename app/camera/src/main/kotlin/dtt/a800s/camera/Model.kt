@@ -29,7 +29,13 @@ enum class Feature(val wire: String) {
     /** API §19: the redacted diagnostics bundle for problem reports (`GET /api/v1/diagnostics`). */
     DIAGNOSTICS("diagnostics"),
     /** Where the fragments of a recording lie (`GET /api/v1/index/{path}`), to play it while it downloads. */
-    CLIP_INDEX("clip_index");
+    CLIP_INDEX("clip_index"),
+    /** The owner's picture while the camera starts (`/api/v1/start-picture`). */
+    START_PICTURE("start_picture"),
+    /** The language pack of the camera's own screen (`/api/v1/screen/language`). */
+    SCREEN_LANGUAGE("screen_language"),
+    /** API §20: offline maps and a route on the camera's screen (`/api/v1/nav`). */
+    NAV("nav");
 
     companion object {
         fun parse(values: Iterable<String>): Set<Feature> =
@@ -430,7 +436,7 @@ data class FileQuery(
 
 data class FilePage(val items: List<Clip>, val nextCursor: String?)
 
-data class FilesSummary(val category: ClipCategory, val camera: CameraSide, val count: Int, val bytes: Long)
+data class FilesSummary(val category: ClipCategory, val camera: CameraSide, val count: Int, val bytes: Long, /** The low-resolution copies, not in [bytes]. */ val lowBytes: Long = 0)
 
 data class ApiError(val code: String, val message: String)
 
@@ -550,6 +556,16 @@ data class VoiceStatus(
     val maxBytes: Long = 1536L shl 10,
 )
 
+/** `GET /api/v1/start-picture` (API §10.7). [id]: the owner's picture ([dtt.a800s.camera.logic.StartPictureFile.id]); null: the DTT OS start screen. */
+data class StartPicture(val id: String?)
+
+/**
+ * `GET /api/v1/screen/language` (API §10.8): the pack that is on the camera, if any. [styles]: what
+ * a pack must be made for ([dtt.a800s.camera.logic.LanguagePackRef.styles]; null: any); [id]: that
+ * pack's; [missing]: how many of the camera's texts it does not have, which show in English.
+ */
+data class ScreenLanguage(val styles: String?, val language: String?, val id: String?, val missing: Int)
+
 /** One source of a speed-camera list, as the phone credits it (`dtt-speedcams` document, `sources`). */
 data class SpeedcamSource(
     val name: String,
@@ -649,5 +665,7 @@ data class UpdatePackage(
     val minCounter: Int? = null,
     /** The package already on the phone's storage: uploaded from here without another copy. */
     val file: java.io.File? = null,
+    /** An add-on (navigation): a camera takes it even when it cannot install updates over Wi-Fi. */
+    val addon: Boolean = false,
     val bytes: () -> java.io.InputStream,
 )

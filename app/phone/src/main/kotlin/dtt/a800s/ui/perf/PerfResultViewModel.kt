@@ -14,6 +14,7 @@ import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Offline
 import dtt.a800s.connection.OfflineNote
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.haptics.HapticEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -116,7 +117,7 @@ class PerfResultViewModel(
             state.update { it.copy(detail = d, loading = false, error = null) }
         } catch (e: CameraApiException) {
             AppLog.w("DttPerf", "result: ${e.message}")
-            state.update { it.copy(loading = false, error = if (e.code == "not_found") "This result is no longer on the camera." else PerfMath.errorText(e.code)) }
+            state.update { it.copy(loading = false, error = if (e.code == "not_found") tr("This result is no longer on the camera.") else PerfMath.errorText(e.code)) }
         }
     }
 
@@ -137,7 +138,7 @@ class PerfResultViewModel(
     /** Compares the running lap delta with lap [n] of this session (§17.5). */
     fun useAsReference(n: Int) = act {
         repo.lapReferenceSet(id, n)
-        _messages.tryEmit("Lap $n is now the reference")
+        _messages.tryEmit(tr("Lap {0} is now the reference", n))
     }
 
     private fun act(block: suspend () -> Unit) {

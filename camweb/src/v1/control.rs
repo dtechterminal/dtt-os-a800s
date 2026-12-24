@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 
 use super::http::{ApiError, HResult, invalid_value, json as json_resp, not_found, ok, parse_body};
 use super::store::{self, Prefs};
-use super::{V1, ctx_of, recorder, require_auth, speedcams, watermark};
+use super::{V1, ctx_of, nav, recorder, require_auth, speedcams, watermark};
 use crate::hotspot::{HotspotInfo, Reset};
 use crate::live::{LiveCtl, LiveError, SESSION_LIMIT, StopReason, WRITE_TIMEOUT, handle_live};
 use crate::logx::log;
@@ -228,6 +228,7 @@ pub fn settings_doc(s: &AppState) -> Result<Value, ApiError> {
             if web { "ON" } else { "OFF" }.into(),
         );
         speedcam_settings(s, &mut schema, &mut values);
+        nav_settings(s, &mut schema, &mut values);
         return Ok(json!({"schema": schema, "values": values}));
     }
     let dump = s
@@ -254,6 +255,7 @@ pub fn settings_doc(s: &AppState) -> Result<Value, ApiError> {
         on_off_str(watermark::is_on(&s.v1.cfg.data_dir)).into(),
     );
     speedcam_settings(s, &mut schema, &mut values);
+    nav_settings(s, &mut schema, &mut values);
     Ok(json!({"schema": schema, "values": values}))
 }
 
@@ -264,6 +266,31 @@ fn speedcam_settings(s: &AppState, schema: &mut Vec<Value>, values: &mut Map<Str
         for (id, v) in speedcams::values(&s.v1.speedcams.settings()) {
             values.insert(id.into(), v.into());
         }
+    }
+}
+
+/// The switch for route guidance (camweb's own, whichever recorder runs).
+fn nav_settings(s: &AppState, schema: &mut Vec<Value>, values: &mut Map<String, Value>) {
+    if s.v1.has("nav") {
+        schema.push(nav::schema());
+        values.insert(
+            nav::SETTING.into(),
+            on_off_str(nav::guidance_on(&s.v1)).into(),
+        );
+    }
+}
+
+/// Takes one of camweb's own switches out of a patch: `ON` or `OFF`, else a 400 for it all.
+fn take_switch(values: &mut Map<String, Value>, id: &str) -> Result<Option<bool>, ApiError> {
+    match values.remove(id) {
+        None => Ok(None),
+        Some(Value::String(v)) if v == "ON" || v == "OFF" => Ok(Some(v == "ON")),
+        Some(_) => Err(ApiError::new(
+            400,
+            "invalid_value",
+            "invalid settings; nothing was applied",
+        )
+        .details(json!({"errors": [{"id": id, "code": "invalid_value", "message": "ON or OFF"}]}))),
     }
 }
 
@@ -292,14 +319,11 @@ fn patch_recorderd(
     req: &Req,
     mut values: Map<String, Value>,
 ) -> HResult {
-    let web = values.remove(WEB_ON_HOME_WIFI);
-    let web = match web {
-        None => None,
-        Some(Value::String(v)) if v == "ON" || v == "OFF" => Some(v == "ON"),
-        Some(_) => {
-            return Err(ApiError::new(400, "invalid_value", "invalid settings; nothing was applied")
-                .details(json!({"errors": [{"id": WEB_ON_HOME_WIFI, "code": "invalid_value", "message": "ON or OFF"}]})));
-        }
+    let web = take_switch(&mut values, WEB_ON_HOME_WIFI)?;
+    let guidance = if s.v1.has("nav") {
+        take_switch(&mut values, nav::SETTING)?
+    } else {
+        None
     };
     // Speed-camera settings stay with camweb (speedcamd reads them): checked before anything
     // goes to recorderd, applied after it took its part. The camera screen's go to the shell:
@@ -373,6 +397,11 @@ fn patch_recorderd(
         s.v1.save_prefs();
         applied.insert(WEB_ON_HOME_WIFI.into(), "live".into());
     }
+    if let Some(on) = guidance {
+        nav::set_guidance(&s.v1, on)
+            .map_err(|e| super::http::internal(format!("route guidance: {e}")))?;
+        applied.insert(nav::SETTING.into(), "live".into());
+    }
     s.v1.screen.apply(&screen_plan, &mut applied)?;
     ok(&json!({ "applied": applied }))
 }
@@ -410,13 +439,11 @@ pub fn patch_settings(s: &AppState, req: &Req) -> HResult {
             }
             continue;
         }
-        if id == WEB_ON_HOME_WIFI || id == watermark::SETTING {
+        let own = [WEB_ON_HOME_WIFI, watermark::SETTING, nav::SETTING]
+            .into_iter()
+            .find(|k| *k == id && (*k != nav::SETTING || s.v1.has("nav")));
+        if let Some(id) = own {
             if val == "ON" || val == "OFF" {
-                let id = if id == WEB_ON_HOME_WIFI {
-                    WEB_ON_HOME_WIFI
-                } else {
-                    watermark::SETTING
-                };
                 plan.push((id, val.to_owned()));
             } else {
                 errors.push(json!({"id": id, "code": "invalid_value", "message": "ON or OFF"}));
@@ -467,6 +494,9 @@ pub fn patch_settings(s: &AppState, req: &Req) -> HResult {
         if id == WEB_ON_HOME_WIFI {
             s.v1.lock().prefs.web_on_home_wifi = val == "ON";
             s.v1.save_prefs();
+        } else if id == nav::SETTING {
+            nav::set_guidance(&s.v1, val == "ON")
+                .map_err(|e| super::http::internal(format!("route guidance: {e}")))?;
         } else if id == watermark::SETTING {
             watermark::set(&s.v1.cfg.data_dir, val == "ON").map_err(super::http::internal)?;
             applied.insert(id.into(), "restart".into());
@@ -613,6 +643,9 @@ pub fn factory_reset(v1: &V1, caller: &str) -> Value {
         log(&format!("factory reset: {e}"));
     }
     super::voice::factory_reset(v1);
+    super::startpic::factory_reset(v1);
+    super::language::factory_reset(v1);
+    super::nav::factory_reset(v1);
     v1.speedcams.erase();
     let identity = store::load_identity(&v1.store)
         .inspect_err(|e| log(&format!("factory reset: new identity: {e}")))

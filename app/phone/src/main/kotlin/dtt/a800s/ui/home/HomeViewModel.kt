@@ -9,11 +9,13 @@ import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.CameraState
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
+import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.FileQuery
 import dtt.a800s.camera.logic.KnownSettings
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.library.ThumbnailCache
 import dtt.a800s.ui.trips.TripsRepository
@@ -38,6 +40,8 @@ data class HomeUi(
     val cameraName: String = "A800S",
     val state: CameraState? = null,
     val features: Set<Feature> = emptySet(),
+    /** Route guidance is switched on, so Navigation has its tile. */
+    val guidance: Boolean = false,
     val recentEvents: List<Clip> = emptyList(),
     /** Camera or app update to show (README "Updates"). */
     val update: HomeUpdateCard? = null,
@@ -56,6 +60,7 @@ class HomeViewModel(
     val thumbs: ThumbnailCache? = null,
     /** Waits until the Library's lists and pictures are in; false: the link went first ([dtt.a800s.ui.library.LibraryStore.quiet]). */
     private val quiet: suspend () -> Boolean = { true },
+    routeGuidance: StateFlow<Boolean> = MutableStateFlow(false),
 ) : ViewModel() {
 
     val picture = PictureController(session, repo, viewModelScope, nowMs).also { it.start() }
@@ -72,9 +77,9 @@ class HomeViewModel(
 
     val ui: StateFlow<HomeUi> = combine(
         combine(session.connection, session.state, session.features) { c, s, f -> Triple(c, s, f) },
-        session.paired, extras, updateCard,
-    ) { (c, s, f), p, x, u ->
-        x.copy(connection = c, state = s, features = f, cameraName = p?.name ?: "A800S", update = u)
+        session.paired, extras, updateCard, routeGuidance,
+    ) { (c, s, f), p, x, u, g ->
+        x.copy(connection = c, state = s, features = f, guidance = g, cameraName = p?.name ?: "A800S", update = u)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, HomeUi())
 
     /** "Install now" on the Home card: the user's tap installs the camera update. */
@@ -87,15 +92,15 @@ class HomeViewModel(
         viewModelScope.launch {
             session.events.collect { e ->
                 when (e) {
-                    is CameraEvent.MomentMarked -> { _messages.tryEmit("Clip locked, front and rear"); refreshEvents() }
-                    is CameraEvent.GSensor -> { _messages.tryEmit("Impact saved"); refreshEvents() }
+                    is CameraEvent.MomentMarked -> { _messages.tryEmit(tr("Clip locked, front and rear")); refreshEvents() }
+                    is CameraEvent.GSensor -> { _messages.tryEmit(if (e.clipIds.isEmpty()) tr("Impact not saved: no space left for event clips") else tr("Impact saved")); refreshEvents() }
                     is CameraEvent.NotEvent -> refreshEvents()
                     else -> Unit
                 }
             }
         }
         viewModelScope.launch {
-            session.events.filterIsInstance<CameraEvent.ClipSaved>().collect { if (it.category == "Photo") _messages.tryEmit("Photo saved") }
+            session.events.filterIsInstance<CameraEvent.ClipSaved>().collect { if (it.category == "Photo") _messages.tryEmit(tr("Photo saved")) }
         }
     }
 
@@ -125,25 +130,30 @@ class HomeViewModel(
 
     fun reconnect() = session.reconnect()
 
-    fun takePhoto() = act("Photo") { repo.action(CameraAction.PHOTO) }
+    fun takePhoto() = act({ tr("Photo failed: {0}", it) }) { repo.action(CameraAction.PHOTO) }
 
     /** Lock clip = Mark this moment (UI-8, API §9.1). */
-    fun lockClip() = act("Lock clip") {
+    fun lockClip() = act({ tr("Lock clip failed: {0}", it) }) {
         repo.markMoment()
-        _messages.tryEmit("Locking this moment…")
+        _messages.tryEmit(tr("Locking this moment…"))
     }
 
-    fun setMic(on: Boolean) = act("Mic", done = null) { KnownSettings.setAudio(repo, on) }
+    fun setMic(on: Boolean) = act({ tr("Mic failed: {0}", it) }, done = null) { KnownSettings.setAudio(repo, on) }
 
-    /** [done]: null where the touch itself said it all (a switch). */
-    private fun act(what: String, done: HapticEvent? = HapticEvent.Success, block: suspend () -> Unit) {
+    /** [failed]: the message for an error code. [done]: null where the touch itself said it all (a switch). */
+    private fun act(failed: (String) -> String, done: HapticEvent? = HapticEvent.Success, block: suspend () -> Unit) {
         viewModelScope.launch {
             try {
                 block()
                 done?.let(_outcomes::tryEmit)
             } catch (e: CameraApiException) {
+                if (e.code == ErrorCodes.EVENT_SPACE_FULL) {
+                    _messages.tryEmit(tr("Not kept: no space left for event clips"))
+                    _outcomes.tryEmit(HapticEvent.Error)
+                    return@launch
+                }
                 _outcomes.tryEmit(HapticEvent.Error)
-                _messages.tryEmit("$what failed: ${e.code}")
+                _messages.tryEmit(failed(e.code))
             }
         }
     }

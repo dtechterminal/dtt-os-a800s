@@ -17,6 +17,7 @@ import dtt.a800s.car.RearViewPolicy
 import dtt.a800s.car.watched
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.tr
 import dtt.a800s.live.LiveFrameSink
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Offline
@@ -44,6 +45,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import dtt.a800s.camera.Feature
+import dtt.a800s.i18n.tr
 import dtt.a800s.live.DecodeMode
 import dtt.a800s.live.PhoneHeatReading
 import dtt.a800s.live.PhoneLiveMode
@@ -327,18 +329,18 @@ class LiveViewModel(
 
     private companion object {
         const val TAG = "DttLive"
-        const val PHONE_PAUSED_NOTE = "Phone is too hot · live view paused"
-        const val HOT_NOTE = "Live view is off while the camera is hot"
+        val PHONE_PAUSED_NOTE get() = tr("Phone is too hot · live view paused")
+        val HOT_NOTE get() = tr("Live view is off while the camera is hot")
     }
 
     private fun other(s: CameraSide) = if (s == CameraSide.FRONT) CameraSide.REAR else CameraSide.FRONT
 
     /** The car's words ([RearViewPolicy]) are for the car's screen; these say it on the phone. */
     private fun noteFor(code: String?, carsNote: String) = when (code) {
-        ErrorCodes.TOO_MANY_VIEWERS -> "Two viewers are already watching live (Android Auto counts)"
-        ErrorCodes.CAMERA_UNAVAILABLE -> "That camera isn't connected"
-        ErrorCodes.REVOKED, ErrorCodes.UNKNOWN_KEY, ErrorCodes.AUTH_REQUIRED, "session_expired" -> "This phone was unpaired from the camera"
-        ErrorCodes.NOT_CONNECTED -> "Lost the connection to the camera · reconnecting"
+        ErrorCodes.TOO_MANY_VIEWERS -> tr("Two viewers are already watching live (Android Auto counts)")
+        ErrorCodes.CAMERA_UNAVAILABLE -> tr("That camera isn't connected")
+        ErrorCodes.REVOKED, ErrorCodes.UNKNOWN_KEY, ErrorCodes.AUTH_REQUIRED, "session_expired" -> tr("This phone was unpaired from the camera")
+        ErrorCodes.NOT_CONNECTED -> tr("Lost the connection to the camera · reconnecting")
         else -> carsNote
     }
 
@@ -351,24 +353,29 @@ class LiveViewModel(
         side.value = other(side.value)
     }
 
-    fun takePhoto() = act("Photo") { repo.action(CameraAction.PHOTO); _messages.tryEmit("Photo saved") }
-    fun lockClip() = act("Lock clip") { repo.markMoment(); _messages.tryEmit("Locking this moment…") }
-    fun setMic(on: Boolean) = act("Mic", done = null) { KnownSettings.setAudio(repo, on) }
+    fun takePhoto() = act({ tr("Photo failed: {0}", it) }) { repo.action(CameraAction.PHOTO); _messages.tryEmit(tr("Photo saved")) }
+    fun lockClip() = act({ tr("Lock clip failed: {0}", it) }) { repo.markMoment(); _messages.tryEmit(tr("Locking this moment…")) }
+    fun setMic(on: Boolean) = act({ tr("Mic failed: {0}", it) }, done = null) { KnownSettings.setAudio(repo, on) }
 
     /** Start or stop recording (both cameras together, D18). */
-    fun setRecording(on: Boolean) = act(if (on) "Start recording" else "Stop recording") {
+    fun setRecording(on: Boolean) = act({ if (on) tr("Start recording failed: {0}", it) else tr("Stop recording failed: {0}", it) }) {
         repo.action(if (on) CameraAction.RECORD_START else CameraAction.RECORD_STOP)
     }
 
-    /** [done]: null where the touch itself said it all (a switch). */
-    private fun act(what: String, done: HapticEvent? = HapticEvent.Success, block: suspend () -> Unit) {
+    /** [failed]: the message for an error code. [done]: null where the touch itself said it all (a switch). */
+    private fun act(failed: (String) -> String, done: HapticEvent? = HapticEvent.Success, block: suspend () -> Unit) {
         viewModelScope.launch {
             try {
                 block()
                 done?.let(_outcomes::tryEmit)
             } catch (e: CameraApiException) {
+                if (e.code == ErrorCodes.EVENT_SPACE_FULL) {
+                    _messages.tryEmit(tr("Not kept: no space left for event clips"))
+                    _outcomes.tryEmit(HapticEvent.Error)
+                    return@launch
+                }
                 _outcomes.tryEmit(HapticEvent.Error)
-                _messages.tryEmit("$what failed: ${e.code}")
+                _messages.tryEmit(failed(e.code))
             }
         }
     }

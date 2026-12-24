@@ -13,39 +13,42 @@ import dtt.a800s.DttApp
 import dtt.a800s.MainActivity
 import dtt.a800s.R
 import dtt.a800s.connection.CameraConnectionService
+import dtt.a800s.i18n.tr
 
 /** The words of the update notifications (pure, unit-tested). */
 object UpdateWords {
-    const val RESTART_NOTE = "Installing restarts the camera: about a minute without recording."
-    const val SERVICE_NOTE = "Installing restarts the camera's services: a few seconds without recording."
+    val RESTART_NOTE: String get() = tr("Installing restarts the camera: about a minute without recording.")
+    val SERVICE_NOTE: String get() = tr("Installing restarts the camera's services: a few seconds without recording.")
 
     fun installNote(scope: String) = if (scope == "service") SERVICE_NOTE else RESTART_NOTE
 
-    fun cameraReadyTitle(version: String) = "Camera update ready: DTT Dashcam $version"
+    fun cameraReadyTitle(version: String) = tr("Camera update ready: DTT Dashcam {0}", version)
 
     /** Title and text for a finished camera install. */
     fun cameraResult(job: CameraJob): Pair<String, String> = when (job.stage) {
-        CameraJob.Stage.DONE -> "Camera updated" to "The camera runs DTT Dashcam ${job.release.version}."
-        CameraJob.Stage.ROLLED_BACK -> "Camera update rolled back" to
-            "DTT Dashcam ${job.release.version} didn't start properly, so the camera went back to ${job.fromVersion?.let { "DTT Dashcam $it" } ?: "the version it had"}. It keeps recording."
-        else -> "Camera update failed" to (cameraFailure(job.code) + " (${job.code ?: "unknown"})")
+        CameraJob.Stage.DONE -> tr("Camera updated") to tr("The camera runs DTT Dashcam {0}.", job.release.version)
+        CameraJob.Stage.ROLLED_BACK -> tr("Camera update rolled back") to (
+            job.fromVersion?.let { tr("DTT Dashcam {0} didn't start properly, so the camera went back to DTT Dashcam {1}. It keeps recording.", job.release.version, it) }
+                ?: tr("DTT Dashcam {0} didn't start properly, so the camera went back to the version it had. It keeps recording.", job.release.version)
+            )
+        else -> tr("Camera update failed") to (cameraFailure(job.code) + " (${job.code ?: "unknown"})")
     }
 
     fun cameraFailure(code: String?): String = when (code) {
-        "bad_signature" -> "The package isn't signed with the DTT release key"
-        "bad_hash" -> "The package arrived damaged"
-        "rollback" -> "The camera already runs this version or a newer one"
-        "wrong_product" -> "The package is for a different camera"
-        "no_space" -> "The camera has no room for it"
-        "busy" -> "The camera is still confirming an earlier update"
-        "updater_unavailable" -> "The camera's updater didn't answer"
-        "unhealthy" -> "The new version didn't come up; the camera kept the old one"
-        "not_installed" -> "The camera came back on its old version"
-        else -> "The camera couldn't install it"
+        "bad_signature" -> tr("The package isn't signed with the DTT release key")
+        "bad_hash" -> tr("The package arrived damaged")
+        "rollback" -> tr("The camera already runs this version or a newer one")
+        "wrong_product" -> tr("The package is for a different camera")
+        "no_space" -> tr("The camera has no room for it")
+        "busy" -> tr("The camera is still confirming an earlier update")
+        "updater_unavailable" -> tr("The camera's updater didn't answer")
+        "unhealthy" -> tr("The new version didn't come up; the camera kept the old one")
+        "not_installed" -> tr("The camera came back on its old version")
+        else -> tr("The camera couldn't install it")
     }
 
     fun tooOld(current: Int, min: Int) =
-        "This camera's software (counter $current) is too old for this update, which needs counter $min or later. Update the camera another way first: the SD-card update set from the DTT site."
+        tr("This camera's software (counter {0}) is too old for this update, which needs counter {1} or later. Update the camera another way first: the SD-card update set from the DTT site.", current, min)
 }
 
 /**
@@ -57,8 +60,8 @@ class UpdateNotifications(private val context: Context) : UpdateNotifier {
 
     fun createChannel() {
         context.getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, context.getString(R.string.channel_updates), NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = context.getString(R.string.channel_updates_desc)
+            NotificationChannel(CHANNEL, tr("Software updates"), NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = tr("New versions of this app and of the camera's software, and when the camera's update is ready to install.")
             },
         )
     }
@@ -82,7 +85,7 @@ class UpdateNotifications(private val context: Context) : UpdateNotifier {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         // It restarts the camera: from the lock screen Android asks for the unlock first (12+).
-        val installNow = NotificationCompat.Action.Builder(R.drawable.ic_stat_camera, context.getString(R.string.install_now), install)
+        val installNow = NotificationCompat.Action.Builder(R.drawable.ic_stat_camera, tr("Install now"), install)
             .setAuthenticationRequired(true).build()
         post(
             ID_CAMERA,
@@ -105,28 +108,32 @@ class UpdateNotifications(private val context: Context) : UpdateNotifier {
 
     override fun appNeedsPermission() {
         val settings = PendingIntent.getActivity(context, ID_APP, AndroidAppSide.unknownSourcesIntent(context), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val text = "Allow \"Install unknown apps\" for this app so it can install its own updates."
-        post(ID_APP, builder().setContentTitle("App update downloaded").setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text)).setContentIntent(settings).build())
+        val text = tr("Allow \"Install unknown apps\" for this app so it can install its own updates.")
+        post(ID_APP, builder().setContentTitle(tr("App update downloaded")).setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text)).setContentIntent(settings).build())
     }
 
     override fun appNeedsUser(label: String, versionName: String, confirm: Any?) {
         val target = (confirm as? Intent)?.let {
             PendingIntent.getActivity(context, ID_APP, it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         } ?: openUpdate(ID_APP)
-        post(ID_APP, builder().setContentTitle("Update $label to $versionName").setContentText("Tap to finish installing.").setContentIntent(target).build())
+        post(ID_APP, builder().setContentTitle(tr("Update {0} to {1}", label, versionName)).setContentText(tr("Tap to finish installing.")).setContentIntent(target).build())
     }
 
     override fun appFailed(label: String, detail: String) {
-        post(ID_APP, builder().setContentTitle("$label update not installed").setContentText(detail).setStyle(NotificationCompat.BigTextStyle().bigText(detail)).setContentIntent(openUpdate(ID_APP)).build())
+        post(ID_APP, builder().setContentTitle(tr("{0} update not installed", label)).setContentText(detail).setStyle(NotificationCompat.BigTextStyle().bigText(detail)).setContentIntent(openUpdate(ID_APP)).build())
     }
 
     override fun cancelApp() = nm.cancel(ID_APP)
 
     /** "App updated to x" (this app, after `MY_PACKAGE_REPLACED`; the live package, after its session). */
     fun appUpdated(packageName: String, versionName: String?) {
-        val label = if (packageName == context.packageName) "App" else "A800S live"
+        val own = packageName == context.packageName
+        val title = when {
+            versionName == null -> if (own) tr("App updated to the new version") else tr("A800S live updated to the new version")
+            else -> if (own) tr("App updated to {0}", versionName) else tr("A800S live updated to {0}", versionName)
+        }
         nm.cancel(ID_APP)
-        post(ID_APP_DONE, builder().setContentTitle("$label updated to ${versionName ?: "the new version"}").setContentIntent(openUpdate(ID_APP_DONE)).build())
+        post(ID_APP_DONE, builder().setContentTitle(title).setContentIntent(openUpdate(ID_APP_DONE)).build())
     }
 
     companion object {

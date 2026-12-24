@@ -1,0 +1,20 @@
+[package]
+name = "dtt-install"
+version = "0.1.0"
+description = "Puts DTT Dashcam on a memory card: builds FW_DR2800.bin from the owner's own 70mai file and the signed release files next to the program"
+license = "MIT OR Apache-2.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Accepts the synthetic stock image and a test key (tools/release/test.sh). The program then
+# carries a mark, and tools/release/package-installers.py refuses it.
+test-stock = ["dtt-fwpack/test-stock"]
+
+[dependencies]
+# Without `voice`: no dtt-core. No other crate, so nothing new to license.
+dtt-fwpack = { path = "../fwpack", default-features = false }
+
+[dev-dependencies]
+tempfile = "3.27.0"

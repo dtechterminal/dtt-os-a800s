@@ -18,6 +18,7 @@ pub mod httputil;
 pub mod lengths;
 pub mod live;
 pub mod logx;
+pub mod mapstore;
 pub mod rearfix;
 pub mod router;
 pub mod serve_content;
@@ -107,6 +108,9 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
         ("", false) => v1::screen::Link::Socket(PathBuf::from(v1::screen::SHELL_SOCKET)),
         (p, _) => v1::screen::Link::Socket(PathBuf::from(p)),
     };
+    if matches!(v.screen, v1::screen::Link::Off) {
+        v.features.retain(|f| *f != "screen_language");
+    }
     v.netd_socket = match (cfg.netd_socket.as_str(), cfg.mock) {
         (_, true) | ("none", _) => None,
         ("", false) => Some(PathBuf::from(hotspot::NETD_SOCKET)),
@@ -220,7 +224,13 @@ pub fn build_state(cfg: &cli::Config) -> Result<Arc<AppState>, String> {
         logx::log(&format!("live view from recorderd at {live_socket}"));
         LiveManager::from_recorderd(dev.clone(), max_viewers, live_socket.into())
     };
-    let state = Arc::new(AppState::new(dev, mock, live, v1_config(cfg)?)?);
+    #[cfg_attr(not(feature = "mock-navd"), allow(unused_mut))]
+    let mut v1_cfg = v1_config(cfg)?;
+    #[cfg(feature = "mock-navd")]
+    if cfg.mock {
+        v1_cfg.nav.navd_here(dev.sd_root());
+    }
+    let state = Arc::new(AppState::new(dev, mock, live, v1_cfg)?);
     v1::mockrec::init(&state.v1);
     logx::log(&format!(
         "data in {}, camera_id {}",

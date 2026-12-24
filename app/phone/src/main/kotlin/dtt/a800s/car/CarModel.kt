@@ -9,6 +9,8 @@ import dtt.a800s.camera.PowerSource
 import dtt.a800s.camera.RecordingState
 import dtt.a800s.camera.SdState
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.i18n.heatWord
+import dtt.a800s.i18n.tr
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -40,9 +42,9 @@ data class CarInputs(
 enum class LinkView { CONNECTED, CONNECTING, NOT_REACHABLE, NOT_PAIRED, PAIR_AGAIN }
 
 object CarModel {
-    const val NOT_CONNECTED = "Camera not connected"
-    const val NOT_AVAILABLE = "Not available on this camera yet"
-    const val PAIR_ON_PHONE = "Pair the camera in the DTT app on your phone when it's safe to do so."
+    val NOT_CONNECTED: String get() = tr("Camera not connected")
+    val NOT_AVAILABLE: String get() = tr("Not available on this camera yet")
+    val PAIR_ON_PHONE: String get() = tr("Pair the camera in the DTT Dashcam app on your phone when it's safe to do so.")
 
     fun linkView(c: ConnectionState): LinkView = when (c) {
         is ConnectionState.Connected -> LinkView.CONNECTED
@@ -65,19 +67,19 @@ object CarModel {
     }
 
     fun statusText(i: CarInputs): String = when (linkView(i.connection)) {
-        LinkView.NOT_PAIRED -> "Not paired · pair on your phone"
-        LinkView.PAIR_AGAIN -> "Pair again on your phone"
-        LinkView.CONNECTING -> "Connecting…"
-        LinkView.NOT_REACHABLE -> "Not reachable · tap to retry"
+        LinkView.NOT_PAIRED -> tr("Not paired · pair on your phone")
+        LinkView.PAIR_AGAIN -> tr("Pair again on your phone")
+        LinkView.CONNECTING -> tr("Connecting…")
+        LinkView.NOT_REACHABLE -> tr("Not reachable · tap to retry")
         LinkView.CONNECTED -> {
             val s = i.state
             val r = s?.recording
             val rec = when (r?.state) {
-                RecordingState.RECORDING -> if (r.eventActive) "Recording · saving clip" else "Recording"
-                RecordingState.STOPPED -> "Not recording"
-                RecordingState.STARTING -> "Starting"
-                RecordingState.ERROR -> "Recording error"
-                RecordingState.UNKNOWN, null -> "Connected"
+                RecordingState.RECORDING -> if (r.eventActive) tr("Recording · saving clip") else tr("Recording")
+                RecordingState.STOPPED -> tr("Not recording")
+                RecordingState.STARTING -> tr("Starting")
+                RecordingState.ERROR -> tr("Recording error")
+                RecordingState.UNKNOWN, null -> tr("Connected")
             }
             val cams = s?.let(::camerasText)
             if (cams == null) rec else "$rec · $cams"
@@ -93,9 +95,9 @@ object CarModel {
         val rOk = r?.state == FeedState.OK
         return when {
             fOk && rOk -> "${res(f.resolution)} + ${res(r.resolution)}"
-            fOk -> "rear camera off"
-            rOk -> "front camera off"
-            else -> "no camera signal"
+            fOk -> tr("rear camera off")
+            rOk -> tr("front camera off")
+            else -> tr("no camera signal")
         }
     }
 
@@ -111,17 +113,17 @@ object CarModel {
     fun storageText(s: CameraState): String {
         val sd = s.sd ?: return "–"
         return when (sd.state) {
-            SdState.MISSING -> "No card"
-            SdState.FULL -> "Card full"
-            SdState.ERROR -> "Card error"
-            SdState.NEEDS_FORMAT -> "Card needs formatting"
-            SdState.FORMATTING -> "Formatting"
+            SdState.MISSING -> tr("No card")
+            SdState.FULL -> tr("Card full")
+            SdState.ERROR -> tr("Card error")
+            SdState.NEEDS_FORMAT -> tr("Card needs formatting")
+            SdState.FORMATTING -> tr("Formatting")
             SdState.OK, SdState.SLOW, SdState.UNKNOWN -> {
                 val used = if (sd.totalBytes > 0) 100 - (sd.freeBytes * 100 / sd.totalBytes).toInt() else 0
                 val tail = when {
-                    sd.state == SdState.SLOW -> "slow card"
-                    sd.loopOk == false -> "loop can't free space"
-                    sd.loopOk == true -> "loop recording"
+                    sd.state == SdState.SLOW -> tr("slow card")
+                    sd.loopOk == false -> tr("loop can't free space")
+                    sd.loopOk == true -> tr("loop recording")
                     else -> null
                 }
                 "$used%" + (tail?.let { " · $it" } ?: "")
@@ -136,49 +138,62 @@ object CarModel {
      * back the live/reconnecting line too. Not connected: the link's words instead.
      */
     fun rearLine(i: CarInputs): String {
-        val s = (if (i.connection is ConnectionState.Connected) i.state else null) ?: return statusText(i).substringBefore(" · tap")
+        val s = (if (i.connection is ConnectionState.Connected) i.state else null)
+            ?: return if (linkView(i.connection) == LinkView.NOT_REACHABLE) tr("Not reachable") else statusText(i)
         val rec = when (s.recording?.state) {
-            RecordingState.RECORDING -> if (s.recording?.eventActive == true) "Saving clip" else "Recording"
-            RecordingState.STOPPED -> "Not recording"
-            RecordingState.STARTING -> "Starting"
-            RecordingState.ERROR -> "Recording error"
-            RecordingState.UNKNOWN, null -> "Connected"
+            RecordingState.RECORDING -> if (s.recording?.eventActive == true) tr("Saving clip") else tr("Recording")
+            RecordingState.STOPPED -> tr("Not recording")
+            RecordingState.STARTING -> tr("Starting")
+            RecordingState.ERROR -> tr("Recording error")
+            RecordingState.UNKNOWN, null -> tr("Connected")
         }
         val sd = s.sd
         val card = when (sd?.state) {
             null -> null
-            SdState.OK, SdState.SLOW, SdState.UNKNOWN -> if (sd.totalBytes > 0) "card ${100 - (sd.freeBytes * 100 / sd.totalBytes).toInt()}%" else null
-            else -> storageText(s).lowercase(Locale.getDefault())
+            SdState.OK, SdState.SLOW, SdState.UNKNOWN -> if (sd.totalBytes > 0) tr("card {0}%", 100 - (sd.freeBytes * 100 / sd.totalBytes).toInt()) else null
+            SdState.MISSING -> tr("no card")
+            SdState.FULL -> tr("card full")
+            SdState.ERROR -> tr("card error")
+            SdState.NEEDS_FORMAT -> tr("card needs formatting")
+            SdState.FORMATTING -> tr("formatting")
         }
-        val heat = s.thermal?.takeIf { (it.step ?: 0) > 0 }?.let { "heat " + (it.stepName ?: "high").lowercase(Locale.getDefault()) }
+        val heat = s.thermal?.takeIf { (it.step ?: 0) > 0 }?.let {
+            when (val step = (it.stepName ?: "high").lowercase(Locale.ROOT)) {
+                "warm" -> tr("heat warm")
+                "hot" -> tr("heat hot")
+                "critical" -> tr("heat critical")
+                "high" -> tr("heat high")
+                else -> tr("heat {0}", step)
+            }
+        }
         return listOfNotNull(rec, card, heat).joinToString(" · ")
     }
 
     fun heatText(s: CameraState): String {
         val t = s.thermal ?: return "–"
         val c = t.shownC ?: return "–"
-        val name = t.stepName?.replaceFirstChar { it.titlecase(Locale.getDefault()) }
+        val name = t.stepName?.let(::heatWord)
         return "${c.roundToInt()}°" + (name?.let { " · $it" } ?: "")
     }
 
     fun gpsText(s: CameraState): String {
         val g = s.gps ?: return "–"
         return when (g.fix) {
-            GpsFix.FIX_3D -> "3D fix · ${g.satellites} sat"
-            GpsFix.FIX_2D -> "2D fix · ${g.satellites} sat"
-            GpsFix.NONE, GpsFix.UNKNOWN -> "No fix"
+            GpsFix.FIX_3D -> tr("3D fix · {0} sat", g.satellites)
+            GpsFix.FIX_2D -> tr("2D fix · {0} sat", g.satellites)
+            GpsFix.NONE, GpsFix.UNKNOWN -> tr("No fix")
         }
     }
 
     fun powerText(s: CameraState): String {
         val p = s.power ?: return "–"
         val base = when (p.source) {
-            PowerSource.ACC -> "Car power"
+            PowerSource.ACC -> tr("Car power")
             PowerSource.USB -> "USB"
-            PowerSource.BATTERY -> "Battery" + (p.battery.pct?.let { " $it%" } ?: "")
-            PowerSource.UNKNOWN -> "Unknown"
+            PowerSource.BATTERY -> p.battery.pct?.let { tr("Battery {0}%", it) } ?: tr("Battery")
+            PowerSource.UNKNOWN -> tr("Unknown")
         }
-        return if (p.parking) "$base · parking mode" else base
+        return if (p.parking) tr("{0} · parking mode", base) else base
     }
 
     fun g(v: Double): String = String.format(Locale.getDefault(), "%.1f g", v)
@@ -206,9 +221,9 @@ object CarOverlay {
         val s = (if (connection is ConnectionState.Connected) state else null) ?: return LiveWire.Rec.Overlay(null, "")
         val g = s.gps?.takeIf { it.fix == GpsFix.FIX_2D || it.fix == GpsFix.FIX_3D }
         val rec = when (s.recording?.state) {
-            RecordingState.RECORDING -> if (s.recording?.eventActive == true) "Saving clip" else "REC"
-            RecordingState.STOPPED -> "Not recording"
-            RecordingState.ERROR -> "Recording error"
+            RecordingState.RECORDING -> if (s.recording?.eventActive == true) tr("Saving clip") else tr("REC")
+            RecordingState.STOPPED -> tr("Not recording")
+            RecordingState.ERROR -> tr("Recording error")
             RecordingState.STARTING, RecordingState.UNKNOWN, null -> ""
         }
         return LiveWire.Rec.Overlay(g?.speedMps?.let { (it * 3.6).roundToInt() }, rec)

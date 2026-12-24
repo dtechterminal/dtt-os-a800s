@@ -50,6 +50,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dtt.a800s.i18n.tr
 import dtt.a800s.ui.theme.LocalFixedColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -106,7 +107,7 @@ fun SubScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                IconButton(onClick = rememberHaptics().onClick(action = onBack), modifier = Modifier.size(48.dp)) { Icon(DttIcons.Back, contentDescription = "Back", modifier = Modifier.size(22.dp)) }
+                IconButton(onClick = rememberHaptics().onClick(action = onBack), modifier = Modifier.size(48.dp)) { Icon(DttIcons.Back, contentDescription = tr("Back"), modifier = Modifier.size(22.dp)) }
                 Txt(
                     title,
                     style = BoardText.header,

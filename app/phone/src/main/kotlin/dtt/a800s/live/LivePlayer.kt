@@ -12,6 +12,7 @@ import android.view.Surface
 import dtt.a800s.camera.LiveFrame
 import dtt.a800s.camera.logic.Fmp4
 import dtt.a800s.diag.AppLog
+import dtt.a800s.i18n.tr
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -256,7 +257,7 @@ class LivePlayer internal constructor(
                     Fmp4.parseInit(f.bytes)
                 } catch (e: Exception) {
                     if (e !is Fmp4.Fmp4Exception && e !is IndexOutOfBoundsException) throw e
-                    fail("The camera sent a live stream this app can't read (${e.message})")
+                    fail(tr("The camera sent a live stream this app can't read ({0})", e.message))
                     return
                 }
                 // New parameter sets, or decode times restarting at 0: a fresh decoder either way.
@@ -313,7 +314,7 @@ class LivePlayer internal constructor(
                 recover()
             } else {
                 // No decoder for the type (often H.265 on older devices).
-                fail(if (t.format == "h265") "This device can't play H.265 live video" else "This device can't play this live video")
+                fail(if (t.format == "h265") tr("This device can't play H.265 live video") else tr("This device can't play this live video"))
             }
         }
     }
@@ -331,7 +332,7 @@ class LivePlayer internal constructor(
             loop.postDelayed(wait) { configure() }
             return
         }
-        fail("Live video stopped: the decoder failed")
+        fail(tr("Live video stopped: the decoder failed"))
         if (recovery.askToReopen()) _reopen.value++
     }
 

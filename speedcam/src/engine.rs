@@ -11,8 +11,11 @@
 //!   what rejects a parallel road once it is within a few hundred metres);
 //! - the distance is falling: over the last second or more it closed at least
 //!   [`CLOSING_RATIO`] of the ground speed;
-//! - if the camera has a bearing and is not bidirectional, it faces the car's direction of
-//!   travel within [`FACING_HALF_ANGLE_DEG`].
+//! - if the camera has a bearing, it watches the car's direction of travel within
+//!   [`FACING_HALF_ANGLE_DEG`]. A bidirectional one watches its bearing and the opposite: the
+//!   bearing then says which road it stands on, so a camera on a side road stays quiet;
+//! - if the camera has a bearing, it lies where a road from the car would reach it at that
+//!   bearing ([`off_road_m`]): this tells a parallel road from a bend.
 //!
 //! A camera has to be ahead on [`DEBOUNCE_FIXES`] fixes in a row before it is announced, and
 //! stays the target until it fails [`DROP_AFTER_MISSES`] fixes in a row, so one jittery fix
@@ -33,6 +36,11 @@
 //!   and a callout that was due while slow is said when the car speeds up again only if it
 //!   still makes sense.
 //!
+//! **Too fast** ([`Engine::set_overspeed`]). From the warning distance (at least
+//! [`OVER_FROM_M`]) until the camera is passed, a car over the camera's limit by more than the
+//! tolerance is [`Target::over`]. It is said once per pass: with the 200 or 100 m callout, or
+//! on its own when the next callout leaves room for it.
+//!
 //! **Passing.** A camera that was ahead is *passed* when it is [`PASS_BEHIND_M`] behind the
 //! car, when it is behind the car (along-track < 0) and more than 15 m away, or when its
 //! distance has grown [`PASS_GROW_M`] past the closest approach on two fixes running. Its
@@ -44,7 +52,7 @@ use std::collections::HashMap;
 
 use dtt_core::speedcams::{Camera, Kind};
 
-use crate::geo::{along_cross, angle_diff, dist_bearing, norm360};
+use crate::geo::{along_cross, angle_diff, dist_bearing, norm360, turn};
 use crate::index::{Index, Near};
 
 /// No alerts below this ground speed (10 km/h).
@@ -58,6 +66,12 @@ pub const NEAR_M: f64 = 60.0;
 pub const LATERAL_BASE_M: f64 = 30.0;
 /// sin 5°.
 pub const LATERAL_SLOPE: f64 = 0.087;
+/// With a bearing: how far off the road through the camera the car may be, metres…
+pub const ROAD_BASE_M: f64 = 28.0;
+/// … plus this times the distance (sin 1.1°, what is left of the course's noise)…
+pub const ROAD_SLOPE: f64 = 0.02;
+/// … smoothed over the last fixes: the share of the newest one.
+pub const ROAD_NEWEST: f64 = 0.35;
 pub const CLOSING_RATIO: f64 = 0.5;
 /// The closing test compares with the distance at least this long ago (any fix rate).
 pub const CLOSING_WINDOW_S: f64 = 0.9;
@@ -85,6 +99,12 @@ pub const EARLY_SPEECH_S: f64 = 4.5;
 /// The early warning ends at least this long before the 200 m callout is due: when the
 /// warning distance is too close to 200 m for that, the warning comes earlier.
 pub const EARLY_MARGIN_S: f64 = 1.0;
+/// The too-fast state starts at the warning distance, or here if that is nearer.
+pub const OVER_FROM_M: f64 = 200.0;
+/// It starts after this many fixes over the limit and the tolerance…
+pub const OVER_FIXES: u8 = 2;
+/// … and ends this far below them, km/h.
+pub const OVER_HYSTERESIS_KMH: f64 = 2.0;
 /// Lose everything after this long without a valid fix.
 pub const STALE_S: f64 = 10.0;
 
@@ -108,6 +128,16 @@ pub fn spoken_distance(eff_m: f64) -> Option<u32> {
     (n >= 250.0).then_some(n as u32)
 }
 
+/// How far the camera is off the road the car is on, metres, as far as the bearings tell: a road
+/// that leaves the car at `course` and reaches the camera at `road` turns from one to the other,
+/// so the camera is seen at a bearing (`to_cam`) between the two. What is outside that range is
+/// a sideways offset: on a parallel road (`road` = `course`), all of it.
+pub fn off_road_m(dist_m: f64, course: f64, to_cam: f64, road: f64) -> f64 {
+    let (seen, end) = (turn(to_cam, course), turn(road, course));
+    let outside = (seen - end.max(0.0)).max(end.min(0.0) - seen).max(0.0);
+    dist_m * outside.min(90.0).to_radians().sin()
+}
+
 /// One fix, as the daemon gives it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Fix {
@@ -128,12 +158,16 @@ pub enum Callout {
     Early { distance_m: u32 },
     /// "Camera in N metres": 200, 100 or 10.
     At(u32),
+    /// "You are over the limit", on its own.
+    Over,
 }
 
 const EARLY: u8 = 1;
 const AT200: u8 = 2;
 const AT100: u8 = 4;
 const AT10: u8 = 8;
+/// "You are over the limit" was said.
+const OVER: u8 = 16;
 
 /// One announcement.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -142,6 +176,8 @@ pub struct Announcement {
     pub callout: Callout,
     pub kind: Kind,
     pub limit_kmh: Option<u8>,
+    /// A callout followed by "You are over the limit".
+    pub over: bool,
 }
 
 /// The camera on screen.
@@ -151,6 +187,8 @@ pub struct Target {
     pub distance_m: f64,
     pub kind: Kind,
     pub limit_kmh: Option<u8>,
+    /// Too fast for its limit.
+    pub over: bool,
 }
 
 /// A camera passed (for the log).
@@ -173,6 +211,8 @@ pub struct Update {
 struct CamState {
     /// (t, distance) of recent fixes, oldest first.
     hist: Vec<(f64, f64)>,
+    /// Smoothed [`off_road_m`].
+    off_road: Option<f64>,
     streak: u8,
     misses: u8,
     /// Callouts said or skipped in this pass.
@@ -210,6 +250,13 @@ pub struct Engine {
     interval: f64,
     target: Option<u32>,
     near: Vec<Near>,
+    /// `speedcam_overspeed_tolerance`, km/h; `None`: no overspeed warnings.
+    tolerance_kmh: Option<f64>,
+    /// Fixes in a row over the target's limit and the tolerance.
+    over_fixes: u8,
+    over: bool,
+    /// The map's limit where the car is ([`Engine::set_road_limit`]).
+    road_limit: Option<u8>,
 }
 
 impl Engine {
@@ -220,11 +267,27 @@ impl Engine {
         }
     }
 
-    /// Forgets everything (list reloaded, settings changed, GPS lost) but the speech lengths.
+    /// Forgets everything (list reloaded, settings changed, GPS lost) but the speech lengths,
+    /// the tolerance and the road's limit.
     pub fn reset(&mut self) {
-        let speech_len = self.speech_len.take();
-        *self = Engine::new();
-        self.speech_len = speech_len;
+        *self = Engine {
+            speech_len: self.speech_len.take(),
+            tolerance_kmh: self.tolerance_kmh,
+            road_limit: self.road_limit,
+            ..Engine::new()
+        };
+    }
+
+    /// Warn when over a camera's limit by more than `tolerance_kmh`; `None`: never.
+    pub fn set_overspeed(&mut self, tolerance_kmh: Option<f64>) {
+        self.tolerance_kmh = tolerance_kmh;
+    }
+
+    /// The limit of the road the car is on, from the map, for a camera whose entry has no
+    /// limit; `None` (the usual case): unknown, and such a camera has no too-fast warning.
+    /// Only for the warning: it is never shown or spoken as the camera's limit.
+    pub fn set_road_limit(&mut self, limit_kmh: Option<u8>) {
+        self.road_limit = limit_kmh;
     }
 
     /// How long each sentence is, so an early warning is only said when it ends before the
@@ -333,11 +396,22 @@ impl Engine {
             }
 
             let in_front = along > 0.0 && (delta <= AHEAD_HALF_ANGLE_DEG || n.dist_m < NEAR_M);
-            let on_line = cross <= LATERAL_BASE_M + LATERAL_SLOPE * n.dist_m;
-            let facing = match (c.bearing_deg(), c.bidirectional) {
-                (Some(b), false) => angle_diff(b, course) <= FACING_HALF_ANGLE_DEG,
-                _ => true,
-            };
+            // The course of the traffic it watches, the nearer one of a two-way camera.
+            let road = c.bearing_deg().map(|b| {
+                if c.bidirectional && angle_diff(b, course) > 90.0 {
+                    norm360(b + 180.0)
+                } else {
+                    b
+                }
+            });
+            let on_road = road.is_none_or(|b| {
+                let now = off_road_m(n.dist_m, course, n.bearing_deg, b);
+                let off = st.off_road.map_or(now, |o| o + ROAD_NEWEST * (now - o));
+                st.off_road = Some(off);
+                n.dist_m < NEAR_M || off <= ROAD_BASE_M + ROAD_SLOPE * n.dist_m
+            });
+            let on_line = cross <= LATERAL_BASE_M + LATERAL_SLOPE * n.dist_m && on_road;
+            let facing = road.is_none_or(|b| angle_diff(b, course) <= FACING_HALF_ANGLE_DEG);
             let closing = st
                 .hist
                 .iter()
@@ -379,14 +453,21 @@ impl Engine {
             })
             .min_by(|a, b| a.dist_m.total_cmp(&b.dist_m))
             .copied();
-        self.target = target.map(|n| n.idx);
+        let next = target.map(|n| n.idx);
+        if next != self.target || next.is_none() {
+            // Another camera, maybe with another limit (a pair on one pole: again in a second).
+            (self.over, self.over_fixes) = (false, 0);
+        }
+        self.target = next;
         if let Some(n) = target {
             let c = idx.cameras[n.idx as usize];
+            self.update_over(n.dist_m, v, c.limit_kmh.or(self.road_limit));
             out.target = Some(Target {
                 cam: n.idx,
                 distance_m: n.dist_m,
                 kind: c.kind,
                 limit_kmh: c.limit_kmh,
+                over: self.over,
             });
             if v >= MIN_SPEED_MPS {
                 out.announce = self.callout(idx, &near, n, c, v, busy_s);
@@ -430,6 +511,31 @@ impl Engine {
         }
     }
 
+    fn update_over(&mut self, dist_m: f64, v: f64, limit_kmh: Option<u8>) {
+        let (Some(tolerance), Some(limit)) = (self.tolerance_kmh, limit_kmh) else {
+            self.over = false;
+            return;
+        };
+        let from = warn_distance_m(v, limit_kmh).max(OVER_FROM_M);
+        let over_kmh = v * 3.6 - f64::from(limit) - tolerance;
+        if dist_m > from || over_kmh <= -OVER_HYSTERESIS_KMH {
+            (self.over, self.over_fixes) = (false, 0);
+        } else if over_kmh > 0.0 {
+            self.over_fixes = self.over_fixes.saturating_add(1);
+            self.over |= self.over_fixes >= OVER_FIXES;
+        } else {
+            self.over_fixes = 0;
+        }
+    }
+
+    /// Whether "You are over the limit" can be said on its own now: the speaker is free and it
+    /// ends before the next callout is due.
+    fn room_for_over(&self, a: &Announcement, eff: f64, v: f64, busy_s: f64) -> bool {
+        let len = self.speech_len.as_ref().map_or(2.0, |f| (f.0)(a));
+        let next = [200.0, 100.0, 10.0].into_iter().find(|m| eff > *m);
+        busy_s <= 0.0 && next.is_some_and(|m| eff - m >= v * (len + 0.3))
+    }
+
     fn callout(
         &mut self,
         idx: &Index,
@@ -444,6 +550,7 @@ impl Engine {
         let st = self.cams.get(&n.idx)?;
         let mut done = st.done;
         let mut say = None;
+        let mut over = false;
         // Fixed callouts, nearest first: the smallest one due wins, larger ones are skipped.
         for (bit, at, min_left) in [(AT10, 10u32, -5.0), (AT100, 100, 60.0), (AT200, 200, 140.0)] {
             if eff <= at as f64 {
@@ -456,6 +563,7 @@ impl Engine {
                     };
                     if d > min_left && busy_ok {
                         say = Some(Callout::At(at));
+                        over = self.over && at >= 100 && done & OVER == 0;
                     }
                 }
                 let larger = match at {
@@ -483,6 +591,7 @@ impl Engine {
                             callout: early,
                             kind: c.kind,
                             limit_kmh: c.limit_kmh,
+                            over: false,
                         })
                     })
                 });
@@ -497,6 +606,22 @@ impl Engine {
                     done |= EARLY;
                 }
             }
+        }
+        if say.is_none() && self.over && done & (OVER | EARLY) == EARLY {
+            let a = Announcement {
+                cam: n.idx,
+                callout: Callout::Over,
+                kind: c.kind,
+                limit_kmh: c.limit_kmh,
+                over: true,
+            };
+            if self.room_for_over(&a, eff, v, busy_s) {
+                say = Some(Callout::Over);
+                over = true;
+            }
+        }
+        if over {
+            done |= OVER;
         }
         // Share with cameras next to the target.
         let tc = (c.lat(), c.lon());
@@ -520,6 +645,7 @@ impl Engine {
             callout,
             kind: c.kind,
             limit_kmh: c.limit_kmh,
+            over,
         })
     }
 }

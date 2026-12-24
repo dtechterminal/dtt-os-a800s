@@ -1,0 +1,31 @@
+# The camera's own English that the app shows as it comes (trOf, trError): one text a line, exactly
+# as the camera sends it. tools/i18n/extract.py makes the area "camera-texts" from this file. The
+# names, options and help of the camera's settings are not here but in cameraText() in the app
+# (i18n/CameraTexts.kt). A text that is in neither shows in English.
+
+# --- heat steps: powerd/src/heat.rs STEP_NAMES, and with a capital where the app starts a line
+normal
+warm
+hot
+critical
+Normal
+Warm
+Hot
+Critical
+
+# --- errors the app shows as the camera words them (camweb/src/v1)
+invalid settings; nothing was applied
+no SD card
+no SD card to stage the package
+the recorder needs the SD card
+the camera is too hot
+live view is off while the camera is hot
+the camera is pairing a phone
+the updater is busy
+the updater does not answer
+an event clip is being written
+the file is still being recorded
+the clip is still being recorded
+a diagnostics bundle is being made
+two live viewers already
+no rear camera

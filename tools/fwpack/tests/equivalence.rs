@@ -1,6 +1,6 @@
 //! The browser builds `FW_DR2800.bin` with the library (`sdcard::build_install`,
 //! compiled to wasm); owners and agents build it with the command line
-//! (`vendor`, `misc`, `pack --misc`). These tests prove the two give the same
+//! (`vendor`, `misc`, `pack --misc --boot-env stock --mma-heap 0x10000000`). These tests prove the two give the same
 //! bytes, and that the pure-Rust squashfs is equivalent to squashfs-tools'
 //! (`mksquashfs`/`unsquashfs`, which the command line used before): same
 //! entries, types, permissions, owners, contents and link targets.
@@ -55,6 +55,10 @@ fn cli_and_library_make_the_same_image() {
         &p("misc.img"),
         "--packtime",
         PACKTIME,
+        "--boot-env",
+        sdcard::BOOT_ENV,
+        "--mma-heap",
+        sdcard::MEDIA_HEAP,
         "-o",
         &p("FW_DR2800.bin"),
     ]);
@@ -77,7 +81,7 @@ fn cli_and_library_make_the_same_image() {
         "the command line and the library (the site's wasm) build the same FW_DR2800.bin"
     );
     assert_eq!(by_cli, lib.image);
-    sdcard::check_ours(&lib.image).unwrap();
+    sdcard::check_install(&lib.image).unwrap();
 }
 
 fn tool(name: &str) -> bool {

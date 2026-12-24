@@ -270,6 +270,13 @@ pub struct DttClient {
     pending: Mutex<Option<PairingResult>>,
 }
 
+impl DttClient {
+    /// The client behind the bindings (for the bindings in other files).
+    pub(crate) fn api(&self) -> &ApiClient {
+        &self.inner
+    }
+}
+
 #[uniffi::export]
 impl DttClient {
     /// A client for one camera.
@@ -821,6 +828,30 @@ impl DttClient {
         }
     }
 
+    /// [`Self::upload_update_file`] for an add-on's package: the camera takes it even when it
+    /// cannot install updates over Wi-Fi.
+    pub fn upload_addon_file(
+        &self,
+        path: String,
+        listener: Option<Arc<dyn TransferListener>>,
+    ) -> Result<client::UpdateUploadOutcome, DttError> {
+        let mut failure = None;
+        let out = match &listener {
+            Some(l) => {
+                let mut progress = listener_fn(&**l, &mut failure);
+                self.inner
+                    .upload_addon_file(Path::new(&path), &mut progress)
+            }
+            None => self
+                .inner
+                .upload_addon_file(Path::new(&path), &mut |_| true),
+        };
+        match failure {
+            Some(e) => Err(e),
+            None => Ok(out?),
+        }
+    }
+
     /// `DELETE /api/v1/update/package/{sha256}`.
     pub fn cancel_update(&self, sha256: String) -> Result<(), DttError> {
         Ok(self.inner.cancel_update(&sha256)?)
@@ -846,6 +877,33 @@ impl DttClient {
     /// `DELETE /api/v1/voice/pack`: back to the built-in pack.
     pub fn voice_reset(&self) -> Result<client::VoiceStatus, DttError> {
         Ok(self.inner.voice_reset()?)
+    }
+
+    /// `GET /api/v1/start-picture`: the owner's start picture (feature `start_picture`).
+    pub fn start_picture(&self) -> Result<client::StartPicture, DttError> {
+        Ok(self.inner.start_picture()?)
+    }
+
+    /// `PUT /api/v1/start-picture`: a ready-to-draw picture. Throws `Api(400, bad_picture)`.
+    pub fn start_picture_set(&self, file: Vec<u8>) -> Result<client::StartPicture, DttError> {
+        Ok(self.inner.start_picture_set(&file)?)
+    }
+
+    /// `DELETE /api/v1/start-picture`: the DTT OS start screen again.
+    pub fn start_picture_reset(&self) -> Result<client::StartPicture, DttError> {
+        Ok(self.inner.start_picture_reset()?)
+    }
+
+    /// `GET /api/v1/screen/language`: the language pack of the camera's own screen (feature
+    /// `screen_language`).
+    pub fn screen_language(&self) -> Result<client::ScreenLanguage, DttError> {
+        Ok(self.inner.screen_language()?)
+    }
+
+    /// `PUT /api/v1/screen/language`: sends a `.dttlang` pack. Throws `Api(400,
+    /// bad_language_pack)`, or `Api(409, language_pack_version)`.
+    pub fn screen_language_set(&self, pack: Vec<u8>) -> Result<client::ScreenLanguage, DttError> {
+        Ok(self.inner.screen_language_set(&pack)?)
     }
 
     /// `GET /api/v1/speedcams`: the camera's speed-camera list, or `None` when it has none
@@ -886,7 +944,7 @@ pub trait TransferListener: Send + Sync {
 
 /// Adapts a listener to the client's progress callback; a listener error stops the transfer
 /// and is kept in `failure`.
-fn listener_fn<'a>(
+pub(crate) fn listener_fn<'a>(
     l: &'a dyn TransferListener,
     failure: &'a mut Option<DttError>,
 ) -> impl FnMut(&client::TransferProgress) -> bool + 'a {

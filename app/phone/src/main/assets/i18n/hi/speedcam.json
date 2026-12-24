@@ -1,0 +1,18 @@
+{
+ "Couldn't reach netbus.in ({0})": "netbus.in से संपर्क नहीं हो सका ({0})",
+ "Couldn't send to the camera ({0})": "कैमरे को नहीं भेजा जा सका ({0})",
+ "English": "अंग्रेज़ी",
+ "Hindi": "हिन्दी",
+ "Lost the camera while sending": "भेजते समय कैमरे से कनेक्शन टूट गया",
+ "The camera is busy; trying again shortly": "कैमरा व्यस्त है; थोड़ी देर में फिर कोशिश होगी",
+ "The camera refused the alert voice ({0})": "कैमरे ने अलर्ट की आवाज़ स्वीकार नहीं की ({0})",
+ "The camera refused the list ({0})": "कैमरे ने सूची स्वीकार नहीं की ({0})",
+ "The camera's software is too old for this alert voice; update the camera": "इस अलर्ट आवाज़ के लिए कैमरे का सॉफ़्टवेयर पुराना है; कैमरा अपडेट करें",
+ "The list is too large for the camera": "सूची कैमरे के लिए बहुत बड़ी है",
+ "attribution.json names no known layer": "attribution.json में कोई जानी-पहचानी लेयर नहीं है",
+ "netbus.in answered {0}": "netbus.in का जवाब: {0}",
+ "netbus.in answered {0} for {1}": "{1} के लिए netbus.in का जवाब: {0}",
+ "netbus.in sent a file this app can't read": "netbus.in ने ऐसी फ़ाइल भेजी जिसे यह ऐप नहीं पढ़ सकता",
+ "netbus.in's files have no usable cameras": "netbus.in की फ़ाइलों में काम का कोई कैमरा नहीं है",
+ "netbus.in's {0} is over {1} MB": "netbus.in की {0}, {1} MB से बड़ी है"
+}

@@ -8,11 +8,15 @@
 //!          "asset":"dtt-a800s-full-1.2.0.apk","sha256":"…","size":123,"cert_sha256":"…"},
 //!         {"flavor":"live","package":"dtt.a800s.live",…}],
 //!  "camera":{"version":"1.2.0","counter":10200,"min_counter":10200,"asset":"dtt-dashcam-1.2.0.dttpkg",
-//!            "sha256":"…","size":123,"release_key_id":"b5b793aaa3814bcc","scope":"reboot"}}
+//!            "sha256":"…","size":123,"release_key_id":"b5b793aaa3814bcc","scope":"reboot"},
+//!  "addons":[{"name":"navd","version":"1.2.0","counter":10200,
+//!             "asset":"dtt-navigation-1.2.0.dttpkg","sha256":"…","size":123,
+//!             "release_key_id":"b5b793aaa3814bcc"}]}
 //! ```
 //!
 //! The camera fields come from the signed manifest of the package, after the same
-//! signature and payload checks the camera runs, so the index cannot disagree with it.
+//! signature and payload checks the camera runs, so the index cannot disagree with it. So do
+//! the add-ons' (updater/README.md "Add-ons"), which belong to exactly this camera release.
 //! Field order is fixed (struct order), one line, newline at the end.
 
 use dtt_updater::keys::Keyring;
@@ -35,6 +39,26 @@ struct Index<'a> {
     published_at: &'a str,
     app: Vec<AppEntry>,
     camera: CameraEntry,
+    addons: Vec<AddonEntry>,
+}
+
+#[derive(Serialize)]
+struct AddonEntry {
+    name: String,
+    version: String,
+    counter: u64,
+    asset: String,
+    sha256: String,
+    size: u64,
+    release_key_id: String,
+}
+
+/// One add-on package of the release.
+pub struct AddonInput<'a> {
+    /// Its component's name (`navd`).
+    pub name: &'a str,
+    pub asset: &'a str,
+    pub bytes: &'a [u8],
 }
 
 #[derive(Serialize)]
@@ -83,6 +107,7 @@ pub struct IndexInput<'a> {
     /// The release public key the package must verify with.
     pub public_key: &'a [u8; 32],
     pub apps: Vec<AppInput<'a>>,
+    pub addons: Vec<AddonInput<'a>>,
 }
 
 fn is_hex64(s: &str) -> bool {
@@ -156,6 +181,37 @@ pub fn release_index(input: &IndexInput) -> Result<String, String> {
         scope,
     };
 
+    // Add-ons: signed with the same key, one component, for exactly this release.
+    let mut addons = Vec::new();
+    for a in &input.addons {
+        let bad = |e: &dyn std::fmt::Display| format!("add-on {}: {e}", a.name);
+        let mut cur = std::io::Cursor::new(a.bytes);
+        let p = Package::open(&mut cur, &kr).map_err(|e| bad(&e))?;
+        p.check_payloads(&mut cur).map_err(|e| bad(&e))?;
+        let am = &p.manifest;
+        if am.version != m.version || am.counter != m.counter {
+            return Err(bad(&format!(
+                "for {} ({}), the camera package is {} ({})",
+                am.version, am.counter, m.version, m.counter
+            )));
+        }
+        if am.components.len() != 1 || am.components[0].name != a.name {
+            return Err(bad(&"the package holds something else"));
+        }
+        if !is_asset_name(a.asset) {
+            return Err(bad(&format!("bad asset name {:?}", a.asset)));
+        }
+        addons.push(AddonEntry {
+            name: a.name.into(),
+            version: am.version.clone(),
+            counter: am.counter,
+            asset: a.asset.into(),
+            sha256: sha256_hex(a.bytes),
+            size: a.bytes.len() as u64,
+            release_key_id: p.key_id.clone(),
+        });
+    }
+
     // Apps: one per flavour, in APP_FLAVORS order.
     let mut app = Vec::new();
     for (flavor, package) in APP_FLAVORS {
@@ -215,6 +271,7 @@ pub fn release_index(input: &IndexInput) -> Result<String, String> {
         published_at: input.published_at,
         app,
         camera,
+        addons,
     };
     let mut s = serde_json::to_string(&idx).map_err(|e| e.to_string())?;
     s.push('\n');

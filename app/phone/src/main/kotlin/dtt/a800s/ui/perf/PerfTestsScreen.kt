@@ -25,6 +25,8 @@ import dtt.a800s.camera.perf.PerfMath
 import dtt.a800s.camera.perf.SpeedUnit
 import dtt.a800s.camera.perf.TestSetup
 import dtt.a800s.connection.CameraSession
+import dtt.a800s.i18n.tr
+import dtt.a800s.i18n.trOf
 import dtt.a800s.ui.common.BigButton
 import dtt.a800s.ui.common.BoardGroup
 import dtt.a800s.ui.common.BoardIcons
@@ -119,7 +121,7 @@ class PerfTestsViewModel(
                 _done.tryEmit(Unit)
             } catch (e: CameraApiException) {
                 _outcomes.tryEmit(HapticEvent.Error)
-                _messages.tryEmit(e.message?.substringAfter(": ")?.takeIf { e.code == "invalid_value" } ?: PerfMath.errorText(e.code))
+                _messages.tryEmit(e.message?.substringAfter(": ")?.let(::trOf)?.takeIf { e.code == "invalid_value" } ?: PerfMath.errorText(e.code))
             } finally {
                 busy.value = false
             }
@@ -148,7 +150,7 @@ fun PerfTestsScreen(vm: PerfTestsViewModel, onBack: () -> Unit, onChosen: () -> 
     HapticOutcomes(vm.outcomes)
     LaunchedEffect(vm) { vm.done.collect { onChosen() } }
     LaunchedEffect(vm) { vm.messages.collect(onMessage) }
-    SubScreen("Tests", onBack) {
+    SubScreen(tr("Tests"), onBack) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             for ((group, entries) in ui.groups) {
                 BoardSection(group.title)
@@ -158,22 +160,22 @@ fun PerfTestsScreen(vm: PerfTestsViewModel, onBack: () -> Unit, onChosen: () -> 
                         BoardRow(
                             e.label, groupShape(i, entries.size), subtitle = subtitle(e),
                             container = if (on) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                            onClick = { vm.choose(e) }, enabled = !ui.busy, onClickLabel = "Use this test",
-                            trailing = if (on) ({ GoodBadge("Chosen") }) else null,
+                            onClick = { vm.choose(e) }, enabled = !ui.busy, onClickLabel = tr("Use this test"),
+                            trailing = if (on) ({ GoodBadge(tr("Chosen")) }) else null,
                         )
                     }
                 }
             }
-            BoardSection("Custom")
+            BoardSection(tr("Custom"))
             CustomBuilder(ui, vm)
         }
     }
 }
 
 private fun subtitle(e: PerfCatalog.Entry): String = when (e.group) {
-    PerfCatalog.Group.ACCELERATION -> if (e.test.isStanding) "From a standstill" else "Rolling start"
-    PerfCatalog.Group.DISTANCE -> if (e.test.rollout) "From a standstill · 1 ft rollout" else "From a standstill"
-    PerfCatalog.Group.BRAKING -> "Timed from the start speed to a stop"
+    PerfCatalog.Group.ACCELERATION -> if (e.test.isStanding) tr("From a standstill") else tr("Rolling start")
+    PerfCatalog.Group.DISTANCE -> if (e.test.rollout) tr("From a standstill · 1 ft rollout") else tr("From a standstill")
+    PerfCatalog.Group.BRAKING -> tr("Timed from the start speed to a stop")
 }
 
 @Composable
@@ -188,19 +190,19 @@ private fun CustomBuilder(ui: TestsUi, vm: PerfTestsViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Segmented(PerfCatalog.CustomKind.entries, f.kind, { kindLabel(it) }, { k -> vm.edit { it.copy(kind = k) } })
-        if (!distance) Stepper("From", f.from, unitWord, step) { v -> vm.edit { it.copy(from = v) } }
-        Stepper(if (distance) "Distance" else "To", f.to, unitWord, step) { v -> vm.edit { it.copy(to = v) } }
+        if (!distance) Stepper(tr("From"), f.from, unitWord, step) { v -> vm.edit { it.copy(from = v) } }
+        Stepper(if (distance) tr("Distance") else tr("To"), f.to, unitWord, step) { v -> vm.edit { it.copy(to = v) } }
         if (f.kind != PerfCatalog.CustomKind.BRAKING && (distance || f.from == 0)) {
             BoardRow(
-                "1 ft rollout", RoundedCornerShape(16.dp), subtitle = "Start timing after the first foot, as drag strips do",
+                tr("1 ft rollout"), RoundedCornerShape(16.dp), subtitle = tr("Start timing after the first foot, as drag strips do"),
                 container = s.surfaceContainer, toggled = f.rollout, onToggle = { on -> vm.edit { it.copy(rollout = on) } },
                 trailing = { BoardSwitch(f.rollout, null) },
             )
         }
         if (f.kind == PerfCatalog.CustomKind.BRAKING) {
             BoardRow(
-                "Start on the brake", RoundedCornerShape(16.dp),
-                subtitle = if (f.accelTrigger) "Timing starts at ${"%.1f".format(f.triggerG)} g of braking" else "Timing starts as the speed falls through the start speed",
+                tr("Start on the brake"), RoundedCornerShape(16.dp),
+                subtitle = if (f.accelTrigger) tr("Timing starts at {0} g of braking", "%.1f".format(f.triggerG)) else tr("Timing starts as the speed falls through the start speed"),
                 container = s.surfaceContainer, toggled = f.accelTrigger, onToggle = { on -> vm.edit { it.copy(accelTrigger = on) } },
                 trailing = { BoardSwitch(f.accelTrigger, null) },
             )
@@ -209,14 +211,14 @@ private fun CustomBuilder(ui: TestsUi, vm: PerfTestsViewModel) {
             Txt(ui.customLabel, Dt.style(20f, 650), color = s.onSurface, modifier = Modifier.weight(1f))
         }
         ui.problem?.let { Txt(it, BoardText.rowSub, color = s.error) }
-        BigButton("Use this test", vm::chooseCustom, icon = BoardIcons.Check, enabled = ui.problem == null && !ui.busy)
+        BigButton(tr("Use this test"), vm::chooseCustom, icon = BoardIcons.Check, enabled = ui.problem == null && !ui.busy)
     }
 }
 
 private fun kindLabel(k: PerfCatalog.CustomKind) = when (k) {
-    PerfCatalog.CustomKind.ACCELERATION -> "Speed"
-    PerfCatalog.CustomKind.DISTANCE -> "Distance"
-    PerfCatalog.CustomKind.BRAKING -> "Braking"
+    PerfCatalog.CustomKind.ACCELERATION -> tr("Speed")
+    PerfCatalog.CustomKind.DISTANCE -> tr("Distance")
+    PerfCatalog.CustomKind.BRAKING -> tr("Braking")
 }
 
 @Composable
@@ -228,8 +230,8 @@ private fun Stepper(label: String, value: Int, unit: String, step: Int, onChange
             Txt("$value $unit", Dt.style(22f, 650, tabular = true), color = s.onSurface)
         }
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            GroupButton("−", null, { onChange((value - step).coerceAtLeast(0)) }, 0, 2, height = 48.dp, contentDescription = "$label down $step", haptic = HapticEvent.Tick)
-            GroupButton("+", null, { onChange(value + step) }, 1, 2, height = 48.dp, contentDescription = "$label up $step", haptic = HapticEvent.Tick)
+            GroupButton("−", null, { onChange((value - step).coerceAtLeast(0)) }, 0, 2, height = 48.dp, contentDescription = tr("{0} down {1}", label, step), haptic = HapticEvent.Tick)
+            GroupButton("+", null, { onChange(value + step) }, 1, 2, height = 48.dp, contentDescription = tr("{0} up {1}", label, step), haptic = HapticEvent.Tick)
         }
     }
 }

@@ -1,0 +1,19 @@
+# Russian (ru): вы, short forms
+- the camera (the device): регистратор; front/rear camera: передняя/задняя камера
+- clip: ролик; event: событие; impact: удар; library: архив; time-lapse: таймлапс
+- lock / unlock / locked (clip): защитить / снять защиту / защищён; loop recording: циклическая запись
+- trip, drive: поездка; hard brake: резкое торможение
+- parking guard: охрана на парковке; parking mode: режим парковки
+- live view: живое видео (badge LIVE: ЭФИР); still picture: стоп-кадр; REC stays
+- pair / unpair / pairing: привязать / отвязать / привязка; connect: подключить(ся)
+- buttons on the camera, as in its own Russian: «Подключить телефон», «Связать», «Разрешить», «Отказать», «Меню», «Телефон», «Ещё», «Телефоны», «Все» (English in brackets where pairing needs them)
+- speed camera: камера скорости; alert: оповещение
+- Performance: замеры; test: замер; run: заезд; lap: круг; line: линия старта; reference lap: эталонный круг
+- arm / ready / done: «Готов» / ГОТОВ / ФИНИШ; rollout: роллаут; trap speed: скорость на финише; splits: отсечки
+- hotspot: точка доступа; mobile data: мобильная сеть; Data Saver: экономия трафика; Nearby devices: Устройства поблизости
+- SD card: SD-карта, then карта; storage: память; format: форматировать
+- share card: картинка с результатом; Incident pack: пакет ДТП
+- heat: нагрев; steps: обычный, тепло, горячо, критично
+- update: обновление; release: выпуск; logs: журналы; tile: плитка; speaker: динамик
+- navigation: навигация; route: маршрут; map: карта, so the SD card beside it is «карта памяти»; start picture: заставка; start screen: стартовый экран
+- card space: место на карте; too fast: превышение; break: перерыв

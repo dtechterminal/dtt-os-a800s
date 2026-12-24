@@ -1,0 +1,21 @@
+{
+ "4:3 crop": "RearMedia.kt",
+ "Earlier": "RearMedia.kt",
+ "Fit 16:9": "RearMedia.kt",
+ "Impact · {0}": "RearMedia.kt",
+ "Live · Connected": "RearMedia.kt",
+ "Live · Not recording": "RearMedia.kt",
+ "Live · Rec. error": "RearMedia.kt",
+ "Live · Recording": "RearMedia.kt",
+ "Live · Starting": "RearMedia.kt",
+ "Mute mic": "RearMediaService.kt",
+ "Muted": "RearMedia.kt",
+ "Not an event": "RearMediaService.kt",
+ "On · sound is recorded": "RearMedia.kt",
+ "Parking impact": "RearMedia.kt",
+ "Parking impact · {0}": "RearMedia.kt",
+ "Paused": "RearMedia.kt",
+ "Square fill": "RearMedia.kt",
+ "near {0}": "RearMedia.kt",
+ "parked at {0}": "RearMedia.kt"
+}

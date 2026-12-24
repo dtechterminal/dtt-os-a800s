@@ -19,6 +19,10 @@
 #   ANDROID_RELEASE_KEYSTORE_PASS    its store and key password
 #   ANDROID_SIGNING_LINEAGE_B64      apksigner lineage: Android debug cert -> dtt-release
 #
+# installer-programs builds dtt-install for Windows, macOS and Linux without a secret; sign-camera
+# also signs the SD set those programs and the web installer read (tools/release/package-sdset.sh);
+# installers packs the two together.
+#
 # The camera release holds only what we build: the slot image (our binaries plus Buildroot's
 # open-source userland) and its corresponding source (dtt-dashcam-VERSION-sources.tar, checked by
 # tools/release/check-sources.py; no release without it). Nothing of 70mai's (D9): CI has no
@@ -195,6 +199,7 @@ jobs:
           set -eu
           mkdir -p build
           cp os/out/slot.img "build/dtt-dashcam-${VERSION}-slot.img"
+          cp os/out/navd build/navd
           cp os/out/sizes.txt "build/dtt-dashcam-${VERSION}-sizes.txt"
           cp os/out/legal-manifest.csv "build/dtt-dashcam-${VERSION}-legal-manifest.csv"
           cp os/out/sources.tar "build/dtt-dashcam-${VERSION}-sources.tar"
@@ -239,8 +244,16 @@ jobs:
         run: |
           set -eu
           sh tools/release/package-camera.sh --slot "build/dtt-dashcam-${VERSION}-slot.img" --version "$VERSION" \
-            --counter "$COUNTER" --min-counter "$MIN_COUNTER" --out dist | tee pkg.txt
+            --counter "$COUNTER" --min-counter "$MIN_COUNTER" --navd build/navd --out dist | tee pkg.txt
+          rm build/navd   # in the signed package
           grep -E '^(public_key|key_id)=' pkg.txt >> "$GITHUB_OUTPUT"
+      - name: Sign the SD set for the installers (tools/release/package-sdset.sh)
+        env:
+          DTT_RELEASE_KEY: ${{ secrets.DTT_RELEASE_KEY }}
+        run: |
+          set -eu
+          sh tools/release/package-sdset.sh --slot "build/dtt-dashcam-${VERSION}-slot.img" --version "$VERSION" \
+            --counter "$COUNTER" --out sdset
       - name: Collect
         run: |
           set -eu
@@ -259,6 +272,126 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: camera
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdset
+          path: sdset/
+          if-no-files-found: error
+          retention-days: 7
+
+  # The dtt-install program (tools/install). No secret; the keys it trusts are the committed ones.
+  installer-programs:
+    needs: meta
+    strategy:
+      matrix:
+        include:
+          - { os: windows-2025, name: windows }
+          - { os: macos-15, name: macos }
+          - { os: ubuntu-24.04, name: linux }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      # No Visual C++ runtime to install first.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test on this system
+        run: cargo test --locked -p dtt-install
+      - name: Build
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          set -eu
+          mkdir -p programs
+          build() { rustup target add "$1"; cargo build --release --locked -p dtt-install --target "$1"; }
+          case $NAME in
+            windows)
+              build x86_64-pc-windows-msvc
+              cp target/x86_64-pc-windows-msvc/release/dtt-install.exe programs/dtt-install.exe ;;
+            macos)
+              build aarch64-apple-darwin
+              build x86_64-apple-darwin
+              lipo -create -output programs/dtt-install-macos \
+                target/aarch64-apple-darwin/release/dtt-install target/x86_64-apple-darwin/release/dtt-install
+              # Ad hoc: Apple silicon runs nothing unsigned. It is not a Developer ID.
+              codesign --force -s - programs/dtt-install-macos
+              codesign --verify programs/dtt-install-macos ;;
+            linux)
+              for a in x86_64 aarch64; do
+                build "$a-unknown-linux-musl"
+                cp "target/$a-unknown-linux-musl/release/dtt-install" "programs/dtt-install-linux-$a"
+              done
+              python3 -I tools/release/third-party.py dtt-install > programs/THIRD-PARTY.txt ;;
+          esac
+          ls -l programs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-program-${{ matrix.name }}
+          path: programs/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Program + signed set in one download per system. The set's signature was made in
+  # sign-camera; nothing is signed here.
+  installers:
+    needs: [meta, sign-camera, installer-programs]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      SOURCE_DATE_EPOCH: ${{ needs.meta.outputs.source_date_epoch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdset
+          path: sdset
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: installer-program-*
+          merge-multiple: true
+          path: programs
+      - name: Pack (tools/release/package-installers.py)
+        run: |
+          set -eu
+          python3 -I tools/release/package-installers.py --set "sdset/a800s-$VERSION" --version "$VERSION" \
+            --out dist --notices programs/THIRD-PARTY.txt --windows programs/dtt-install.exe \
+            --macos programs/dtt-install-macos --linux programs/dtt-install-linux-x86_64:x86_64 \
+            --linux programs/dtt-install-linux-aarch64:aarch64
+      - name: The packed program accepts the signed set
+        run: |
+          set -eu
+          mkdir unpacked && tar -xzf dist/dtt-install-linux-x86_64.tar.gz -C unpacked
+          # No 70mai file in CI (D9): it must get past its own files and stop at that one.
+          if "unpacked/dtt-install-$VERSION/dtt-install" no-such-file unpacked > out.txt 2>&1; then exit 1; fi
+          cat out.txt
+          grep -q "^DTT Dashcam $VERSION for the 70mai A800S" out.txt
+          grep -q "There is no file no-such-file" out.txt
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: ${{ !github.event.repository.private }}
+        with:
+          subject-path: dist/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers
           path: dist/
           if-no-files-found: error
           retention-days: 7
@@ -379,7 +512,7 @@ jobs:
           retention-days: 7
 
   release:
-    needs: [meta, sign-camera, sign-android]
+    needs: [meta, sign-camera, sign-android, installers]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -393,7 +526,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The signed sets only (camera, android), not the *-build artifacts.
+      # The signed sets and the installers, not the *-build artifacts.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: camera
@@ -401,6 +534,10 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: android
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installers
           path: dist
       - name: dtt-release
         run: cargo build --release --locked -p dtt-release
@@ -414,7 +551,8 @@ jobs:
           # shellcheck disable=SC2086 # args is a list of plain words
           target/release/dtt-release release-index --tag "$TAG" \
             --published-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --public-key "$PUBLIC_KEY" \
-            --camera "dist/dtt-dashcam-$VERSION.dttpkg" $args --out dist/release.json
+            --camera "dist/dtt-dashcam-$VERSION.dttpkg" \
+            --addon "navd=dist/dtt-navigation-$VERSION.dttpkg" $args --out dist/release.json
           python3 -I tools/release/check-release-json.py dist/release.json dist
           # No release without its corresponding source (GPL/LGPL, os/README.md).
           python3 -I tools/release/check-sources.py "dist/dtt-dashcam-$VERSION-sources.tar" \
@@ -437,9 +575,12 @@ jobs:
             echo
             echo "---"
             echo
-            echo "- Camera: \`dtt-dashcam-$VERSION.dttpkg\` (counter $(sed -n 's/.*"counter":\([0-9]*\).*/\1/p' dist/release.json), slot update, A/B with automatic fallback), for cameras set up for updates over Wi-Fi; that way has not been proven on a camera yet. To install by SD card, use \`dtt-dashcam-$VERSION-slot.img\` as the README's Install section says."
+            echo "- **To install on the camera, or update it by memory card:** download \`dtt-install-windows.zip\`, \`dtt-install-macos.zip\` or \`dtt-install-linux-….tar.gz\`, unpack it and start \`dtt-install\`. You also need your own copy of 70mai's firmware file; the README's [Install](https://github.com/$GITHUB_REPOSITORY#install) section says how."
+            echo "- Camera: \`dtt-dashcam-$VERSION.dttpkg\` (counter $(sed -n 's/.*"counter":\([0-9]*\).*/\1/p' dist/release.json), slot update, A/B with automatic fallback), for cameras set up for updates over Wi-Fi; that way has not been proven on a camera yet."
+            echo "- Navigation (optional): \`dtt-navigation-$VERSION.dttpkg\` adds maps and route guidance to a camera that runs $VERSION. The app fetches and installs it when you switch navigation on; there is nothing to download by hand."
             echo "- Android: \`dtt-a800s-full-$VERSION.apk\` (dtt.a800s) and \`dtt-a800s-live-$VERSION.apk\` (dtt.a800s.live). Install both; they update the earlier builds in place."
             echo "- Source: \`dtt-dashcam-$VERSION-sources.tar\` is the corresponding source of the GPL and LGPL software in the camera image (busybox, mtd-utils, U-Boot tools, libnl, the GCC runtime, Linux headers), with the licence texts, the Buildroot configuration and \`SOURCES.md\` on how to rebuild; \`dtt-dashcam-$VERSION-legal-manifest.csv\` lists every package and licence. Our own code is this repository at \`$TAG\`."
+            echo "- \`dtt-dashcam-$VERSION-sdcard-set.zip\` is the signed set of our files for the web installer; \`dtt-dashcam-$VERSION-slot.img\` is the slot image alone."
             echo "- \`release.json\` is the machine-readable index the app reads; \`SHA256SUMS\` lists every asset."
           } > notes.md
           cat notes.md

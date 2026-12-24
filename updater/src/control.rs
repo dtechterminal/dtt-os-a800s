@@ -13,6 +13,8 @@ use crate::error::{Code, Result, UpdateError, err};
 pub trait ServiceControl {
     /// Restarts one service (scope `service`).
     fn restart(&mut self, name: &str) -> Result<()>;
+    /// Stops one service (an add-on that is removed).
+    fn stop(&mut self, name: &str) -> Result<()>;
     /// Waits until `name` has run `window_s` seconds without exiting. False if it
     /// exited, was restarted or failed in that time.
     fn wait_healthy(&mut self, name: &str, window_s: u64) -> Result<bool>;
@@ -82,6 +84,11 @@ impl SupervisorClient {
 impl ServiceControl for SupervisorClient {
     fn restart(&mut self, name: &str) -> Result<()> {
         let req = serde_json::json!({"op": "restart", "name": name}).to_string();
+        self.call(&req).map(|_| ())
+    }
+
+    fn stop(&mut self, name: &str) -> Result<()> {
+        let req = serde_json::json!({"op": "stop", "name": name}).to_string();
         self.call(&req).map(|_| ())
     }
 

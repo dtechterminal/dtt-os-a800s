@@ -31,6 +31,7 @@ import androidx.compose.runtime.setValue
 import dtt.a800s.connection.AssociationUi
 import dtt.a800s.connection.ChooserResult
 import dtt.a800s.connection.LinkException
+import dtt.a800s.i18n.tr
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -53,7 +54,7 @@ class PendingAssociationUi : AssociationUi {
         val d = CompletableDeferred<ChooserResult>()
         chooser = d
         withContext(Dispatchers.Main) {
-            val l = launcher ?: throw LinkException(LinkException.Reason.CANCELLED, "Screen not shown")
+            val l = launcher ?: throw LinkException(LinkException.Reason.CANCELLED, tr("Screen not shown"))
             l(IntentSenderRequest.Builder(sender).build())
         }
         return d.await()
@@ -120,17 +121,17 @@ private fun SimulatedChooser(name: String, answer: (Boolean) -> Unit) {
                     androidx.compose.ui.Modifier.size(56.dp).clip(androidx.compose.foundation.shape.CircleShape).background(s.primaryContainer),
                     contentAlignment = androidx.compose.ui.Alignment.Center,
                 ) { Icon(BoardIcons.Videocam, contentDescription = null, tint = s.onPrimaryContainer, modifier = androidx.compose.ui.Modifier.size(28.dp)) }
-                Txt("Allow DTT to manage $name?", Dt.style(24f, 500, lineHeight = 1.2f), color = s.onSurface, textAlign = TextAlign.Center)
+                Txt(tr("Allow DTT Dashcam to manage {0}?", name), Dt.style(24f, 500, lineHeight = 1.2f), color = s.onSurface, textAlign = TextAlign.Center)
                 Txt(
-                    "DTT will be able to connect to this camera over Wi-Fi without asking again. Your phone's own Wi-Fi and internet stay as they are.",
+                    tr("DTT Dashcam will be able to connect to this camera over Wi-Fi without asking again. Your phone's own Wi-Fi and internet stay as they are."),
                     Dt.style(14.5f), color = s.onSurfaceVariant, textAlign = TextAlign.Center,
                 )
                 androidx.compose.foundation.layout.Column(
                     androidx.compose.ui.Modifier.fillMaxWidth().padding(top = 6.dp),
                     verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(2.dp),
                 ) {
-                    ChooserButton("Allow", groupShape(0, 2), s.primary, s.onPrimary) { answer(true) }
-                    ChooserButton("Don't allow", groupShape(1, 2), s.secondaryContainer, s.onSecondaryContainer) { answer(false) }
+                    ChooserButton(tr("Allow"), groupShape(0, 2), s.primary, s.onPrimary) { answer(true) }
+                    ChooserButton(tr("Don't allow"), groupShape(1, 2), s.secondaryContainer, s.onSecondaryContainer) { answer(false) }
                 }
                 Txt("Simulated camera: on a phone this is Android's own sheet", Dt.style(12f), color = s.onSurfaceVariant, textAlign = TextAlign.Center)
             }

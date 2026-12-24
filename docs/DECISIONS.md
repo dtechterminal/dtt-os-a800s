@@ -29,6 +29,7 @@ Status: **open** (proposed, waiting for the owner), **decided** (owner confirmed
 | D24 | Live view in a hot camera | Heat does not end live view, in the app or in Android Auto (owner, 22 Dec 2026). From heat step 2 the camera refuses updates; the lower bitrate and frame rate and the power-off when critical stay as they are. | decided |
 | D25 | Forged journal on the card | Someone who holds the card can place a made-up journal that the recorder then signs. Known, and left for later (owner, 22 Dec 2026). | decided |
 | D26 | Checks on GitHub | All checks run on every push to `api-core` and `main`, and a known vulnerability or a licence outside the policy stops a release (owner, 22 Dec 2026). | decided |
+| D27 | New features and the firmware | Features added after 1.0.0 are not bundled into the camera's firmware (owner, 24 Dec 2026). Navigation is an add-on the app installs (navd/README.md); a camera language is a file the app sends. Only small settings inside the programs that are there anyway stay in the image. | decided |
 | UI-1 | Colour | Follow the wallpaper; indigo #4355B9 fallback; recording red and heat amber fixed Approved 18 Dec 2026. | decided |
 | UI-2 | Navigation | Hub with no tab bar (draft 3) vs four tabs (draft 2). Recommendation: hub Approved 18 Dec 2026. | decided |
 | UI-3 | Pairing code vs QR | Code (prototype) Approved 18 Dec 2026. Superseded by UI-12 on 18 Dec 2026. | superseded |
@@ -45,3 +46,5 @@ Status: **open** (proposed, waiting for the owner), **decided** (owner confirmed
 | D17 | Security additions | Adopted (owner, 18 Dec 2026), see PLAN §11. Each item states its phase there. Encrypted recordings are opt-in (off by default) and wait for the Phase 0 CPU measurement. | decided |
 
 **Note on UI-13, 19 Dec 2026.** The Sarvam account has no credits (HTTP 402), so for the interim the owner chose Kokoro-82M (Apache-2.0, voice `af_heart`) for the built-in English pack, imported through `voicegen render --import` (voice/README.md "Built-in voice"). UI-13 is unchanged: English goes back to Sarvam Bulbul v4 Flash `simran_en_customer` once credits are topped up. Hindi is not rendered yet.
+
+**Note on UI-13, 24 Dec 2026.** Hindi, Spanish, Brazilian Portuguese, Russian, Turkish, Polish and Persian are rendered, each with a voice whose model and recordings allow it (voice/README.md "Voices and licences"). The overspeed, rest and guidance prompts are in the speed-camera pack as optional clips, so firmware from before them still takes it.

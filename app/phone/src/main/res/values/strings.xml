@@ -1,35 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Only names Android itself reads (manifest, tile). Every other text goes through tr() (i18n/Tr.kt). -->
 <resources>
-    <string name="app_name">DTT Dashcam</string>
-    <string name="camera_model">A800S</string>
-    <string name="channel_link">Camera connection</string>
-    <string name="channel_link_desc">Shown while the app holds the app-only Wi-Fi link to the camera.</string>
-    <string name="channel_events">Camera events</string>
-    <string name="channel_events_desc">Impacts and heat warnings from the camera.</string>
-    <string name="recording">Recording</string>
-    <string name="not_recording">Not recording</string>
-    <string name="connecting">Connecting…</string>
-    <string name="connecting_to">Connecting to %1$s…</string>
-    <string name="not_connected_to">%1$s · not connected</string>
-    <string name="link_explainer">Connected over the app-only link. Phone internet unchanged.</string>
-    <!-- Phones without STA+STA for local-only links (WifiManager.isStaConcurrencyForLocalOnlyConnectionsSupported). -->
-    <string name="link_explainer_no_sta">Connected over the app-only link. The phone\'s other Wi-Fi is off meanwhile.</string>
-    <string name="pair_again">Pair again</string>
-    <string name="lock_clip">Lock clip</string>
-    <string name="disconnect">Disconnect</string>
-    <string name="tap_to_connect">Tap to connect</string>
-    <string name="tap_to_connect_to">Tap to connect to %1$s</string>
-    <string name="tap_to_connect_why">Android didn\'t let the app connect on its own when the car connected.</string>
-    <string name="tap_to_pair">Tap to pair</string>
-    <string name="tile_label">A800S</string>
+    <string name="app_name" translatable="false">DTT Dashcam</string>
+    <string name="camera_model" translatable="false">A800S</string>
+    <string name="tile_label" translatable="false">A800S</string>
     <!-- Picture-in-picture live view (the Live screen). -->
-    <string name="pip_title">A800S live</string>
-    <string name="pip_lock_clip">Lock clip</string>
-    <string name="pip_switch_camera">Switch camera</string>
-    <string name="channel_downloads">Clip downloads</string>
-    <string name="channel_downloads_desc">Progress while clips are saved from the camera, and the result.</string>
-    <string name="channel_updates">Software updates</string>
-    <string name="channel_updates_desc">New versions of this app and of the camera\'s software, and when the camera\'s update is ready to install.</string>
-    <string name="install_now">Install now</string>
-    <string name="download_cancel">Cancel</string>
 </resources>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="media_app_name">A800S रियर</string>
+    <string name="widget_description">कैमरे की स्थिति और कनेक्ट बटन</string>
+    <string name="widget_preview_storage">स्टोरेज</string>
+    <string name="widget_preview_heat">तापमान 52°</string>
+</resources>
