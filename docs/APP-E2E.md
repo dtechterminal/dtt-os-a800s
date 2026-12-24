@@ -398,7 +398,7 @@ switch back, while recorderd still owns the card.
    Settings readout against `camweb -ctl settings`, Health (the headline names its sensor,
    A51), clip names against the camera's time (A49).
 4. **Pull and delete, still in the recorderd boot:**
-   1. `rm -f /data/recorder /data/recorder.attempts; sync`: the next boot is cardv's.
+   1. `echo recorder=cardv > /data/recorder; rm -f /data/recorder.attempts; sync`: the next boot is cardv's.
    2. Pull `/mnt/mmc/dtt-test/e2e` to `~/a800s-dtt-build/app-e2e<N>/dtt-test-e2e/` and check
       the sizes and the GPS logs' md5. The set being written is incomplete; that is expected.
    3. `rm -r /mnt/mmc/dtt-test; sync; ls /mnt/mmc`: only cardv's folders and logs, `.final`
