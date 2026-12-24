@@ -1065,8 +1065,8 @@ current certificate equal to `cert_sha256`. Anything else is refused, deleted an
 
 | Android | Install |
 |---|---|
-| all | PackageInstaller session; Android asks the user for every update (`STATUS_PENDING_USER_ACTION`): opened at once when the app is on screen, else a notification "Update … Tap to finish installing" |
-| 12+ (API 31+) | the session also sets `setRequireUserAction(USER_ACTION_NOT_REQUIRED)`, but Android honours that only for an app that declares `UPDATE_PACKAGES_WITHOUT_USER_ACTION`. This app does not, so an update never installs without the question. 13+ also marks the source as a downloaded file |
+| all | PackageInstaller session. When Android asks the user (`STATUS_PENDING_USER_ACTION`; always before Android 12), the question is opened at once when the app is on screen, else a notification "Update … Tap to finish installing" |
+| 12+ (API 31+) | the session sets `setRequireUserAction(USER_ACTION_NOT_REQUIRED)` and the app declares `UPDATE_PACKAGES_WITHOUT_USER_ACTION` (since the version after 1.0.0), so an update of this app, or of a package it installed before, needs no question. Android may still ask, and the update from 1.0.0 does. 13+ also marks the source as a downloaded file |
 | all | "Install unknown apps" must be on for the app (`REQUEST_INSTALL_PACKAGES`, full flavour only): otherwise "Allow" on the Update screen and a notification open `ACTION_MANAGE_UNKNOWN_APP_SOURCES` |
 
 A downloaded update installs in the background only while the app is not on screen and the
