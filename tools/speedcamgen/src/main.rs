@@ -16,16 +16,21 @@ mod lists;
 mod osm;
 mod road;
 
-/// ISO 3166-1 alpha-2, without India: the app has a better list for it (netbus.in).
+/// ISO 3166-1 alpha-2, without India: the app has a better list for it (netbus.in), and without
+/// [`BANNED`].
 pub const COUNTRIES: &str = "\
-AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT \
-BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH \
-ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT \
-HU ID IE IL IM IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT \
-LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL \
-NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH \
-SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM \
-US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW";
+AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT \
+BV BW BY BZ CA CC CD CF CG CI CK CL CM CN CO CR CU CV CW CX CY CZ DJ DK DM DO DZ EC EE EG EH ER \
+ES ET FI FJ FK FM FO GA GB GD GE GG GH GI GL GM GN GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE \
+IL IM IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LK LR LS LT LU LV LY \
+MA MC MD ME MF MG MH ML MM MN MO MP MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU \
+NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RO RU RW SA SB SC SD SE SG SH SI SJ SK SL SM \
+SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TT TV TW TZ UA UG UM US UY UZ VA VC \
+VE VG VI VN VU WF WS YE ZA ZM ZW";
+
+/// No list is made for these: their law forbids drivers a device or an app that warns of speed
+/// cameras. README.md says where that comes from.
+pub const BANNED: &str = "BA CH DE FR GF GP LI MK MQ RE RS TR YT";
 
 /// Servers open to any project (wiki.openstreetmap.org/wiki/Overpass_API, 23 Dec 2026), asked in
 /// turn when one is busy. Not overpass-api.de: that one is for people who edit the map.
@@ -130,6 +135,9 @@ fn run(args: &[String]) -> Result<(), String> {
             "--endpoint" => endpoints.push(val()?),
             "--pause" => pause = val()?.parse().map_err(|_| "--pause: seconds")?,
             c if COUNTRIES.split_whitespace().any(|x| x == c) => codes.push(c.to_string()),
+            c if BANNED.split_whitespace().any(|x| x == c) => {
+                return Err(format!("{c}: no list, its law bans camera warnings"));
+            }
             _ => return Err(format!("{a}?\n{USAGE}")),
         }
     }

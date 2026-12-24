@@ -105,6 +105,10 @@ pub fn build(raw: &Path, previous: Option<&Path>, out: &Path) -> Result<Vec<Stri
     let mut checked = old.as_ref().map_or(String::new(), |o| o.checked.clone());
     let mut files: BTreeMap<String, (Entry, Vec<u8>)> = BTreeMap::new();
     for e in old.map(|o| o.countries).unwrap_or_default() {
+        // A country taken off the list loses its old file too.
+        if !crate::COUNTRIES.split_whitespace().any(|c| c == e.code) {
+            continue;
+        }
         let p = previous
             .expect("has an index")
             .join(format!("{}.json", e.code));

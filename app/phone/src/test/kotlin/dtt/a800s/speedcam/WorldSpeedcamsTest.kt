@@ -166,7 +166,7 @@ class WorldSpeedcamsTest {
 
         val u = ui(listOf("SI", "LU", "MC"))
         assertEquals("Slovenia, Luxembourg, Monaco", u.names)
-        assertEquals("Slovenia: 284 cameras, 15 Dec 2026\nLuxembourg: not downloaded yet\nMonaco: no cameras on the map\nChecked today 09:30", u.osm)
+        assertEquals("Slovenia: 284 cameras, 15 Dec 2026\nLuxembourg: not downloaded yet\nMonaco: no list for this country\nChecked today 09:30", u.osm)
         assertNull(u.partial)
         assertNull(ui(listOf("IN")).osm, "India alone shows netbus.in's rows only")
         assertTrue(ui(listOf("LU"), s = CountryListsState(error = ListError.NONE_YET)).osm!!.endsWith("The lists for other countries are not published yet"))

@@ -153,6 +153,34 @@ fn a_list_changes_only_with_its_cameras() {
 }
 
 #[test]
+fn a_country_that_bans_warnings_has_no_list() {
+    let (all, banned) = (crate::COUNTRIES, crate::BANNED);
+    let banned: Vec<&str> = banned.split_whitespace().collect();
+    assert!(all.split_whitespace().all(|c| !banned.contains(&c)));
+
+    // Nor does it keep the one it had, and a new answer changes nothing.
+    let d = Dir::new("banned");
+    let (first, second) = (d.sub("out1", &[]), d.sub("out2", &[]));
+    let raw = d.sub("raw1", &[("EE.json", &answer("2026-12-01", 30))]);
+    lists::build(&raw, None, &first).unwrap();
+    let text = std::fs::read_to_string(first.join(lists::INDEX)).unwrap();
+    std::fs::write(first.join(lists::INDEX), text.replace("\"EE\"", "\"DE\"")).unwrap();
+    std::fs::rename(first.join("EE.json"), first.join("DE.json")).unwrap();
+    let raw = d.sub(
+        "raw2",
+        &[("DE.json", &answer("2026-12-02", 30)), ("LU.json", ANSWER)],
+    );
+    lists::build(&raw, Some(&first), &second).unwrap();
+    let codes: Vec<String> = index(&second)
+        .countries
+        .into_iter()
+        .map(|c| c.code)
+        .collect();
+    assert_eq!(codes, ["LU"]);
+    assert!(!second.join("DE.json").exists());
+}
+
+#[test]
 fn a_list_that_loses_half_its_cameras_is_not_believed() {
     let d = Dir::new("shrink");
     let first = d.sub("out1", &[]);

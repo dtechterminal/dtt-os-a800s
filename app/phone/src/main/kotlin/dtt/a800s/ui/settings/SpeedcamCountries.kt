@@ -97,7 +97,7 @@ object CountriesText {
             val held = lists.held[c]
             val what = when {
                 held != null -> counted(held.cameras, held.updated, locale)
-                lists.index != null && lists.index.of(c) == null -> tr("no cameras on the map")
+                lists.index != null && lists.index.of(c) == null -> tr("no list for this country")
                 else -> tr("not downloaded yet")
             }
             tr("{0}: {1}", name(c, locale), what)
@@ -140,7 +140,7 @@ object CountriesText {
                 c == WorldSpeedcams.INDIA && netbus.version != null -> trn(netbus.count, "{1} camera, from netbus.in", "{1} cameras, from netbus.in", number(netbus.count, locale))
                 c == WorldSpeedcams.INDIA -> tr("From netbus.in")
                 e != null -> counted(e.cameras, e.updated, locale)
-                lists.index != null -> tr("no cameras on the map")
+                lists.index != null -> tr("no list for this country")
                 else -> tr("not downloaded yet")
             }
             CountryChoice(c, name(c, locale), sub, c in chosen)
@@ -178,7 +178,7 @@ internal fun SpeedcamCountryGroup(ui: CountriesUi, haptics: Haptics, onChoose: (
         }
         ui.partial?.let { Txt(it, style = BoardText.rowSub, color = muted, modifier = note) }
         Txt(
-            tr("Some countries, such as Germany, France and Switzerland, do not allow camera warnings while driving. Check the rules where you drive."),
+            tr("Some countries, such as Germany, France and Switzerland, do not allow camera warnings while driving, so there are no lists for them. Check the rules where you drive."),
             style = BoardText.rowSub, color = muted, modifier = note,
         )
     }
