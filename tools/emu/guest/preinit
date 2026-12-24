@@ -26,6 +26,13 @@ if grep -qw 'dtt_emu.shell=1' /proc/cmdline; then
 	( stty -echo 2>/dev/null; echo "@@DTTEMU-""SHELL@@"; exec sh -c 'cat | exec sh 2>&1' ) \
 		</dev/hvc0 >/dev/hvc0 2>&1 &
 fi
+# dtt_emu.recorder=cardv (verify's checks of the services): the image runs its cardv services
+# file, not recorderd by default (supervisor/README.md "Recorder switch"). recorderd ends at
+# once without the camera's hardware and reboots the board; cardv can be stopped. Changed in
+# this boot's RAM only.
+if grep -qw 'dtt_emu.recorder=cardv' /proc/cmdline; then
+	sed -i 's/^by_default = true$/by_default = false/' /etc/dtt/services.toml
+fi
 umount /sys
 umount /proc
 exec /init "$@"

@@ -717,6 +717,9 @@ const CARD_CHECK_US: u64 = 5_000_000;
 /// How long after its due time a clip set may still be recorded: the leader's next key frame,
 /// one that is late.
 const LATE_KEY_US: u64 = 5_000_000;
+/// Frames that long with nothing to record on, or with recording off: the recorder has started
+/// ([`Engine::set_ready_file`]).
+const READY_IDLE_US: u64 = 5_000_000;
 /// A moment may be marked this far ahead (a phone's clock is not the camera's).
 pub const MARK_AHEAD_S: i64 = 300;
 /// Restart attempts of a faulted channel, at most this often.
@@ -867,6 +870,9 @@ pub struct Engine {
     video_out: Option<Box<dyn VideoOut>>,
     /// Created when the first main clip opens ([`Engine::set_ready_file`]), then `None`.
     ready_file: Option<PathBuf>,
+    /// The first front frame that had nowhere to go (no card, recording off), for
+    /// `ready_file`: [`READY_IDLE_US`] later the recorder counts as started.
+    idle_since_us: Option<u64>,
     /// GPS minus clock (s) of the last fix that found the clock wrong: a second fix must agree
     /// before a valid clock is stepped.
     gps_step_seen: Option<i64>,
@@ -1496,6 +1502,7 @@ impl Engine {
             slow_reported: false,
             video_out: None,
             ready_file: None,
+            idle_since_us: None,
             gps_step_seen: None,
             gps_sets: 0,
             gps_agrees: false,
@@ -1619,9 +1626,25 @@ impl Engine {
 
     /// A file to create when the first main clip opens: the supervisor's "recording" gate
     /// (`/tmp/recorderd_rec`, as cardv's `/tmp/cardv_rec`), so Wi-Fi and camweb start once
-    /// recording does instead of on their 20 s timeout.
+    /// recording does instead of on their 20 s timeout. Without a card, or with recording
+    /// off, it is created once frames have come for [`READY_IDLE_US`]: such a start is no
+    /// failed one, which the supervisor would answer with the stock recorder.
     pub fn set_ready_file(&mut self, path: PathBuf) {
         self.ready_file = Some(path);
+    }
+
+    /// Creates the ready file, once.
+    fn mark_ready(&mut self, why: &str, more: &str) {
+        let Some(p) = self.ready_file.take() else {
+            return;
+        };
+        eprintln!(
+            "recorderd: {why} at uptime {} s{more}",
+            crate::sys::uptime()
+        );
+        if let Err(e) = std::fs::write(&p, b"") {
+            eprintln!("recorderd: ready file {}: {e}", p.display());
+        }
     }
 
     /// The media comes through feed threads ([`crate::runner::run_threads`]): the ledger's
@@ -2610,6 +2633,15 @@ impl Engine {
         // it came into the queue (crate::live).
         let params = if au.key { key_params(&au.data) } else { None };
         if !self.recording || !self.sd_present {
+            if self.ready_file.is_some() && au.stream == self.leader() {
+                let since = *self.idle_since_us.get_or_insert(au.pts_us);
+                if au.pts_us.saturating_sub(since) >= READY_IDLE_US {
+                    self.mark_ready(
+                        "started without recording",
+                        " (no card, or recording is off)",
+                    );
+                }
+            }
             self.skip(au.stream, Skip::NotRecording);
             return;
         }
@@ -3127,17 +3159,9 @@ impl Engine {
         w.cw = Some(cw);
         w.set = Some(set_index);
         w.idle = Skip::NoFile;
-        if stream.kind == StreamKind::Main
-            && let Some(p) = self.ready_file.take()
-        {
+        if stream.kind == StreamKind::Main && self.ready_file.is_some() {
             // The boot-to-recording mark (README "Boot to recording").
-            eprintln!(
-                "recorderd: first clip open at uptime {} s ({rel})",
-                crate::sys::uptime()
-            );
-            if let Err(e) = std::fs::write(&p, b"") {
-                eprintln!("recorderd: ready file {}: {e}", p.display());
-            }
+            self.mark_ready("first clip open", &format!(" ({rel})"));
         }
         self.step("open_writer", t);
         Ok(())
