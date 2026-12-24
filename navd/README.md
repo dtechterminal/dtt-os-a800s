@@ -51,4 +51,5 @@ tests, the shell simulator and `camweb -mock`.
 ## By hand on a lab image
 
 A development image has version 0.0.0 and counter 0, which no package can have. Copy the program:
-`os/out/navd` to `/pkg/a/bin/navd`, mode 0755.
+`os/out/navd` to `/pkg/a/bin/navd`, mode 0755, then `chown -Rh updater:updater /pkg/a/bin`: the
+updater cannot remove it from a folder that root made (24 Dec 2026).

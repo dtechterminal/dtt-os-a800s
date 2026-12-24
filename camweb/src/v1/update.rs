@@ -125,7 +125,18 @@ pub fn remove_addon(v1: &V1, name: &str) -> Result<(), ApiError> {
     };
     updater::remove_addon(cfg, name)
         .map(|_| ())
-        .map_err(|e| unavailable(&e))
+        .map_err(|e| match e {
+            // It answered: not the same as an updater that does not.
+            CallError::Failed { .. } => {
+                log(&format!("update: remove {name}: {e}"));
+                ApiError::new(
+                    500,
+                    "internal",
+                    format!("the updater could not remove it: {e}"),
+                )
+            }
+            e => unavailable(&e),
+        })
 }
 
 /// 409 `not_armed`: the camera's boot environment has no A/B boot script yet.
