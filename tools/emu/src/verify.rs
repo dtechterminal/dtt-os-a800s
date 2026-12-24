@@ -424,6 +424,20 @@ pub(crate) fn power_on(
     card: Option<&Path>,
     r: &mut Report,
 ) -> Result<Option<Boot>, String> {
+    power_on_with(o, flash, n, emu_shell, card, " dtt_emu.recorder=cardv", r)
+}
+
+/// [`power_on`] with more for the guest's command line (guest/preinit), in place of the option
+/// that has the image run cardv.
+fn power_on_with(
+    o: &Opts,
+    flash: &Path,
+    n: u32,
+    emu_shell: bool,
+    card: Option<&Path>,
+    options: &str,
+    r: &mut Report,
+) -> Result<Option<Boot>, String> {
     let nandf = Nand::open(flash).map_err(|e| e.to_string())?;
     let mut ub = UBoot::power_on(&nandf)?;
     r.check(
@@ -454,6 +468,7 @@ pub(crate) fn power_on(
     if card.is_some() {
         cmdline.push_str(&format!(" dtt.sdlog={SD_GUEST_DEVS}"));
     }
+    cmdline.push_str(options);
     let shell_socket = emu_shell.then(|| o.work.join(format!("shell-{n}.sock")));
     if let Some(p) = &shell_socket {
         cmdline.push_str(" dtt_emu.shell=1");
@@ -556,6 +571,74 @@ fn park_hardware_services(q: &mut Qemu, r: &mut Report, debug_sdlog: bool, boot_
     if boot_tiers {
         check_gps_mux(q, r, debug_sdlog);
     }
+}
+
+/// The recorder switch as shipped (supervisor/README.md "Recorder switch"): with no
+/// `/data/recorder` the image starts recorderd. It cannot record without the camera's hardware,
+/// ends and reboots the board; the second boot does the same, and the third records with cardv.
+/// Skipped with a slot package to install: its trial boot counts the power-ons.
+fn check_default_recorder(
+    o: &Opts,
+    flash: &Path,
+    card: &Path,
+    debug_sdlog: bool,
+    r: &mut Report,
+) -> Result<(), String> {
+    r.section("7b. The recorder of the image as shipped, and the fall-back to cardv");
+    for attempt in 1..=2 {
+        let Some(mut b) = power_on_with(o, flash, 3 + attempt, false, Some(card), "", r)? else {
+            return Ok(());
+        };
+        let end = b.q.wait_exit(Duration::from_secs(600));
+        let said = b.q.transcript().contains(&format!(
+            "recorder switch: recorderd (/etc/dtt/services-recorderd.toml), attempt {attempt} of 2"
+        ));
+        // A debug image sends the supervisor's messages to the SD log; the count, read in the
+        // third boot, says the same.
+        r.check(
+            end.is_ok() && (said || debug_sdlog),
+            &format!(
+                "start {attempt} without /data/recorder: recorderd runs, ends without its hardware, and the board reboots"
+            ),
+            &format!("{end:?}, supervisor's message on the console: {said}"),
+        );
+        if end.is_err() {
+            b.q.kill();
+            return Ok(());
+        }
+    }
+    let Some(mut b) = power_on_with(o, flash, 6, false, Some(card), "", r)? else {
+        return Ok(());
+    };
+    let q = &mut b.q;
+    let up = q.attach_console(Duration::from_secs(300));
+    if r.check(
+        up.is_ok(),
+        "the third start reaches the console",
+        up.as_ref().err().map_or("", |e| e.as_str()),
+    ) {
+        let (_, out) = sh(
+            q,
+            "cat /data/recorder.attempts; grep -o '\"version\": \"[^\"]*\"' /etc/dtt/release.json; \
+             dtt-supervisor --config /etc/dtt/services.toml ctl status 2>&1",
+        );
+        let version = out
+            .split("\"version\": \"")
+            .nth(1)
+            .and_then(|t| t.split('"').next())
+            .unwrap_or("?");
+        r.check(
+            out.lines().any(|l| l == format!("2 {version}"))
+                && service_state(&out, "cardv").is_some()
+                && service_state(&out, "recorderd").is_none(),
+            "after two starts that did not record, cardv is the recorder; the count names this image's version",
+            &out,
+        );
+        park_hardware_services(q, r, debug_sdlog, false);
+        let _ = q.send_line("poweroff");
+        let _ = q.wait_exit(Duration::from_secs(60));
+    }
+    Ok(())
 }
 
 /// The shipping cardv exec has `--gps-mux` (services.toml). QEMU has no GPS chip behind
@@ -1718,6 +1801,9 @@ pub fn run(o: &Opts) -> Result<Report, String> {
                     .collect::<Vec<_>>()
             ),
         );
+    }
+    if update.is_none() {
+        check_default_recorder(o, &flash, &card, debug_sdlog, &mut r)?;
     }
     if let Some((_, u)) = &update {
         r.section("8. The slot package's trial boot and confirm");

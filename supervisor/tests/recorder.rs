@@ -68,14 +68,86 @@ fn switch_values_and_choices() {
     assert_eq!(value("#recorder=recorderd", "recorder"), None);
 
     let on = Some("recorder=recorderd\n");
-    assert_eq!(choose(None, None, 2), Choice::Stock(None));
-    assert_eq!(choose(Some("recorder=cardv"), None, 2), Choice::Stock(None));
-    assert_eq!(choose(Some(""), Some("0"), 2), Choice::Stock(None));
-    assert_eq!(choose(on, None, 2), Choice::Recorderd(1));
-    assert_eq!(choose(on, Some("1\n"), 2), Choice::Recorderd(2));
-    assert!(matches!(choose(on, Some("2"), 2), Choice::Stock(Some(_))));
+    let asked = |sw, attempts| choose(sw, false, attempts, None, 2);
+    assert_eq!(asked(None, None), Choice::Stock(None));
+    assert_eq!(asked(Some("recorder=cardv"), None), Choice::Stock(None));
+    assert_eq!(asked(Some(""), Some("0")), Choice::Stock(None));
+    assert_eq!(asked(on, None), Choice::Recorderd(1));
+    assert_eq!(asked(on, Some("1\n")), Choice::Recorderd(2));
+    assert!(matches!(asked(on, Some("2")), Choice::Stock(Some(_))));
     // An unreadable count is the safe side: cardv.
-    assert!(matches!(choose(on, Some("x"), 2), Choice::Stock(Some(_))));
+    assert!(matches!(asked(on, Some("x")), Choice::Stock(Some(_))));
+    assert!(matches!(asked(on, Some("")), Choice::Stock(Some(_))));
+
+    // recorderd by default: only a `recorder=` line that names something else means cardv.
+    let ours = |sw, attempts| choose(sw, true, attempts, None, 2);
+    for sw in [None, Some(""), Some("sd=/mnt/mmc\n#recorder=cardv\n"), on] {
+        assert_eq!(ours(sw, None), Choice::Recorderd(1), "{sw:?}");
+        assert!(matches!(ours(sw, Some("2")), Choice::Stock(Some(_))));
+    }
+    for sw in ["recorder=cardv\n", "recorder=\n", "recorder=recorded\n"] {
+        assert_eq!(ours(Some(sw), None), Choice::Stock(None), "{sw:?}");
+    }
+
+    // The count is this image's only if it says so; one that does not parse is used up.
+    let v = |attempts| choose(None, true, attempts, Some("1.2.0"), 2);
+    assert_eq!(v(Some("1 1.2.0\n")), Choice::Recorderd(2));
+    assert!(matches!(v(Some("2 1.2.0\n")), Choice::Stock(Some(_))));
+    assert_eq!(v(Some("2 1.1.0\n")), Choice::Recorderd(1));
+    assert_eq!(v(Some("2\n")), Choice::Recorderd(1));
+    assert!(matches!(v(Some("x 1.1.0")), Choice::Stock(Some(_))));
+}
+
+/// The image's settings of the switch: recorderd without a switch file, the count marked with
+/// the image's version, and cardv if /data is not a mount or the switch file is unreadable.
+#[test]
+fn recorderd_by_default_falls_back_until_another_image_is_installed() {
+    let (mut primary, dir) = switch_files("default", ONCE);
+    let attempts = dir.join("recorder.attempts");
+    let release = dir.join("release.json");
+    let version = |v: &str| {
+        std::fs::write(&release, format!(r#"{{"version": "{v}", "counter": 1}}"#)).unwrap();
+    };
+    version("1.2.0");
+    let sw = primary.supervisor.recorder.as_mut().unwrap();
+    sw.by_default = true;
+    sw.image = Some(release.clone());
+    for want in ["1 1.2.0\n", "2 1.2.0\n"] {
+        let (c, _) = select(primary.clone());
+        assert_eq!(names(&c), ["recorderd", "camweb"]);
+        assert_eq!(read(&attempts).as_deref(), Some(want));
+    }
+    let (c, _) = select(primary.clone());
+    assert_eq!(names(&c), ["cardv"]);
+    // An update: tried again. A crash after it had recorded writes the same line back.
+    version("1.2.1");
+    let ready = dir.join("rec");
+    primary.supervisor.recorder.as_mut().unwrap().ready = Some(ready.clone());
+    let (_, w) = select(primary.clone());
+    let mut w = w.unwrap();
+    std::fs::write(&ready, "").unwrap();
+    let mut wake = u64::MAX;
+    assert!(!w.check(Some(13_000), false, 13_000, &mut wake));
+    assert!(read(&attempts).is_none());
+    assert!(w.check(None, false, 40_000, &mut wake));
+    assert_eq!(read(&attempts).as_deref(), Some("1 1.2.1\n"));
+
+    // The owner's choice.
+    std::fs::write(dir.join("recorder"), "recorder=cardv\n").unwrap();
+    assert_eq!(names(&select(primary.clone()).0), ["cardv"]);
+    std::fs::remove_file(dir.join("recorder")).unwrap();
+    // A plain directory is no mount: the count would be in RAM.
+    let mut unmounted = primary.clone();
+    unmounted.supervisor.recorder.as_mut().unwrap().mount = Some(dir.clone());
+    assert_eq!(names(&select(unmounted).0), ["cardv"]);
+    // /dev is one, on the build machines too.
+    let mut on_mount = primary.clone();
+    on_mount.supervisor.recorder.as_mut().unwrap().mount = Some("/dev".into());
+    assert_eq!(names(&select(on_mount).0), ["recorderd", "camweb"]);
+    // A switch file that cannot be read says nothing about what was asked.
+    std::fs::create_dir(dir.join("recorder")).unwrap();
+    assert_eq!(names(&select(primary).0), ["cardv"]);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -350,6 +422,15 @@ fn image_switch_file_runs_recorderd_in_place_of_cardv() {
     let stock = Config::load(Path::new(&path)).unwrap();
     let sw = stock.supervisor.recorder.as_ref().expect("switch");
     assert_eq!(sw.file, Path::new("/data/recorder"));
+    assert!(
+        sw.by_default,
+        "our recorder records unless the file says cardv"
+    );
+    assert_eq!(sw.mount.as_deref(), Some(Path::new("/data")));
+    assert_eq!(
+        sw.image.as_deref(),
+        Some(Path::new("/etc/dtt/release.json"))
+    );
     assert_eq!(sw.config, Path::new("/etc/dtt/services-recorderd.toml"));
     assert_eq!(sw.service, "recorderd");
     assert_eq!(sw.max_attempts, 2);
@@ -1199,8 +1280,10 @@ fn recorderd_wrapper_takes_the_card_io_switch_and_loads_the_module() {
     // The switch file; the image has the module; it is loaded already; it refuses to load.
     // Then what recorderd gets and the calls.
     let cases = [
-        (None, true, false, false, "", ""),
-        (Some("card_io=\n"), true, false, false, "", ""),
+        (None, true, false, false, "direct", loaded),
+        (None, true, false, true, "", "insmod ko\n"),
+        (None, false, false, false, "", ""),
+        (Some("card_io=\n"), true, true, false, "direct", node),
         (Some("card_io=cached\n"), true, false, false, "cached", ""),
         (
             Some("card_io = direct \r\n"),
@@ -1266,8 +1349,7 @@ fn recorderd_wrapper_takes_the_card_io_switch_and_loads_the_module() {
         assert_eq!(got, format!("={want}"), "{text:?}: {stdout}");
         let done = std::fs::read_to_string(dir.join("calls")).unwrap_or_default();
         assert_eq!(done, calls, "{text:?}");
-        let quiet = matches!(text, None | Some("card_io=\n"));
-        assert_eq!(stdout.lines().count(), 1 + usize::from(!quiet), "{stdout}");
+        assert_eq!(stdout.lines().count(), 2, "{stdout}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1370,6 +1452,8 @@ fn recorderd_wrapper_takes_the_cpu_switches_whole_or_not_at_all() {
     let script =
         std::fs::read_to_string(format!("{os}/rootfs_overlay/usr/sbin/dtt-recorderd")).unwrap();
     let start = script.find("\ntune_ok() {\n").unwrap() + 1;
+    // What the owner's camera drove with on 24 Dec 2026.
+    let default = "ae=rest,engine_batch_ms=100,mic_idle=1,feed_batch_ms=100";
     let end = script.find("# writer_mb=N in the switch file").unwrap();
     let part = &script[start..end];
     assert!(script.contains(" ${TUNE:+--tune \"$TUNE\"} \\\n"));
@@ -1380,19 +1464,21 @@ fn recorderd_wrapper_takes_the_cpu_switches_whole_or_not_at_all() {
     let all = "ae=pace,display_fps=15,display_off_fps=10,engine_batch_ms=100,mic_idle=1,feed_batch_ms=100";
     let line = format!("recorder=recorderd\ntune={all}\nwriteback=paced\n");
     let cases = [
-        // Nothing asked: nothing passed on, and nothing said.
-        (None, ""),
-        (Some("recorder=recorderd\nae=pace\n"), ""),
-        (Some("tune=\n"), ""),
+        // Nothing asked: the default.
+        (None, default),
+        (Some("recorder=recorderd\nae=pace\n"), default),
+        (Some("tune=\n"), default),
+        // One switch replaces the whole list: all of it off again.
+        (Some("tune=ae=off\n"), "ae=off"),
         (Some("tune=ae=pace\n"), "ae=pace"),
         (Some(line.as_str()), all),
         (
             Some("tune = ae = rest, display_fps = 15 \r\n"),
             "ae=rest,display_fps=15",
         ),
-        // The last line counts, and an empty one takes the switches back.
+        // The last line counts, and an empty one is the default again.
         (Some("tune=ae=pace\ntune=mic_idle=1\n"), "mic_idle=1"),
-        (Some("tune=ae=pace\ntune=\n"), ""),
+        (Some("tune=ae=pace\ntune=\n"), default),
         // One wrong item and the list is not passed on.
         (Some("tune=ae=pace,display_fps=60\n"), "bad"),
         (Some("tune=ae=pace,rear_fps=5\n"), "bad"),
@@ -1421,7 +1507,6 @@ fn recorderd_wrapper_takes_the_cpu_switches_whole_or_not_at_all() {
         let stdout = String::from_utf8_lossy(&out.stdout);
         let lines: Vec<&str> = stdout.lines().collect();
         let (said, got) = match want {
-            "" => (None, "=".to_owned()),
             "bad" => (
                 Some(format!(
                     "recorderd: tune= in {} is not a list of known switches; recorderd's own choice",

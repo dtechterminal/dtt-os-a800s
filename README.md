@@ -69,9 +69,9 @@ record, and little else. DTT Dashcam keeps the 4K front and 1080p rear recording
 
 | | Stock (2.2.31ww) | DTT Dashcam | |
 |---|---|---|:-:|
-| **Recording** | 4K front, 1080p rear | The same; releases still use the stock recorder, our own open one follows | 🟡 |
+| **Recording** | 4K front, 1080p rear | The same, with our own open recorder from version 1.2.0 on (the stock one up to 1.1.0) | 🟡 |
 | **Rear camera** | – | Nothing in DTT Dashcam switches it off: not heat, not a full card, not parking | ✅ |
-| **Proof of an event** | Event clips | Event clips hashed as they are written and signed by the camera, so an edit shows (needs our recorder: not in use in releases yet) | 🟡 |
+| **Proof of an event** | Event clips | Event clips hashed as they are written and signed by the camera, so an edit shows (needs our recorder: version 1.2.0 or later) | 🟡 |
 | **On your clips** | 70mai's logo above the date | The DTT OS mark or none; speed and place if you want them | ✅ |
 | **Camera screen** | The stock menus | Live, Speed, Clock or Off while driving; any key saves the moment | ✅ |
 | **Live view** | In the 70mai app | In our app, with picture-in-picture; the phone keeps its own internet | ✅ |
@@ -114,9 +114,10 @@ If you depend on one of these today, stay on stock for now.
 - **Incident packs:** event clips are hashed as they are written and signed by the camera, so you
   can show later that a clip was not edited.
 - The rear camera never turns off on its own: not for heat, parking, space or power.
-- Every image carries both recorders. `recorderd` is what our test camera records with; the stock
-  recorder stays the default in the images until the last checks are done
-  ([recorderd/README.md](recorderd/README.md)).
+- Every image carries both recorders. From version 1.2.0 on `recorderd` records; if it fails to
+  start twice in a row, the stock recorder takes over until the next update
+  ([recorderd/README.md](recorderd/README.md)). Some of its checks are still open
+  ([docs/RECORDERD-VALIDATION.md](docs/RECORDERD-VALIDATION.md)).
 
 ### 📡 Live view on the phone
 - A still picture every few seconds on Home, live video on a tap: the camera's own low-resolution
@@ -265,10 +266,9 @@ says how they are made.
 ## Install
 
 > [!NOTE]
-> **Releases record with the stock recorder for now.** Our own
-> recorder is in the image but can't be switched on from the app or the camera yet; it becomes the
-> default once its road checks are done. Until then, signed event clips and whatever else needs our
-> recorder don't apply. Read [Status](#status) too: some parts have run only on our own camera, and
+> **Versions up to 1.1.0 record with the stock recorder.** From 1.2.0 on our own does, with the
+> stock one as the fall-back; signed event clips and whatever else needs our recorder come with
+> it. The app has no switch between the two. Read [Status](#status) too: some parts have run only on our own camera, and
 > some only in simulation.
 
 Two parts: DTT Dashcam goes onto the camera **by memory card**, and the app onto your phone. A small
@@ -437,7 +437,7 @@ installer also replaces the camera's start-up and update pictures with ours; her
 | [RELEASING.md](RELEASING.md) | How releases are built, signed and found by the app |
 | [docs/research/](docs/research/) | What the stock firmware does, with evidence |
 | [docs/BOOT-TIERS.md](docs/BOOT-TIERS.md) | Boot order and timing on the camera |
-| [docs/RECORDERD-VALIDATION.md](docs/RECORDERD-VALIDATION.md) | How `recorderd` is validated before it becomes the default |
+| [docs/RECORDERD-VALIDATION.md](docs/RECORDERD-VALIDATION.md) | How `recorderd` is validated, and which checks are open |
 | [docs/PERFORMANCE-PARITY.md](docs/PERFORMANCE-PARITY.md) | Performance mode against dedicated timers |
 | [docs/CAMERA-ISSUES.md](docs/CAMERA-ISSUES.md) | Issues found on the camera, and their fixes |
 | [docs/PHASE0.md](docs/PHASE0.md) | The read-only groundwork: backup, measurements, recovery test |
@@ -451,7 +451,7 @@ Each component's own README states its status, how to build and test it, and the
 | Part | State |
 |---|---|
 | Camera system | Runs on our test camera every day: our init, Wi-Fi, API, screen, power and heat |
-| `recorderd` | Records front 4K and rear 1080p on our test camera. The drive of 20 December had choppy clips; the causes are fixed and a second drive is due. Releases record with the stock recorder |
+| `recorderd` | Records front 4K and rear 1080p on our test camera. The drive of 20 December had choppy clips; after the fixes a 42-minute drive on 24 December lost no frame. The default from version 1.2.0 on, with some checks still open |
 | Android app | Runs on a phone (Galaxy S23 Ultra) with a real camera |
 | Android Auto | Ran in a real car on 20 December, with choppy video. The causes are fixed and a second drive is due |
 | Performance | 10 GPS positions a second measured on the camera; runs against a reference on the road are still to do |

@@ -108,19 +108,21 @@ Linux has 118.9 MiB beside the media heap (docs/BOOT-TIERS.md), so when memory r
 
 ## Recorder switch
 
-Which recorder runs is chosen once, when the supervisor starts (docs/RECORDERD-VALIDATION.md G6; `src/recorder.rs`, `tests/recorder.rs`). The file named by `--config` (`/etc/dtt/services.toml`, cardv) may name a second file in `[supervisor.recorder]`: `/etc/dtt/services-recorderd.toml`, the same services with recorderd in place of cardv. The image makes it at build time with `os/board/a800s/recorder-services` (os/README.md "Recorder switch").
+Our recorder, recorderd, records unless something says otherwise. Which recorder runs is chosen once, when the supervisor starts (docs/RECORDERD-VALIDATION.md G6; `src/recorder.rs`, `tests/recorder.rs`). The file named by `--config` (`/etc/dtt/services.toml`, cardv) may name a second file in `[supervisor.recorder]`: `/etc/dtt/services-recorderd.toml`, the same services with recorderd in place of cardv. The image makes it at build time with `os/board/a800s/recorder-services` (os/README.md "Recorder switch").
 
 | `/data/recorder` | `/data/recorder.attempts` | This boot |
 |---|---|---|
-| absent, or no `recorder=recorderd` | (not read) | cardv |
-| `recorder=recorderd` | absent or below `max_attempts` | recorderd; the count goes up by one before any service starts (written through a synced temporary file) |
-| `recorder=recorderd` | `max_attempts` or more, or not a number | cardv, with a console line saying why |
+| `recorder=` anything but `recorderd` (`recorder=cardv`) | (not read) | cardv |
+| absent, no `recorder=` in it, or `recorder=recorderd` | absent, below `max_attempts`, or counted by an image of another version | recorderd; the count goes up by one before any service starts (written through a synced temporary file) |
+| the same | `max_attempts` or more, or not a number | cardv, with a console line saying why |
 
-- **Recording clears the count.** The supervisor removes the attempts file (and syncs the directory) as soon as the `service` is running and its `ready` file exists (`/tmp/recorderd_rec`, written by `recorderd run --ready-file` when its first clip opens, about 13 s after boot; tmpfs, so it is new every boot), or once the service has run for its `stable_s` (120 s in the generated file), whichever is first. So a power cut after recording started (engine start, unplugging: two such boots sent the car's camera to cardv on 20 Dec) is not a failure.
-- **What counts.** A boot counts when recorderd crashes, hangs the board or loses power before it records; and when it exits on its own after recording but before its `stable_s` (a crash; `reboot_on_exit` reboots the camera): the supervisor writes this boot's count back before it asks init to reboot, so a crash loop after recording starts also ends on cardv after two boots. An exit during a shutdown (powerd's ignition-off or power-loss shutdown, `ctl shutdown`) does not count. A recorderd that settles and fails later is tried again at the next boot. After `max_attempts` boots in a row that count, cardv records until someone removes `/data/recorder.attempts`.
-- **Anything unexpected means cardv:** the second file missing or invalid, its `service` missing, or the count not writable (without the count a crash loop would never end). A camera whose /data is not mounted has no switch file, so it records with cardv.
+The first two rows are for `by_default = true`, which the image has. Without it only `recorder=recorderd` means recorderd.
+
+- **Recording clears the count.** The supervisor removes the attempts file (and syncs the directory) as soon as the `service` is running and its `ready` file exists (`/tmp/recorderd_rec`, written by `recorderd run --ready-file` when its first clip opens, about 13 s after boot, or, without a card or with recording off, once frames have come for 5 s; tmpfs, so it is new every boot), or once the service has run for its `stable_s` (120 s in the generated file), whichever is first. So a power cut after recording started (engine start, unplugging: two such boots sent the car's camera to cardv on 20 Dec) is not a failure.
+- **What counts.** A boot counts when recorderd crashes, hangs the board or loses power before it records; and when it exits on its own after recording but before its `stable_s` (a crash; `reboot_on_exit` reboots the camera): the supervisor writes this boot's count back before it asks init to reboot, so a crash loop after recording starts also ends on cardv after two boots. An exit during a shutdown (powerd's ignition-off or power-loss shutdown, `ctl shutdown`) does not count. A recorderd that settles and fails later is tried again at the next boot. After `max_attempts` boots in a row that count, cardv records until an image of another version is installed or someone removes `/data/recorder.attempts`: the file has the number and the version in `/etc/dtt/release.json` (`image`), and a count with another version, or none, is over. Lab images all have the same version, so there the file has to go by hand.
+- **Anything unexpected means cardv:** the second file missing or invalid, its `service` missing, or the count not writable (without the count a crash loop would never end). A camera whose /data is not mounted (`mount`) records with cardv: the count would be in RAM.
 - `ctl` needs only the socket, which both files name, so `inittab`'s `ctl shutdown` works with either.
-- The switch file also carries recorderd's `sd=` (where it records; `dtt-recorderd`). Nothing writes the file yet: the lab sets it over SSH; camweb will (G5).
+- The switch file also carries recorderd's `sd=` (where it records; `dtt-recorderd`). Nothing writes the file yet: the lab sets it over SSH, and the app has no switch between the recorders.
 
 ## Dependencies
 

@@ -1205,11 +1205,11 @@ stage.
 ### Direct card writing
 
 The processor touched every video byte twice on its way to the card: a copy out of the
-encoder's ring and one into the page cache. With `card_io=direct` in `/data/recorder`
-(`--card-io direct`) the chip's copy engine does both, and the card takes the bytes from
+encoder's ring and one into the page cache. With `--card-io direct`, which `dtt-recorderd`
+passes unless `/data/recorder` has `card_io=cached`, the chip's copy engine does both, and the card takes the bytes from
 our memory with `O_DIRECT`. For the front and rear main files; the small stream is written as before. It
 needs the kernel module `dtt_vstage` (os/board/a800s/modules/dtt_vstage/README.md), which
-is in lab images only. The default is `cached`.
+is in every image. If it does not load, or without the option, recorderd writes the `cached` way.
 
 - **Frames** (`stage.rs`). A feed has the engine copy each access unit into a block of 1 MiB
   and then gives the encoder its buffer back. The first and last 16 bytes of every piece are
@@ -1242,7 +1242,11 @@ themselves.
 ### Switches for the CPU work
 
 What recorderd may leave out to use less CPU has a switch each (`tune.rs`). Without a switch
-it works as it did before the switch existed, and any switch can be set back to that.
+it works as it did before the switch existed, and any switch can be set back to that. The table's
+defaults are recorderd's own. On the camera `dtt-recorderd` passes
+`ae=rest,engine_batch_ms=100,mic_idle=1,feed_batch_ms=100`, what the owner's camera drove with
+on 24 Dec 2026 (42 minutes, no frame lost); a `tune=` line replaces that whole list, so
+`tune=ae=off` turns all of it off.
 
 | Key | Values | Default | What it is for |
 |---|---|---|---|
