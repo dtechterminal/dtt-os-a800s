@@ -2199,7 +2199,7 @@ during the bring-up. Wi-Fi, camweb, speedcamd and the updater already wait for t
 `recorderd run` takes over the GPS UART the way DECISIONS D20 plans for Phase 2: it runs the
 same mux cardv-wrapper runs in Phase 1 (`perf::muxd`, 115200 8N1, without a cardv pty), which
 serves `/tmp/gps.sock` to perfd and holds the fix-rate leases, and reads NMEA from that socket
-like any other client with a lease of its own (2 Hz by default, `--gps-hz`; Performance mode
+like any other client with a lease of its own (5 Hz by default, `--gps-hz`, so the stamp's speed keeps up with the car; Performance mode
 holds its own 10 Hz lease while it is in use, and then every client gets 10 Hz; never
 `$PCAS00`). With no cardv to feed, the mux also has the chip send only what is read: GGA and
 RMC every epoch, GSA once a second, GSV every tenth epoch. The UART driver takes an interrupt
