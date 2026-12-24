@@ -27,6 +27,7 @@ import dtt.a800s.ui.common.DttIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -54,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -115,6 +117,8 @@ fun ClipVideo(
     onPosition: (Long) -> Unit = {}, onPlayed: (Long) -> Unit = {},
     stream: ClipStream? = null, picture: ByteArray? = null, downloaded: List<ClosedFloatingPointRange<Float>> = emptyList(), onWaiting: (Boolean) -> Unit = {},
     marks: List<Long> = emptyList(),
+    /** To the clip before and after this one; null: there is none. */
+    onPrevious: (() -> Unit)? = null, onNext: (() -> Unit)? = null,
     over: @Composable BoxScope.(positionMs: Long) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -224,51 +228,68 @@ fun ClipVideo(
             val fixed = LocalFixedColors.current
             val ink = if (full) fixed.onScrim else MaterialTheme.colorScheme.onSurfaceVariant
             // Time runs to the right in every language, as on the video itself.
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) { Row(
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) { Column(
                 (
                     if (full) Modifier.align(Alignment.BottomCenter).background(Brush.verticalGradient(listOf(Color.Transparent, fixed.pictureShade)))
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)).heightIn(min = CONTROLS_HEIGHT)
                     else Modifier.padding(top = height + 4.dp)
-                    ).fillMaxWidth().padding(start = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ).fillMaxWidth().padding(start = if (full) 4.dp else 16.dp),
             ) {
-                IconButton(
-                    onClick = { haptics.perform(HapticEvent.Press); Util.handlePlayPauseButtonAction(player) },
-                    modifier = Modifier.size(48.dp),
-                ) { Icon(if (playing) BoardIcons.Pause else BoardIcons.Play, if (playing) tr("Pause") else tr("Play"), Modifier.size(24.dp), tint = if (full) ink else LocalContentColor.current) }
-                val total = duration.coerceAtLeast(1)
-                val here = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                val detents = remember(duration, marks) { SeekDetents(duration, marks) }
-                Slider(
-                    value = dragging ?: (position.toFloat() / total).coerceIn(0f, 1f),
-                    onValueChange = {
-                        if (dragging == null) detents.start(position)
-                        if (detents.moveTo((it * total).toLong())) haptics.perform(HapticEvent.Tick)
-                        dragging = it
-                    },
-                    onValueChangeFinished = {
-                        dragging?.let { player.seekTo((it * total).toLong()) ; position = (it * total).toLong() }
-                        dragging = null
-                    },
-                    enabled = duration > 0,
-                    modifier = Modifier.weight(1f).drawBehind {
-                        // What is on the phone, while the rest still downloads.
-                        val y = size.height - 4.dp.toPx()
-                        if (downloaded != WHOLE) for (part in downloaded) {
-                            drawLine(here, Offset(part.start * size.width, y), Offset(part.endInclusive * size.width, y), 3.dp.toPx(), StrokeCap.Round)
-                        }
-                    }.semantics { stateDescription = tr("{0} of {1}", clock(position), clock(duration)) },
-                )
-                Txt("${clock(position)} / ${clock(duration)}", style = Dt.style(12f, 600, tabular = true), color = ink)
-                IconButton(onClick = haptics.onClick { onFull(!full) }, modifier = Modifier.size(48.dp)) {
-                    Icon(
-                        if (full) DttIcons.ExitFullScreen else DttIcons.FullScreen, if (full) tr("Leave full screen") else tr("Full screen"),
-                        Modifier.size(20.dp), tint = if (full) ink else LocalContentColor.current,
-                    )
+                val tint = if (full) ink else LocalContentColor.current
+                val transport = @Composable {
+                    SkipButton(BoardIcons.SkipPrevious, tr("Previous clip"), tint, onPrevious)
+                    IconButton(
+                        onClick = { haptics.perform(HapticEvent.Press); Util.handlePlayPauseButtonAction(player) },
+                        modifier = Modifier.size(48.dp),
+                    ) { Icon(if (playing) BoardIcons.Pause else BoardIcons.Play, if (playing) tr("Pause") else tr("Play"), Modifier.size(24.dp), tint = tint) }
+                    SkipButton(BoardIcons.SkipNext, tr("Next clip"), tint, onNext)
                 }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (full) transport()
+                    val total = duration.coerceAtLeast(1)
+                    val here = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    val detents = remember(duration, marks) { SeekDetents(duration, marks) }
+                    Slider(
+                        value = dragging ?: (position.toFloat() / total).coerceIn(0f, 1f),
+                        onValueChange = {
+                            if (dragging == null) detents.start(position)
+                            if (detents.moveTo((it * total).toLong())) haptics.perform(HapticEvent.Tick)
+                            dragging = it
+                        },
+                        onValueChangeFinished = {
+                            dragging?.let { player.seekTo((it * total).toLong()) ; position = (it * total).toLong() }
+                            dragging = null
+                        },
+                        enabled = duration > 0,
+                        modifier = Modifier.weight(1f).drawBehind {
+                            // What is on the phone, while the rest still downloads.
+                            val y = size.height - 4.dp.toPx()
+                            if (downloaded != WHOLE) for (part in downloaded) {
+                                drawLine(here, Offset(part.start * size.width, y), Offset(part.endInclusive * size.width, y), 3.dp.toPx(), StrokeCap.Round)
+                            }
+                        }.semantics { stateDescription = tr("{0} of {1}", clock(position), clock(duration)) },
+                    )
+                    Txt("${clock(position)} / ${clock(duration)}", style = Dt.style(12f, 600, tabular = true), color = ink)
+                    IconButton(onClick = haptics.onClick { onFull(!full) }, modifier = Modifier.size(48.dp)) {
+                        Icon(
+                            if (full) DttIcons.ExitFullScreen else DttIcons.FullScreen, if (full) tr("Leave full screen") else tr("Full screen"),
+                            Modifier.size(20.dp), tint = tint,
+                        )
+                    }
+                }
+                // Beside the seek bar only where the screen is wide.
+                if (!full) Row(Modifier.fillMaxWidth().padding(end = 16.dp), horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally)) { transport() }
             } }
         }
+    }
+}
+
+/** [onClick] null: greyed out. */
+@Composable
+private fun SkipButton(icon: ImageVector, label: String, tint: Color, onClick: (() -> Unit)?) {
+    val haptics = rememberHaptics()
+    IconButton(onClick = haptics.onClick { onClick?.invoke() }, enabled = onClick != null, modifier = Modifier.size(48.dp)) {
+        Icon(icon, label, Modifier.size(24.dp), tint = if (onClick != null) tint else tint.copy(alpha = 0.38f))
     }
 }
 

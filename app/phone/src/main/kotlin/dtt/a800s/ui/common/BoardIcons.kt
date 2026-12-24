@@ -37,6 +37,8 @@ object BoardIcons {
     val Link = icon("link", "M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1")
     val Play = icon("play", "M8 5.5v13l10.5-6.5z")
     val Pause = icon("pause", "M8.5 5.5v13M15.5 5.5v13")
+    val SkipPrevious = icon("skip_previous", "M18 5.5v13l-9.5-6.5zM6 5.5v13")
+    val SkipNext = icon("skip_next", "M6 5.5v13l9.5-6.5zM18 5.5v13")
     val Videocam = icon("videocam", rrect(3f, 6f, 13f, 12f, 2.5f), "M16 10l5-3v10l-5-3")
     val Back = icon("back", "M19 12H5M11 6l-6 6 6 6", mirror = true)
     val Check = icon("check", "M5 12.5l4.5 4.5L19 7.5")

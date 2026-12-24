@@ -659,6 +659,51 @@ class LibraryListTest {
     }
 
     @Test
+    fun theViewerStepsToTheClipsBesideIt() = runTest {
+        val rig = connected()
+        val camera = ListCamera(rig, listOf(clip(0), clip(1), clip(2)))
+        val vm = ViewerViewModel(clip(1).id, camera, rig.manager, null)
+        advanceTimeBy(1_000)
+        assertEquals(clip(0).id, vm.ui.value.next?.id, "recorded after it")
+        assertEquals(clip(2).id, vm.ui.value.previous?.id)
+        val asked = camera.asked.size
+
+        vm.step(later = true)
+        assertEquals(clip(0).id, vm.ui.value.clip?.id, "at once")
+        assertNull(vm.ui.value.playback, "nothing played")
+        advanceTimeBy(1_000)
+        assertEquals(clip(0).files[0].path, vm.ui.value.front?.decodeToString())
+        assertNull(vm.ui.value.next)
+        assertEquals(clip(1).id, vm.ui.value.previous?.id)
+        assertEquals(asked, camera.asked.size, "the list is known already")
+        vm.step(later = true)
+        assertEquals(clip(0).id, vm.ui.value.clip?.id, "the newest: stays")
+
+        vm.step(later = false)
+        vm.step(later = false)
+        advanceTimeBy(1_000)
+        assertEquals(clip(2).id, vm.ui.value.clip?.id)
+        assertEquals(clip(2).files[0].path, vm.ui.value.front?.decodeToString(), "not the picture of the one skipped")
+        assertNull(vm.ui.value.previous)
+    }
+
+    @Test
+    fun theViewerStepsPastTheEndOfAPage() = runTest {
+        val rig = connected()
+        val camera = ListCamera(rig, (0 until 450).map { clip(it) })
+        val vm = ViewerViewModel(clip(198).id, camera, rig.manager, null)
+        advanceTimeBy(1_000)
+        for (n in 199..201) {
+            // The last of a page: the one before it is on the next.
+            assertEquals(clip(n).id, vm.ui.value.previous?.id)
+            vm.step(later = false)
+            advanceTimeBy(1_000)
+            assertEquals(clip(n).id, vm.ui.value.clip?.id)
+        }
+        assertEquals(clip(200).id, vm.ui.value.next?.id)
+    }
+
+    @Test
     fun picturesAreFetchedAheadOnlyWhileTheScreenIsOpen() = runTest {
         val rig = connected()
         val camera = ListCamera(rig, (0 until 400).map { clip(it) })
