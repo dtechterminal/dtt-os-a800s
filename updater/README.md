@@ -250,7 +250,7 @@ dtt-release release-index --tag v1.2.0 --published-at 2026-12-20T12:00:00Z --pub
 
 **Versions and counters.** A release `vX.Y.Z` has counter `X*10000 + Y*100 + Z` (each part 0..99), the same number as the APK versionCode; `min_counter` is the counter unless the tag message says `min-counter: N`. 0.0.N is reserved for dry runs. RELEASING.md has the details.
 
-**What a camera release holds.** The slot image only: our binaries and Buildroot's open-source userland, built in CI from this repository. Never the stock kernel, `FW_DR2800.bin`, the vendor squashfs or any 70mai file (D9); CI has none of them. The release workflow publishes no service packages: every service is an applet of the one `dtt` binary in the slot, so the slot package is the unit of update. `--service` stays for hand-made packages.
+**What a camera package holds.** The slot image only: our binaries and Buildroot's open-source userland, built in CI from this repository. Never the stock kernel, the vendor squashfs or any 70mai file: those are only in the release's separate card file, `FW_DR2800.bin` (D29). The release workflow publishes no service packages: every service is an applet of the one `dtt` binary in the slot, so the slot package is the unit of update. `--service` stays for hand-made packages.
 
 `sign` signs the manifest file it is given, verifies the signature against `--public-key` before writing `manifest.sig`, and does nothing else (no network, no payloads needed). `created_at` comes from `SOURCE_DATE_EPOCH` when set (the workflow: the commit time), so `prepare` is reproducible.
 

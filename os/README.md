@@ -145,11 +145,11 @@ A later saving is to build hostapd and wpa_supplicant as one multicall binary.
 - **`/pkg`** (exec allowed) holds service-scope updates per slot: `/pkg/<a|b>/bin/<name>`.
 - **`miservice`** stays mounted at `/config`. The stock `cardv` reads its settings there (`nvconf`, CONTRACTS "Phase 1 only").
 
-## Vendor image (never distributed)
+## Vendor image
 
-Phase 1 still runs the stock recorder (`cardv`), its kernel modules and libraries (glibc 2.30) and the Wi-Fi driver. The stock UI (`zkgui`) is not in the image any more: the DTT OS shell draws the screen and powerd holds the overheat power-off ("Screen UI"). These are 70mai's files. They are **never committed, never in a release, never built in CI** (D9).
+Phase 1 still runs the stock recorder (`cardv`), its kernel modules and libraries (glibc 2.30) and the Wi-Fi driver. The stock UI (`zkgui`) is not in the image any more: the DTT OS shell draws the screen and powerd holds the overheat power-off ("Screen UI"). These are 70mai's files. They are **never committed**. Of the release files only `FW_DR2800.bin` holds them; CI builds it from the stock image it downloads (D29).
 
-The owner builds one read-only squashfs on their own computer from their own firmware. It is mounted at `/customer`:
+They go into one read-only squashfs, built from the stock firmware by the release workflow, or by the owner on their own computer. It is mounted at `/customer`:
 
 - what cardv needs of the stock `customer` partition, at the stock paths: kernel modules, `wifi/nvconf` and its settings stores, and the Wi-Fi driver. The stock UI, sounds, voice prompts, hotspot programs and debug tools are left out (tools/fwpack/README.md)
 - `/customer/.vendor/lib`: the stock rootfs `/lib` (glibc, vendor libraries)
@@ -163,7 +163,7 @@ The owner builds one read-only squashfs on their own computer from their own fir
 
 Our image provides `/bootconfig` → `/customer/.vendor/bootconfig` and `/lib/ld-linux-armhf.so.3` → the vendor loader as symlinks, so the stock binaries run unchanged next to musl.
 
-`dtt-fwpack vendor` builds this squashfs from the owner's `FW_DR2800.bin`. It must be at most 0x2738000 bytes (stock's own customer size): U-Boot loads it at 0x21000000 in one piece, and a larger load runs over U-Boot's stack at 0x23AE6ED0, so U-Boot crashes and the update re-runs at every power-on (seen on the camera, 19 Dec 2026). Built from 2.2.31ww it is 7,008,256 bytes.
+`dtt-fwpack vendor` builds this squashfs from the stock `FW_DR2800.bin`. It must be at most 0x2738000 bytes (stock's own customer size): U-Boot loads it at 0x21000000 in one piece, and a larger load runs over U-Boot's stack at 0x23AE6ED0, so U-Boot crashes and the update re-runs at every power-on (seen on the camera, 19 Dec 2026). Built from 2.2.31ww it is 7,008,256 bytes.
 
 ## First install (outline only; PHASE0)
 

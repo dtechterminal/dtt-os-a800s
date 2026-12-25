@@ -3,8 +3,8 @@
 //! plus `.vendor/` (stock `/lib`, stock `/bootconfig` without its sounds and ADAS data and
 //! with its watermark bitmaps linked to ours, and two generated scripts), and optionally `.dtt/voice/en.dttvoice`,
 //! the built-in voice pack.
-//! Built on the owner's computer from the owner's own stock firmware; never committed,
-//! never distributed (D9). Everything here works on an in-memory [`Tree`], so the same
+//! Built from the stock firmware, on the owner's computer or by the release workflow for
+//! the ready card file (D29); never committed. Everything here works on an in-memory [`Tree`], so the same
 //! code runs in the command-line tool and in the browser (wasm).
 
 use crate::tree::{Kind, Node, Tree, clean};
