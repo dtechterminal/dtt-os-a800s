@@ -28,8 +28,9 @@ signing happens in CI with keys from the repository secrets (D22).
    |---|---|
    | `dtt-dashcam-1.2.0.dttpkg` | camera update package (slot image, signed, `dtt-update-manifest-v1`) |
    | `dtt-a800s-full-1.2.0.apk`, `dtt-a800s-live-1.2.0.apk` | `dtt.a800s` and `dtt.a800s.live`, signed with dtt-release and the rotation lineage |
+   | `FW_DR2800.bin` | the ready file for the memory card: the signed SD set on 70mai's stock 2.2.31ww ("The ready card file") |
    | `release.json` | the index the app reads ("How the app finds releases") |
-   | `dtt-install-windows.zip`, `dtt-install-macos.zip`, `dtt-install-linux-x86_64.tar.gz`, `dtt-install-linux-aarch64.tar.gz` | the installer people use (tools/install) with the signed SD set beside it; no version in the names, so `releases/latest/download/…` links keep working |
+   | `dtt-install-windows.zip`, `dtt-install-macos.zip`, `dtt-install-linux-x86_64.tar.gz`, `dtt-install-linux-aarch64.tar.gz` | the installer (tools/install) with the signed SD set beside it, for people who build the card file from their own 70mai file; no version in the names, so `releases/latest/download/…` links keep working |
    | `dtt-dashcam-1.2.0-sdcard-set.zip` | that signed SD set alone (`dtt-sdcard-set-v1`, folder `a800s-1.2.0`), for the web installer ("Opening the web installer") |
    | `dtt-dashcam-1.2.0-slot.img` | the slot image inside the package (for `arm`, inspection) |
    | `dtt-dashcam-1.2.0-sources.tar` | corresponding source of the GPL/LGPL packages in the slot image, licence texts, Buildroot and its configuration, our Buildroot tree, `SOURCES.md` (how to rebuild); about 250 MB. os/README.md "GPL and other copyleft in the image" |
@@ -43,6 +44,23 @@ signing happens in CI with keys from the repository secrets (D22).
 
 A failed run publishes nothing. Fix the cause, delete the tag (`git push origin :v1.2.0`,
 `git tag -d v1.2.0`), and tag again; nothing was released, so the version can be reused.
+
+### The ready card file
+
+The `installers` job makes `FW_DR2800.bin` with no input from anyone (D29): it downloads 70mai's stock
+2.2.31ww image from `STOCK_URL` (the 350d repository, pinned to a commit), checks the ZIP against
+`STOCK_ZIP_SHA256`, and runs the packed Linux `dtt-install` on it. That program checks the set's
+signature, takes only an image in `fwpack::sdcard::KNOWN_STOCK`, builds with the one tested boot
+set-up, and checks the result. So the file is what `dtt-install` makes on a person's computer, apart
+from its PackTime (the build time).
+
+- The stock image is not uploaded, as an artifact or an asset. `FW_DR2800.bin` does hold 70mai's
+  kernel, drivers and stock recorder, in dry-run artifacts too.
+- If the download fails, the job fails and nothing is published. When it was a passing fault, use *Re-run
+  failed jobs*. If the file is gone for good, point `STOCK_URL` at another copy; if its ZIP differs,
+  change `STOCK_ZIP_SHA256` too. The image inside must still be a known one.
+- Everyone gets the same PackTime, so a camera that already runs this file skips it. To install the
+  same release again, add an empty `FORCEUPD.txt` to the card, and delete both files afterwards.
 
 ### Dry run
 

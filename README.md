@@ -271,47 +271,57 @@ says how they are made.
 > it. The app has no switch between the two. Read [Status](#status) too: some parts have run only on our own camera, and
 > some only in simulation.
 
-Two parts: DTT Dashcam goes onto the camera **by memory card**, and the app onto your phone. A small
-program for Windows, macOS or Linux prepares the card; there is nothing to compile.
+Two parts: DTT Dashcam goes onto the camera **by memory card**, and the app onto your phone. Every
+release after 1.1.0 has the finished file for the card; there is nothing to build and no other file
+to find.
 
 > [!IMPORTANT]
-> Read [Going back to stock](#going-back-to-stock) first, and keep your 70mai file. The camera
-> installs an update from the card only on **car or USB power**, not on its battery. Don't cut the
-> power while the update runs.
+> Read [Going back to stock](#going-back-to-stock) first. The camera installs an update from the
+> card only on **car or USB power**, not on its battery. Don't cut the power while the update runs.
 
 ### What you need
 
-- A **70mai A800S** on 70mai's firmware **2.2.31ww**.
+- A **70mai A800S** on 70mai's firmware **2.2.31ww** (the 70mai app calls it 2.3.31ww).
 - The camera's **microSD card**, formatted FAT32 (the camera's own *Format* does that, and erases the
   card), and a card reader for your computer.
-- **Your own copy of 70mai's firmware file**, version 2.2.31ww. DTT Dashcam keeps 70mai's kernel and
-  media drivers, which are not ours to give away, so the program takes them from your copy, on your
-  computer. It uses only the unmodified 70mai file and says so if yours is another one.
-
-**Where the 70mai file comes from.** 70mai has no download page for it: its app downloads the file to
-your phone when it updates the camera, and calls the same file 2.3.31ww. We found it on an Android
-phone in `Android/data/com.banyac.midrive.app.intl/files/ota/dashcam/`, with a name like
-`OTA_…_full.bin`. Connect the phone to a computer by USB and copy it from there; many phones hide this
-folder from their own file manager. If the 70mai app doesn't offer you the update, we know of no other
-official source, and we can't send you the file.
 
 ### 1. The camera
 
-1. Download the installer from the [latest release](https://github.com/dtechterminal/dtt-os-a800s/releases/latest)
-   and unpack it: `dtt-install-windows.zip`, `dtt-install-macos.zip`, or for Linux
-   `dtt-install-linux-x86_64.tar.gz` (`aarch64` for ARM).
-2. Put the camera's card into your computer and start **`dtt-install`**:
+1. Download **`FW_DR2800.bin`** from the
+   [latest release](https://github.com/dtechterminal/dtt-os-a800s/releases/latest).
+2. Copy it to the top of the camera's card, not into a folder. The name must be exactly
+   `FW_DR2800.bin`: if your browser saved it as `FW_DR2800 (1).bin`, rename it. Your recordings
+   stay. The card must not hold a `FORCEUPD.txt` from an earlier update.
+3. Eject the card, put it into the camera and connect car or USB power. If the camera asks whether to
+   install the update, press the right key. It takes two to three minutes and restarts by itself.
+4. When the camera records again, delete `FW_DR2800.bin` from the card.
+
+The image never writes the camera's bootloader. To check the download, compare its SHA-256 with
+`SHA256SUMS` on the release page, or run
+`gh attestation verify FW_DR2800.bin --repo dtechterminal/dtt-os-a800s`.
+
+The file holds DTT Dashcam and, taken unchanged from 70mai's 2.2.31ww, 70mai's kernel, media drivers
+and stock recorder. Those parts belong to 70mai and its suppliers; our [licences](#licence) don't
+cover them.
+
+#### With the installer instead
+
+`dtt-install` builds the same image on your computer from your own copy of 70mai's file. It also checks
+the card and reads the written file back.
+
+1. Get 70mai's firmware file. The 70mai app downloads it to your phone when it updates the camera; on
+   an Android phone we found it in `Android/data/com.banyac.midrive.app.intl/files/ota/dashcam/`, with
+   a name like `OTA_…_full.bin`. [Going back to stock](#going-back-to-stock) links a copy.
+2. Download `dtt-install-windows.zip`, `dtt-install-macos.zip` or, for Linux,
+   `dtt-install-linux-x86_64.tar.gz` (`aarch64` for ARM) from the latest release and unpack it.
+3. Put the camera's card into your computer and start **`dtt-install`**:
    - **Windows:** double-click it. If Windows says it doesn't know the program, choose *More info*,
      then *Run anyway*.
    - **macOS:** double-click it. macOS blocks it the first time, because we are not registered with
      Apple: open *System Settings › Privacy & Security*, choose *Open Anyway*, and start it again.
    - **Linux:** run `./dtt-install` in a terminal.
-3. It asks for your 70mai file and for the card, checks both, writes one file, `FW_DR2800.bin`, to the
-   card and reads it back. Your recordings stay. If something is wrong, it says what, and writes
-   nothing.
-4. Eject the card, put it into the camera and connect car or USB power. If the camera asks whether to
-   install the update, press the right key. It takes two to three minutes and restarts by itself.
-5. When the camera records again, delete `FW_DR2800.bin` from the card.
+4. It asks for the 70mai file and the card, checks both and writes `FW_DR2800.bin`. If something is
+   wrong, it says what, and writes nothing. Then go on with step 3 above.
 
 In a terminal, in its folder, one command does the same without questions:
 
@@ -319,8 +329,8 @@ In a terminal, in its folder, one command does the same without questions:
 ./dtt-install 70MAI_FILE.bin CARD      # CARD: E:\, "/Volumes/NO NAME", or a folder to copy from
 ```
 
-The program needs no internet and sends nothing. The image it makes never writes the camera's
-bootloader. [tools/install/README.md](tools/install/README.md) says what it checks.
+The program needs no internet and sends nothing. [tools/install/README.md](tools/install/README.md)
+says what it checks.
 
 ### 2. The app
 
@@ -338,7 +348,7 @@ sideloaded apps only with its developer setting **Unknown sources** turned on
 The app checks the latest release once a day (or *Check now*) and installs its own update after checking
 the APK's SHA-256 and signing certificate. Android asks you to allow that once (*Install unknown
 apps*), and once more for the step from 1.0.0. For now, update the camera by memory card: download the new
-release's installer and do step 1 again, with the same 70mai file.
+release's `FW_DR2800.bin` and do step 1 again.
 
 Camera updates from the app are built, but wait for a first proof on a real camera, so the installer
 doesn't prepare the camera for them yet, and the app says so when it finds one. Once they are in use, the
@@ -350,6 +360,10 @@ the previous version if the new one doesn't start.
 The camera's bootloader is never modified, so its own recovery always works:
 
 1. Put the **official** `FW_DR2800.bin` and an empty file named `FORCEUPD.txt` on the root of the card.
+   The official file is not the one on our release page, though it has the same name. A copy is in
+   [FW_DR2800_2.2.31ww_OTA.zip](https://github.com/350d/70Mai_A800S_Firmware/blob/c169d46c13beaa272936e23747c860842d7e58ac/Firmware/FW_DR2800_2.2.31ww_OTA.zip);
+   we compared it with the file the 70mai app downloads, and they are identical. The unpacked file's
+   SHA-256 is `82f36778c2e80f1750edef8a31dd8f2bad3a89b8b0eeb9ae26d7579be677ef5c`.
 2. Power the camera from DC and let the stock update run. It rewrites the whole firmware and resets
    the camera's settings.
 3. When it records again, delete both files from the card. Uninstall the DTT apps from your phone.
@@ -401,7 +415,7 @@ cargo run --release -p dtt-fwpack -- check FW_DR2800.bin
 Keep the two options `--boot-env stock --mma-heap 0x10000000`: this is the set-up our own camera has run
 every day, and the only one the installer builds. The packer's default, `--boot-env ab`, prepares the camera
 for updates over Wi-Fi, but it has run only in our emulator so far, never on a camera. Copy the new
-`FW_DR2800.bin` to the top of the card and go on with step 4 of [The camera](#1-the-camera). (The
+`FW_DR2800.bin` to the top of the card and go on with step 3 of [The camera](#1-the-camera). (The
 installer also replaces the camera's start-up and update pictures with ours; here that takes `misc` and
 `--misc`, [tools/fwpack/README.md](tools/fwpack/README.md).)
 
@@ -506,6 +520,7 @@ Third-party material keeps its own licence:
 
 DTT Dashcam is an independent project. It is not made, endorsed or supported by 70mai or SigmaStar.
 "70mai" and "A800S" are their owners' trademarks and are used here only to say which camera DTT Dashcam
-runs on. This repository holds no 70mai firmware images, binaries, logos or artwork; the first
-install is built from the camera owner's own 70mai firmware file. The camera pictures in the app
+runs on. This repository holds no 70mai firmware images, binaries, logos or artwork. The release file
+`FW_DR2800.bin` holds 70mai's kernel, drivers and stock recorder, added when the release is built.
+The camera pictures in the app
 and in these screenshots are our own 3D render.

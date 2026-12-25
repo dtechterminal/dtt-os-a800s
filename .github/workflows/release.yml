@@ -21,12 +21,14 @@
 #
 # installer-programs builds dtt-install for Windows, macOS and Linux without a secret; sign-camera
 # also signs the SD set those programs and the web installer read (tools/release/package-sdset.sh);
-# installers packs the two together.
+# installers packs the two together, then runs the packed program on 70mai's stock 2.2.31ww
+# image (STOCK_URL, pinned by commit and SHA-256) to make FW_DR2800.bin, the ready file for the
+# memory card (D29).
 #
-# The camera release holds only what we build: the slot image (our binaries plus Buildroot's
-# open-source userland) and its corresponding source (dtt-dashcam-VERSION-sources.tar, checked by
-# tools/release/check-sources.py; no release without it). Nothing of 70mai's (D9): CI has no
-# vendor file at all.
+# The camera package and the slot image hold only what we build: our binaries plus Buildroot's
+# open-source userland, with its corresponding source (dtt-dashcam-VERSION-sources.tar, checked by
+# tools/release/check-sources.py; no release without it). FW_DR2800.bin is the one asset with
+# 70mai's files in it (kernel, drivers, stock recorder). The stock image itself is never uploaded.
 #
 # Actions pinned by commit SHA (checked 18-20 Dec 2026); the comment names the release.
 name: release
@@ -62,6 +64,10 @@ env:
   NDK_VERSION: 30.0.16248370
   CARGO_NDK_VERSION: 4.1.2
   BUILD_TOOLS_VERSION: 37.0.0
+  # 70mai's stock 2.2.31ww, for FW_DR2800.bin. The image inside must also be one of
+  # fwpack::sdcard::KNOWN_STOCK, or dtt-install refuses it. Checked 25 Dec 2026.
+  STOCK_URL: https://github.com/350d/70Mai_A800S_Firmware/raw/c169d46c13beaa272936e23747c860842d7e58ac/Firmware/FW_DR2800_2.2.31ww_OTA.zip
+  STOCK_ZIP_SHA256: 357c5b2c14491a5c74857489746a01d4a122a6f70cdf4c29f19d5b94174aa9c5
 
 jobs:
   meta:
@@ -343,8 +349,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Program + signed set in one download per system. The set's signature was made in
-  # sign-camera; nothing is signed here.
+  # Program + signed set in one download per system, and the ready FW_DR2800.bin that program
+  # makes. The set's signature was made in sign-camera; nothing is signed here.
   installers:
     needs: [meta, sign-camera, installer-programs]
     runs-on: ubuntu-24.04
@@ -376,15 +382,23 @@ jobs:
             --out dist --notices programs/THIRD-PARTY.txt --windows programs/dtt-install.exe \
             --macos programs/dtt-install-macos --linux programs/dtt-install-linux-x86_64:x86_64 \
             --linux programs/dtt-install-linux-aarch64:aarch64
-      - name: The packed program accepts the signed set
+      # The program people download checks the set's signature and the stock image, builds the
+      # file, checks its boot set-up and reads it back: the same file as on their computer.
+      - name: FW_DR2800.bin, ready for the memory card (the packed program on the stock image)
         run: |
           set -eu
-          mkdir unpacked && tar -xzf dist/dtt-install-linux-x86_64.tar.gz -C unpacked
-          # No 70mai file in CI (D9): it must get past its own files and stop at that one.
-          if "unpacked/dtt-install-$VERSION/dtt-install" no-such-file unpacked > out.txt 2>&1; then exit 1; fi
-          cat out.txt
-          grep -q "^DTT Dashcam $VERSION for the 70mai A800S" out.txt
-          grep -q "There is no file no-such-file" out.txt
+          W="$RUNNER_TEMP/card"
+          mkdir -p "$W/program" "$W/stock" "$W/out"
+          curl -fsSL --retry 5 --retry-all-errors -o "$W/stock.zip" "$STOCK_URL" ||
+            { echo "::error::70mai's stock image can't be downloaded from STOCK_URL"; exit 1; }
+          echo "$STOCK_ZIP_SHA256  $W/stock.zip" | sha256sum -c -
+          unzip -q "$W/stock.zip" FW_DR2800.bin -d "$W/stock"
+          tar -xzf dist/dtt-install-linux-x86_64.tar.gz -C "$W/program"
+          "$W/program/dtt-install-$VERSION/dtt-install" "$W/stock/FW_DR2800.bin" "$W/out" > "$W/log.txt" 2>&1 ||
+            { cat "$W/log.txt"; exit 1; }
+          cat "$W/log.txt"
+          grep -q "^DTT Dashcam $VERSION for the 70mai A800S" "$W/log.txt"
+          cp "$W/out/FW_DR2800.bin" dist/FW_DR2800.bin
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: ${{ !github.event.repository.private }}
         with:
@@ -575,7 +589,9 @@ jobs:
             echo
             echo "---"
             echo
-            echo "- **To install on the camera, or update it by memory card:** download \`dtt-install-windows.zip\`, \`dtt-install-macos.zip\` or \`dtt-install-linux-….tar.gz\`, unpack it and start \`dtt-install\`. You also need your own copy of 70mai's firmware file; the README's [Install](https://github.com/$GITHUB_REPOSITORY#install) section says how."
+            echo "- **To install on the camera, or update it by memory card:** download \`FW_DR2800.bin\`, copy it to the top of the camera's card under exactly that name, put the card into the camera and connect car or USB power. Delete the file from the card when the camera records again. Read the README's [Install](https://github.com/$GITHUB_REPOSITORY#install) section first."
+            echo "- \`FW_DR2800.bin\` holds DTT Dashcam and, unchanged from 70mai's 2.2.31ww, 70mai's kernel, drivers and stock recorder. Those are 70mai's and its suppliers', not under our licences and not in the sources archive below."
+            echo "- \`dtt-install-windows.zip\`, \`dtt-install-macos.zip\` and \`dtt-install-linux-….tar.gz\` build the same file from your own copy of 70mai's firmware and check the card (optional)."
             echo "- Camera: \`dtt-dashcam-$VERSION.dttpkg\` (counter $(sed -n 's/.*"counter":\([0-9]*\).*/\1/p' dist/release.json), slot update, A/B with automatic fallback), for cameras set up for updates over Wi-Fi; that way has not been proven on a camera yet."
             echo "- Navigation (optional): \`dtt-navigation-$VERSION.dttpkg\` adds maps and route guidance to a camera that runs $VERSION. The app fetches and installs it when you switch navigation on; there is nothing to download by hand."
             echo "- Android: \`dtt-a800s-full-$VERSION.apk\` (dtt.a800s) and \`dtt-a800s-live-$VERSION.apk\` (dtt.a800s.live). Install both; they update the earlier builds in place."

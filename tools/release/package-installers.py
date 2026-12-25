@@ -45,8 +45,9 @@ Unofficial firmware, not made or supported by 70mai. Use it at your own risk.
 
 You need
 - a 70mai A800S,
-- your own copy of 70mai's firmware 2.2.31ww (we may not give it to you; where it comes from:
-  https://github.com/dtechterminal/dtt-os-a800s#install),
+- your own copy of 70mai's firmware 2.2.31ww (where it comes from:
+  https://github.com/dtechterminal/dtt-os-a800s#with-the-installer-instead). Without one, take the
+  ready FW_DR2800.bin from the release page below; then you don't need this program,
 - the camera's memory card and a card reader.
 
 Start

@@ -5,8 +5,9 @@ image, and the vendor image (`/customer`) it needs. A host tool and a library;
 the library also builds for `wasm32-unknown-unknown`, so the owner site builds
 the same image in the browser (`web/`, below). Rust only: no squashfs-tools, no C.
 
-Nothing this tool produces may be committed or distributed: the kernel and the
-vendor image are 70mai/SigmaStar content (D9). Keep the output under
+Nothing this tool produces may be committed: the kernel and the vendor image are
+70mai/SigmaStar content. The one file made with it that is published is the release's
+`FW_DR2800.bin`, built by the release workflow (D29). Keep your own output under
 `~/a800s-dtt-build/` or similar, outside the repo and out of cloud sync.
 
 For a card for your camera, use `dtt-install` ([tools/install](../install/README.md)): it does all

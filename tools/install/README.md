@@ -3,7 +3,8 @@
 The program that puts DTT Dashcam on a memory card, for people without a Rust toolchain. Every release
 has it for Windows (x86_64), macOS (Apple silicon and Intel in one file) and Linux (x86_64, aarch64; static), each in an
 archive with the signed DTT Dashcam files beside it (`dtt-dashcam/`, RELEASING.md). How to use it is
-in the main [README](../../README.md#install).
+in the main [README](../../README.md#with-the-installer-instead). The release workflow runs the same
+program to make the release's ready `FW_DR2800.bin` (RELEASING.md "The ready card file").
 
 ```
 dtt-install [--files FOLDER] [70MAI_FILE [CARD_OR_FOLDER]]
