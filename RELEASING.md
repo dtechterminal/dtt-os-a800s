@@ -54,6 +54,8 @@ signature, takes only an image in `fwpack::sdcard::KNOWN_STOCK`, builds with the
 set-up, and checks the result. So the file is what `dtt-install` makes on a person's computer, apart
 from its PackTime (the build time).
 
+- 1.2.0 was built and published by hand on the owner's Mac (25 Dec 2026), with the programs of 1.1.0's
+  installers, whose code had not changed. Its new files have no attestation.
 - The stock image is not uploaded, as an artifact or an asset. `FW_DR2800.bin` does hold 70mai's
   kernel, drivers and stock recorder, in dry-run artifacts too.
 - If the download fails, the job fails and nothing is published. When it was a passing fault, use *Re-run

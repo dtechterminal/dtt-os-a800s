@@ -297,7 +297,7 @@ to find.
 4. When the camera records again, delete `FW_DR2800.bin` from the card.
 
 The image never writes the camera's bootloader. To check the download, compare its SHA-256 with
-`SHA256SUMS` on the release page, or run
+`SHA256SUMS` on the release page. For releases after 1.2.0, which GitHub builds, you can also run
 `gh attestation verify FW_DR2800.bin --repo dtechterminal/dtt-os-a800s`.
 
 The file holds DTT Dashcam and, taken unchanged from 70mai's 2.2.31ww, 70mai's kernel, media drivers
