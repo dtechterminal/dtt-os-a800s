@@ -1,0 +1,21 @@
+{"format":"dtt-speedcam-country","v":1,"country":"SY","updated":"2026-12-25","licence":"ODbL 1.0","attribution":"© OpenStreetMap contributors","records":[
+{"id":"n13509904750","lat":33.5100754,"lon":36.2700426,"type":"speed_fixed","speed_limit_kmh":60,"bearing":238.0,"bidirectional":false},
+{"id":"n13509904751","lat":33.5088493,"lon":36.2683595,"type":"speed_fixed","speed_limit_kmh":60,"bearing":240.0,"bidirectional":false},
+{"id":"n13813973813","lat":33.4829733,"lon":36.218193,"type":"speed_fixed","bearing":241.0,"bidirectional":false},
+{"id":"n13813973814","lat":33.4832198,"lon":36.2187261,"type":"speed_fixed","bearing":61.0,"bidirectional":false},
+{"id":"n13813973815","lat":33.5149479,"lon":36.279217,"type":"speed_fixed","speed_limit_kmh":45,"bearing":60.0,"bidirectional":false},
+{"id":"n13821290188","lat":33.5131407,"lon":36.2799052,"type":"speed_fixed","speed_limit_kmh":45,"bearing":91.0,"bidirectional":false},
+{"id":"n13834110549","lat":33.4915334,"lon":36.2719298,"type":"speed_fixed","speed_limit_kmh":80,"bearing":86.0,"bidirectional":true},
+{"id":"n13834110567","lat":33.4921584,"lon":36.29603,"type":"speed_fixed","speed_limit_kmh":80,"bearing":89.0,"bidirectional":false},
+{"id":"n13834110568","lat":33.491568,"lon":36.3085799,"type":"speed_fixed","speed_limit_kmh":80,"bearing":276.0,"bidirectional":true},
+{"id":"n13839364173","lat":33.538912,"lon":36.3062284,"type":"speed_fixed","speed_limit_kmh":60,"bearing":6.0,"bidirectional":true},
+{"id":"n13839364175","lat":33.5308897,"lon":36.3027099,"type":"speed_fixed","speed_limit_kmh":60,"bearing":9.0,"bidirectional":true},
+{"id":"n13839364176","lat":33.5316773,"lon":36.3168858,"type":"speed_fixed","speed_limit_kmh":80,"bearing":58.0,"bidirectional":true},
+{"id":"n1497258618","lat":33.5021064,"lon":36.2275888,"type":"speed_fixed","speed_limit_kmh":90,"bidirectional":true},
+{"id":"n278937811","lat":33.4925476,"lon":36.2404127,"type":"speed_fixed","speed_limit_kmh":60,"bearing":56.0,"bidirectional":false},
+{"id":"n278938040","lat":33.4920448,"lon":36.2395669,"type":"speed_fixed","speed_limit_kmh":60,"bearing":238.0,"bidirectional":false},
+{"id":"n281884876","lat":33.4882317,"lon":36.2262114,"type":"speed_fixed","speed_limit_kmh":80,"bearing":92.0,"bidirectional":false},
+{"id":"n281885506","lat":33.48843,"lon":36.2262222,"type":"speed_fixed","speed_limit_kmh":80,"bearing":252.0,"bidirectional":false},
+{"id":"n455871438","lat":33.4970716,"lon":36.2453672,"type":"speed_fixed","bidirectional":true},
+{"id":"n612918501","lat":33.5052844,"lon":36.2618999,"type":"speed_fixed","speed_limit_kmh":60,"bearing":235.0,"bidirectional":false}
+]}

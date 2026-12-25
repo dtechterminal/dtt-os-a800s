@@ -1,0 +1,4 @@
+{"format":"dtt-speedcam-country","v":1,"country":"BN","updated":"2026-12-24","licence":"ODbL 1.0","attribution":"© OpenStreetMap contributors","records":[
+{"id":"n5089448814","lat":4.8765115,"lon":114.9204017,"type":"speed_fixed","speed_limit_kmh":50,"bearing":227.0,"bidirectional":true},
+{"id":"n5089469737","lat":4.8734099,"lon":114.9167989,"type":"speed_fixed","speed_limit_kmh":65,"bearing":56.0,"bidirectional":true}
+]}

@@ -1,0 +1,4 @@
+{"format":"dtt-speedcam-country","v":1,"country":"CR","updated":"2026-12-24","licence":"ODbL 1.0","attribution":"© OpenStreetMap contributors","records":[
+{"id":"n1234896046","lat":9.842082,"lon":-84.5879272,"type":"speed_fixed","speed_limit_kmh":60,"bearing":12.0,"bidirectional":true},
+{"id":"r1762835","lat":10.0075649,"lon":-84.2121825,"type":"speed_fixed","speed_limit_kmh":80,"bearing":320.0,"bidirectional":false}
+]}

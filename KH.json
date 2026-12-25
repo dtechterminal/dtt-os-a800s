@@ -1,0 +1,5 @@
+{"format":"dtt-speedcam-country","v":1,"country":"KH","updated":"2026-12-25","licence":"ODbL 1.0","attribution":"© OpenStreetMap contributors","records":[
+{"id":"n14338785175","lat":13.507204,"lon":103.0154938,"type":"speed_fixed","bearing":188.0,"bidirectional":false},
+{"id":"n4595909889","lat":11.9822836,"lon":104.9408127,"type":"speed_fixed","speed_limit_kmh":90,"bearing":178.0,"bidirectional":false},
+{"id":"n8128883029","lat":11.5856669,"lon":105.4713481,"type":"speed_fixed","speed_limit_kmh":60,"bearing":308.0,"bidirectional":false}
+]}

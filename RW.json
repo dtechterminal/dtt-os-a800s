@@ -1,0 +1,8 @@
+{"format":"dtt-speedcam-country","v":1,"country":"RW","updated":"2026-12-25","licence":"ODbL 1.0","attribution":"© OpenStreetMap contributors","records":[
+{"id":"n10815876600","lat":-1.9689864,"lon":30.0842511,"type":"speed_fixed","bearing":302.0,"bidirectional":false},
+{"id":"n10865787505","lat":-1.9430569,"lon":30.0799852,"type":"speed_fixed","bearing":125.0,"bidirectional":true},
+{"id":"n11658226910","lat":-1.9788871,"lon":30.1502341,"type":"speed_fixed","speed_limit_kmh":40,"bearing":18.0,"bidirectional":false},
+{"id":"n11658409378","lat":-1.9610618,"lon":30.1203642,"type":"speed_fixed","bidirectional":true},
+{"id":"n12444456153","lat":-1.9695823,"lon":30.086049,"type":"speed_fixed","bearing":3.0,"bidirectional":false},
+{"id":"n8586410907","lat":-1.8973613,"lon":29.9918802,"type":"speed_fixed","bidirectional":true}
+]}

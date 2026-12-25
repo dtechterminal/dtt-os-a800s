@@ -1,0 +1,7 @@
+{"format":"dtt-speedcam-country","v":1,"country":"GH","updated":"2026-12-24","licence":"ODbL 1.0","attribution":"© OpenStreetMap contributors","records":[
+{"id":"n14403348024","lat":5.6258618,"lon":-0.2553808,"type":"speed_fixed","speed_limit_kmh":30,"bearing":137.0,"bidirectional":true},
+{"id":"n14403539665","lat":5.6675038,"lon":-0.2056841,"type":"speed_fixed","bearing":91.0,"bidirectional":true},
+{"id":"n14403547303","lat":5.6868709,"lon":-0.1944131,"type":"speed_fixed","speed_limit_kmh":50,"bearing":344.0,"bidirectional":true},
+{"id":"n14403548011","lat":5.6866036,"lon":-0.1829689,"type":"speed_fixed","speed_limit_kmh":50,"bearing":92.0,"bidirectional":true},
+{"id":"n14403553409","lat":5.576925,"lon":-0.2549404,"type":"speed_fixed","speed_limit_kmh":30,"bidirectional":true}
+]}

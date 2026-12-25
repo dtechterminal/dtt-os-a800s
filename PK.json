@@ -1,0 +1,16 @@
+{"format":"dtt-speedcam-country","v":1,"country":"PK","updated":"2026-12-25","licence":"ODbL 1.0","attribution":"© OpenStreetMap contributors","records":[
+{"id":"n12208876958","lat":33.5310378,"lon":73.1465432,"type":"speed_fixed","speed_limit_kmh":50,"bearing":273.0,"bidirectional":false},
+{"id":"n14074530865","lat":32.2522633,"lon":74.2696078,"type":"speed_fixed","speed_limit_kmh":60,"bearing":198.0,"bidirectional":false},
+{"id":"n14074552281","lat":32.3578695,"lon":74.3995247,"type":"speed_fixed","speed_limit_kmh":60,"bearing":31.0,"bidirectional":false},
+{"id":"n14074552282","lat":32.3582463,"lon":74.3999571,"type":"speed_fixed","speed_limit_kmh":60,"bearing":211.0,"bidirectional":false},
+{"id":"n14092601279","lat":32.1271448,"lon":74.1592927,"type":"speed_fixed","speed_limit_kmh":60,"bearing":339.0,"bidirectional":false},
+{"id":"n14092712336","lat":32.1399273,"lon":74.1534466,"type":"speed_fixed","speed_limit_kmh":60,"bearing":339.0,"bidirectional":false},
+{"id":"n14092712376","lat":32.1701446,"lon":74.1460368,"type":"speed_fixed","speed_limit_kmh":60,"bearing":6.0,"bidirectional":false},
+{"id":"n14092720768","lat":32.168009,"lon":74.1459011,"type":"speed_fixed","speed_limit_kmh":60,"bearing":186.0,"bidirectional":false},
+{"id":"n14092733310","lat":32.1583896,"lon":74.145141,"type":"speed_fixed","speed_limit_kmh":60,"bearing":345.0,"bidirectional":false},
+{"id":"n14092779859","lat":32.094344,"lon":74.199844,"type":"speed_fixed","speed_limit_kmh":60,"bearing":312.0,"bidirectional":false},
+{"id":"n14092782672","lat":32.0959157,"lon":74.1977403,"type":"speed_fixed","speed_limit_kmh":60,"bearing":310.0,"bidirectional":false},
+{"id":"n14092782674","lat":32.0959751,"lon":74.1978059,"type":"speed_fixed","speed_limit_kmh":60,"bearing":130.0,"bidirectional":false},
+{"id":"n14092827346","lat":32.1765218,"lon":74.146727,"type":"speed_fixed","speed_limit_kmh":60,"bearing":6.0,"bidirectional":false},
+{"id":"n14092849914","lat":32.1853002,"lon":74.148936,"type":"speed_fixed","speed_limit_kmh":60,"bearing":227.0,"bidirectional":false}
+]}

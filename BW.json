@@ -1,0 +1,6 @@
+{"format":"dtt-speedcam-country","v":1,"country":"BW","updated":"2026-12-24","licence":"ODbL 1.0","attribution":"© OpenStreetMap contributors","records":[
+{"id":"n5613617121","lat":-24.5999237,"lon":25.9405265,"type":"speed_fixed","speed_limit_kmh":60,"bearing":31.0,"bidirectional":true},
+{"id":"n5613617122","lat":-24.6334024,"lon":25.9205188,"type":"speed_fixed","speed_limit_kmh":40,"bearing":132.0,"bidirectional":true},
+{"id":"n5613617123","lat":-24.6786696,"lon":25.9033737,"type":"speed_fixed","speed_limit_kmh":60,"bearing":284.0,"bidirectional":true},
+{"id":"n5613617124","lat":-24.6693168,"lon":25.87521,"type":"speed_fixed","speed_limit_kmh":60,"bearing":189.0,"bidirectional":false}
+]}
