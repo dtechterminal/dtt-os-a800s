@@ -1,6 +1,6 @@
 # Release (RELEASING.md; DECISIONS D16 GitHub-only distribution, D22 signing in CI).
 #
-# On a pushed tag vX.Y.Z (annotated, on api-core): builds the camera's release userland
+# On a pushed tag vX.Y.Z (annotated, on main): builds the camera's release userland
 # (os/build.sh, Buildroot in Docker) and both Android packages from source, signs them here
 # with the release keys from the repository secrets, checks every signature, writes
 # release.json and publishes the GitHub release the app reads.
@@ -10,7 +10,7 @@
 #
 # The build jobs (camera, android) have no secret; the signing jobs (sign-camera, sign-android)
 # take their output as artifacts and use the `release` environment: protect it in the
-# repository settings (deployment branches and tags: api-core and v*, required reviewer: the
+# repository settings (deployment branches and tags: main and v*, required reviewer: the
 # owner) and keep the four signing secrets as environment secrets there (RELEASING.md).
 #
 # Secrets (never printed; each goes only to the step that needs it, on stdin or env):
@@ -54,7 +54,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER: rust-lld
   # Release tags must point at a commit on this branch.
-  RELEASE_BRANCH: api-core
+  RELEASE_BRANCH: main
   # recorderd's glibc 2.30 build (recorderd/build.sh): zig and cargo-zigbuild.
   # ziglang.org/download/index.json, checked 20 Dec 2026.
   ZIG_VERSION: 0.17.1

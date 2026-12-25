@@ -6,15 +6,15 @@ signing happens in CI with keys from the repository secrets (D22).
 
 ## Cutting a release
 
-1. Everything for the release is merged into `api-core` and CI there is green.
+1. Everything for the release is merged into `main` and CI there is green.
 2. Pick the version: `X.Y.Z`, each part 0..99, greater than the last release (the workflow
    refuses anything else). 0.0.N is reserved for dry runs; real releases start at 0.1.0.
-3. Tag the `api-core` commit with an **annotated** tag. Its message is the release notes. An
+3. Tag the `main` commit with an **annotated** tag. Its message is the release notes. An
    optional line `min-counter: N` sets the camera's anti-rollback floor (default: the release's
    own counter).
 
    ```sh
-   git switch api-core && git pull
+   git switch main && git pull
    git tag -a v1.2.0 -m "DTT Dashcam 1.2.0
 
    - What changed, for the owner."
@@ -66,7 +66,7 @@ from its PackTime (the build time).
 
 ### Dry run
 
-Actions → release → Run workflow, on `api-core` only (the workflow refuses any other ref, since
+Actions → release → Run workflow, on `main` only (the workflow refuses any other ref, since
 a dry run signs with the real keys), version `0.0.N`. It runs every job with the
 real keys (so it also checks the secrets) and uploads everything as the artifact
 `release-dry-run` instead of publishing (kept 14 days; the signed intermediates 7), the
@@ -87,14 +87,14 @@ README "Install" tells people what their system will say. Only the two signing
 jobs (`sign-camera`, `sign-android`) run in the GitHub environment `release`; they build
 `dtt-release` or install build-tools, sign, check, attest and upload the signed sets (`camera`,
 `android`) that the `release` job publishes. In the
-repository settings, give it: deployment branches and tags limited to `api-core` and tags `v*`,
+repository settings, give it: deployment branches and tags limited to `main` and tags `v*`,
 the owner as required reviewer, and the four signing secrets (`DTT_RELEASE_KEY`,
 `ANDROID_RELEASE_KEYSTORE_B64`, `ANDROID_RELEASE_KEYSTORE_PASS`, `ANDROID_SIGNING_LINEAGE_B64`)
 as environment secrets instead of repository secrets. Until that is done the jobs still read the
 repository secrets.
 
 ```sh
-gh workflow run release.yml --ref api-core -f version=0.0.1
+gh workflow run release.yml --ref main -f version=0.0.1
 gh run watch "$(gh run list --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
 gh run download <run-id> -n release-dry-run -D /tmp/dtt-dry-run
 ```
