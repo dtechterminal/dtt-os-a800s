@@ -1,10 +1,9 @@
 # dtt-install
 
-The program that puts DTT Dashcam on a memory card, for people without a Rust toolchain. Every release
-has it for Windows (x86_64), macOS (Apple silicon and Intel in one file) and Linux (x86_64, aarch64; static), each in an
-archive with the signed DTT Dashcam files beside it (`dtt-dashcam/`, RELEASING.md). How to use it is
-in the main [README](../../README.md#with-the-installer-instead). The release workflow runs the same
-program to make the release's ready `FW_DR2800.bin` (RELEASING.md "The ready card file").
+The program that puts DTT Dashcam on a memory card. The release workflow runs it on Linux to make each
+release's ready `FW_DR2800.bin` (RELEASING.md "The ready card file"). It is no longer a download of its
+own; releases 1.1.0 and 1.2.0 have it for Windows, macOS and Linux. To use it, run it from source with a
+release's signed set ([README](../../README.md#make-the-card-file-yourself)).
 
 ```
 dtt-install [--files FOLDER] [70MAI_FILE [CARD_OR_FOLDER]]
@@ -30,6 +29,6 @@ itself, in the current folder and in Downloads (any `.bin`, by SHA-256), and lis
 
 No network code and no crate beyond `dtt-fwpack`'s. Exit status: 0 written, 1 refused, 2 wrong usage.
 
-Tests: `cargo test -p dtt-install` (CI: Linux, Windows, macOS), and `tools/release/test.sh`, which
+Tests: `cargo test -p dtt-install` (CI: Linux only), and `tools/release/test.sh`, which
 runs a `test-stock` build on the synthetic 70mai file of `fwpack::synth`. Such a build carries a mark
-that `tools/release/package-installers.py` refuses.
+that the release workflow refuses.

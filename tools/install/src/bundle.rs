@@ -6,7 +6,7 @@ use fwpack::sdset::{self, SetManifest};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// The folder's name in the archives (tools/release/package-installers.py).
+/// The folder looked for beside the program when `--files` is not given.
 pub const FOLDER: &str = "dtt-dashcam";
 
 /// The release keys the cameras trust, built in.
@@ -60,7 +60,7 @@ pub fn load(dir: &Path, keys: &[[u8; 32]]) -> Result<Bundle, String> {
     let bad = |why: String| {
         format!(
             "The DTT Dashcam files are damaged or are not ours, so nothing was written. \
-             Download the installer again.\nDetails: {why}"
+             Download them again.\nDetails: {why}"
         )
     };
     let read = |name: &str, max: u64| -> Result<Vec<u8>, String> {
@@ -107,7 +107,7 @@ mod tests {
     fn a_missing_folder_or_file_is_a_plain_refusal() {
         let d = tempfile::tempdir().unwrap();
         let e = load(d.path(), &[]).err().unwrap();
-        assert!(e.contains("Download the installer again"), "{e}");
+        assert!(e.contains("Download them again"), "{e}");
         // The test program's own folder has no bundle.
         let e = folder(None).unwrap_err();
         assert!(e.contains("Unpack the whole download"), "{e}");

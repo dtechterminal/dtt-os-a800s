@@ -18,11 +18,10 @@
 #   ANDROID_RELEASE_KEYSTORE_PASS    its store and key password
 #   ANDROID_SIGNING_LINEAGE_B64      apksigner lineage: Android debug cert -> dtt-release
 #
-# installer-programs builds dtt-install for Windows, macOS and Linux without a secret; sign-camera
-# also signs the SD set those programs and the web installer read (tools/release/package-sdset.sh);
-# installers packs the two together, then runs the packed program on 70mai's stock 2.2.31ww
-# image (STOCK_URL, pinned by commit and SHA-256) to make FW_DR2800.bin, the ready file for the
-# memory card (D29).
+# sign-camera also signs the SD set that dtt-install (tools/install) and the web installer read
+# (tools/release/package-sdset.sh); card builds dtt-install without a secret and runs it with that
+# set on 70mai's stock 2.2.31ww image (STOCK_URL, pinned by commit and SHA-256) to make
+# FW_DR2800.bin, the ready file for the memory card (D29). The program itself is not published.
 #
 # The camera package and the slot image hold only what we build: our binaries plus Buildroot's
 # open-source userland, with its corresponding source (dtt-dashcam-VERSION-sources.tar, checked by
@@ -252,7 +251,7 @@ jobs:
             --counter "$COUNTER" --min-counter "$MIN_COUNTER" --navd build/navd --out dist | tee pkg.txt
           rm build/navd   # in the signed package
           grep -E '^(public_key|key_id)=' pkg.txt >> "$GITHUB_OUTPUT"
-      - name: Sign the SD set for the installers (tools/release/package-sdset.sh)
+      - name: Sign the SD set for the card file and the web installer (tools/release/package-sdset.sh)
         env:
           DTT_RELEASE_KEY: ${{ secrets.DTT_RELEASE_KEY }}
         run: |
@@ -287,74 +286,13 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The dtt-install program (tools/install). No secret; the keys it trusts are the committed ones.
-  installer-programs:
-    needs: meta
-    strategy:
-      matrix:
-        include:
-          - { os: windows-2025, name: windows }
-          # Intel: arm64 Macs are often not to be had (rust.yml). It builds both halves.
-          - { os: macos-15-intel, name: macos }
-          - { os: ubuntu-24.04, name: linux }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    defaults:
-      run:
-        shell: bash
-    env:
-      # No Visual C++ runtime to install first.
-      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
-      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
-      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Test on this system
-        run: cargo test --locked -p dtt-install
-      - name: Build
-        env:
-          NAME: ${{ matrix.name }}
-        run: |
-          set -eu
-          mkdir -p programs
-          build() { rustup target add "$1"; cargo build --release --locked -p dtt-install --target "$1"; }
-          case $NAME in
-            windows)
-              build x86_64-pc-windows-msvc
-              cp target/x86_64-pc-windows-msvc/release/dtt-install.exe programs/dtt-install.exe ;;
-            macos)
-              build aarch64-apple-darwin
-              build x86_64-apple-darwin
-              lipo -create -output programs/dtt-install-macos \
-                target/aarch64-apple-darwin/release/dtt-install target/x86_64-apple-darwin/release/dtt-install
-              # Ad hoc: Apple silicon runs nothing unsigned. It is not a Developer ID.
-              codesign --force -s - programs/dtt-install-macos
-              codesign --verify programs/dtt-install-macos ;;
-            linux)
-              for a in x86_64 aarch64; do
-                build "$a-unknown-linux-musl"
-                cp "target/$a-unknown-linux-musl/release/dtt-install" "programs/dtt-install-linux-$a"
-              done
-              python3 -I tools/release/third-party.py dtt-install > programs/THIRD-PARTY.txt ;;
-          esac
-          ls -l programs
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: installer-program-${{ matrix.name }}
-          path: programs/
-          if-no-files-found: error
-          retention-days: 7
-
-  # Program + signed set in one download per system, and the ready FW_DR2800.bin that program
-  # makes. The set's signature was made in sign-camera; nothing is signed here.
-  installers:
-    needs: [meta, sign-camera, installer-programs]
+  # The ready FW_DR2800.bin, made by dtt-install (tools/install), and the signed set as a ZIP.
+  # The set's signature was made in sign-camera; nothing is signed here. The keys the program
+  # trusts are the committed ones.
+  card:
+    needs: [meta, sign-camera]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -370,31 +308,28 @@ jobs:
         with:
           name: sdset
           path: sdset
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: installer-program-*
-          merge-multiple: true
-          path: programs
-      - name: Pack (tools/release/package-installers.py)
+      - name: The signed set as a ZIP (tools/release/zip-sdset.py)
+        run: python3 -I tools/release/zip-sdset.py --set "sdset/a800s-$VERSION" --version "$VERSION" --out dist
+      - name: dtt-install
         run: |
           set -eu
-          python3 -I tools/release/package-installers.py --set "sdset/a800s-$VERSION" --version "$VERSION" \
-            --out dist --notices programs/THIRD-PARTY.txt --windows programs/dtt-install.exe \
-            --macos programs/dtt-install-macos --linux programs/dtt-install-linux-x86_64:x86_64 \
-            --linux programs/dtt-install-linux-aarch64:aarch64
-      # The program people download checks the set's signature and the stock image, builds the
-      # file, checks its boot set-up and reads it back: the same file as on their computer.
-      - name: FW_DR2800.bin, ready for the memory card (the packed program on the stock image)
+          cargo test --locked -p dtt-install
+          cargo build --release --locked -p dtt-install
+          if grep -aq TEST-BUILD-NOT-FOR-RELEASE target/release/dtt-install; then
+            echo "::error::dtt-install is a test build"; exit 1
+          fi
+      # It checks the set's signature and the stock image, builds the file, checks its boot
+      # set-up and reads it back.
+      - name: FW_DR2800.bin, ready for the memory card (dtt-install on the stock image)
         run: |
           set -eu
           W="$RUNNER_TEMP/card"
-          mkdir -p "$W/program" "$W/stock" "$W/out"
+          mkdir -p "$W/stock" "$W/out"
           curl -fsSL --retry 5 --retry-all-errors -o "$W/stock.zip" "$STOCK_URL" ||
             { echo "::error::70mai's stock image can't be downloaded from STOCK_URL"; exit 1; }
           echo "$STOCK_ZIP_SHA256  $W/stock.zip" | sha256sum -c -
           unzip -q "$W/stock.zip" FW_DR2800.bin -d "$W/stock"
-          tar -xzf dist/dtt-install-linux-x86_64.tar.gz -C "$W/program"
-          "$W/program/dtt-install-$VERSION/dtt-install" "$W/stock/FW_DR2800.bin" "$W/out" > "$W/log.txt" 2>&1 ||
+          target/release/dtt-install --files "sdset/a800s-$VERSION" "$W/stock/FW_DR2800.bin" "$W/out" > "$W/log.txt" 2>&1 ||
             { cat "$W/log.txt"; exit 1; }
           cat "$W/log.txt"
           grep -q "^DTT Dashcam $VERSION for the 70mai A800S" "$W/log.txt"
@@ -405,7 +340,7 @@ jobs:
           subject-path: dist/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: installers
+          name: card
           path: dist/
           if-no-files-found: error
           retention-days: 7
@@ -526,7 +461,7 @@ jobs:
           retention-days: 7
 
   release:
-    needs: [meta, sign-camera, sign-android, installers]
+    needs: [meta, sign-camera, sign-android, card]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -540,7 +475,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The signed sets and the installers, not the *-build artifacts.
+      # The signed sets and the card file, not the *-build artifacts.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: camera
@@ -551,7 +486,7 @@ jobs:
           path: dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: installers
+          name: card
           path: dist
       - name: dtt-release
         run: cargo build --release --locked -p dtt-release
@@ -591,7 +526,6 @@ jobs:
             echo
             echo "- **To install on the camera, or update it by memory card:** download \`FW_DR2800.bin\`, copy it to the top of the camera's card under exactly that name, put the card into the camera and connect car or USB power. Delete the file from the card when the camera records again. Read the README's [Install](https://github.com/$GITHUB_REPOSITORY#install) section first."
             echo "- \`FW_DR2800.bin\` holds DTT Dashcam and, unchanged from 70mai's 2.2.31ww, 70mai's kernel, drivers and stock recorder. Those are 70mai's and its suppliers', not under our licences and not in the sources archive below."
-            echo "- \`dtt-install-windows.zip\`, \`dtt-install-macos.zip\` and \`dtt-install-linux-….tar.gz\` build the same file from your own copy of 70mai's firmware and check the card (optional)."
             echo "- Camera: \`dtt-dashcam-$VERSION.dttpkg\` (counter $(sed -n 's/.*"counter":\([0-9]*\).*/\1/p' dist/release.json), slot update, A/B with automatic fallback), for cameras set up for updates over Wi-Fi; that way has not been proven on a camera yet."
             echo "- Navigation (optional): \`dtt-navigation-$VERSION.dttpkg\` adds maps and route guidance to a camera that runs $VERSION. The app fetches and installs it when you switch navigation on; there is nothing to download by hand."
             echo "- Android: \`dtt-a800s-full-$VERSION.apk\` (dtt.a800s) and \`dtt-a800s-live-$VERSION.apk\` (dtt.a800s.live). Install both; they update the earlier builds in place."

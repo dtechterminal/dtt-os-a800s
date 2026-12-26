@@ -27,7 +27,7 @@ const USAGE: &str = "usage: dtt-install [--files FOLDER] [70MAI_FILE [CARD_OR_FO
 
 Without a file or a card, the program asks for them.";
 
-/// In a test build only; tools/release/package-installers.py refuses a program that has it.
+/// In a test build only; the release workflow refuses a program that has it.
 #[cfg(feature = "test-stock")]
 const TEST_MARK: &str = "DTT-INSTALL-TEST-BUILD-NOT-FOR-RELEASE";
 
