@@ -74,10 +74,13 @@ jobs:
       - run: sh tools/release/test.sh
 
   # The installer people run on their own computer (tools/install); Linux is in `test`.
+  # Intel Mac: GitHub often has no free arm64 Mac and cancels the job after 15 minutes
+  # (actions/runner-images#15291). The job names are required checks on main (RELEASING.md
+  # "The rules on main"): change them there too.
   installer:
     strategy:
       matrix:
-        os: [windows-2025, macos-15]
+        os: [windows-2025, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
