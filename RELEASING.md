@@ -2,11 +2,13 @@
 
 One GitHub release carries the camera update and both Android packages (DECISIONS D16). It is
 built, signed and published by `.github/workflows/release.yml` when a version tag is pushed;
-signing happens in CI with keys from the repository secrets (D22).
+signing happens in CI with keys from the `release` environment (D22). This is the normal way to
+release; a build on the owner's Mac is only for an emergency ("If GitHub can't build").
 
 ## Cutting a release
 
-1. Everything for the release is merged into `main` and CI there is green.
+1. Everything for the release is merged into `main` through pull requests ("The rules on main"), CI
+   there is green, and a dry run ("Dry run") has passed if the build or the workflow changed.
 2. Pick the version: `X.Y.Z`, each part 0..99, greater than the last release (the workflow
    refuses anything else). 0.0.N is reserved for dry runs; real releases start at 0.1.0.
 3. Tag the `main` commit with an **annotated** tag. Its message is the release notes. An
@@ -21,7 +23,7 @@ signing happens in CI with keys from the repository secrets (D22).
    git push origin v1.2.0
    ```
 
-4. The workflow (about 75 minutes, most of it Buildroot) builds, signs, checks and publishes
+4. The workflow (about 40 minutes, most of it Buildroot) builds, signs, checks and publishes
    the release with these assets:
 
    | Asset | What |
@@ -42,8 +44,26 @@ signing happens in CI with keys from the repository secrets (D22).
    `SOURCES.md` for this version, licences, Buildroot, our defconfig, under GitHub's 2 GiB
    asset limit) in the camera job, the signing job and again before publishing.
 
-A failed run publishes nothing. Fix the cause, delete the tag (`git push origin :v1.2.0`,
-`git tag -d v1.2.0`), and tag again; nothing was released, so the version can be reused.
+A failed run publishes nothing. If the cause was passing (a download, or "The job was not acquired by
+Runner", which means GitHub had no free machine), keep the tag and use *Re-run failed jobs*
+(`gh run rerun RUN-ID --failed`): the finished jobs are kept. Otherwise fix the cause, delete the tag
+(`git push origin :v1.2.0`, `git tag -d v1.2.0`), and tag again; nothing was released, so the version
+can be reused.
+
+### If GitHub can't build
+
+Only when GitHub Actions stays down and the release can't wait. The files then have no attestation, and
+the release notes must say so. 1.2.0 was made this way ("The ready card file").
+
+1. Push the tag as above and cancel the run it starts, so that only one side publishes.
+2. On a clean checkout of the tag, do what the jobs of `release.yml` do, in their order and with their
+   arguments: `os/build.sh` with `DTT_RELEASE_BUILD=1`, version and counter; `check-sources.py`;
+   `package-camera.sh`; `package-sdset.sh`; the installer programs and `package-installers.py`;
+   `dtt-install` on the stock image; the two APKs and `sign-apk.sh`; `dtt-release release-index`;
+   `check-release-json.py`; `SHA256SUMS`. The scripts are in `tools/release`.
+3. The scripts read the keys from the environment. Set each variable from its file for the one command
+   that needs it, never typed into a command line, and unset it afterwards.
+4. Compare the list of files with the last release before `gh release create --verify-tag`.
 
 ### The ready card file
 
@@ -73,8 +93,8 @@ real keys (so it also checks the secrets) and uploads everything as the artifact
 sources tar included. Its counter
 (N) is below every real release, so a dry-run package can be installed on a lab camera and never
 blocks a real release. The dry run's SD set and installers are signed the same way; an SD install
-has no counter check on any version. Once the repository is public, workflow artifacts can be downloaded by
-anyone signed in to GitHub, so a dry-run package is installable on any camera still below
+has no counter check on any version. The repository is public, so workflow artifacts can be downloaded by
+anyone signed in to GitHub, and a dry-run package is installable on any camera still below
 counter N (a freshly armed lab camera has counter 0).
 
 ### The `release` environment
@@ -86,18 +106,35 @@ signed set (`installers`). The programs are not signed for Windows or by an Appl
 README "Install" tells people what their system will say. Only the two signing
 jobs (`sign-camera`, `sign-android`) run in the GitHub environment `release`; they build
 `dtt-release` or install build-tools, sign, check, attest and upload the signed sets (`camera`,
-`android`) that the `release` job publishes. In the
-repository settings, give it: deployment branches and tags limited to `main` and tags `v*`,
-the owner as required reviewer, and the four signing secrets (`DTT_RELEASE_KEY`,
-`ANDROID_RELEASE_KEYSTORE_B64`, `ANDROID_RELEASE_KEYSTORE_PASS`, `ANDROID_SIGNING_LINEAGE_B64`)
-as environment secrets instead of repository secrets. Until that is done the jobs still read the
-repository secrets.
+`android`) that the `release` job publishes.
+
+The environment admits only `main` and tags `v*`, so a pull request never gets a key. It holds the four
+signing secrets (`DTT_RELEASE_KEY`, `ANDROID_RELEASE_KEYSTORE_B64`, `ANDROID_RELEASE_KEYSTORE_PASS`,
+`ANDROID_SIGNING_LINEAGE_B64`); there are no repository secrets. It has no required reviewer: with one,
+every release and dry run would wait for a click before signing. To set a secret again, give the value
+on stdin and always name the environment (`gh secret set NAME --env release < file`); without `--env` it
+becomes a repository secret, which the environment's older one overrides.
+
+To start a dry run and fetch its files:
 
 ```sh
 gh workflow run release.yml --ref main -f version=0.0.1
 gh run watch "$(gh run list --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
 gh run download <run-id> -n release-dry-run -D /tmp/dtt-dry-run
 ```
+
+### The rules on main
+
+`main` changes only through a pull request, for admins too. It needs no approval (the owner works alone),
+but these checks must pass: `fmt`, `clippy`, `test`, `installer (windows-2025)`,
+`installer (macos-15-intel)`, `deny`, `audit`, `armv7` (rust.yml) and `app` (android.yml). Force pushes
+and deleting the branch are off. Other branches and tags have no such rules: speedcams.yml force-pushes
+`speedcam-data`, and a release pushes its tag.
+
+- The two workflows run on every pull request, without path filters. Keep it so: a required check that
+  never starts blocks every merge.
+- When a required job gets another name, change the list on GitHub before that pull request can merge
+  (Settings, Branches, `main`).
 
 ## Versions and the counter
 
@@ -239,7 +276,7 @@ the APK runs from the debug certificate to the signer, and the package name and 
 2. Add the new public key to `updater/keys/release-pubkeys.txt` (both keys listed) and release
    normally, still signed with the old key (`DTT_RELEASE_KEY` unchanged). Cameras that install it
    trust both keys.
-3. Replace the secret: `gh secret set DTT_RELEASE_KEY < new.key`. Remove the old public key from
+3. Replace the secret: `gh secret set DTT_RELEASE_KEY --env release < new.key`. Remove the old public key from
    the file and release again, now signed with the new key. Cameras that skipped step 2 must
    install that release first (the app can only push packages a camera trusts).
 4. After a leak, raise the floor in step 3 (`min-counter:` equal to its counter) so nothing
@@ -247,7 +284,7 @@ the APK runs from the debug certificate to the signer, and the package name and 
 
 **Android key.** Make a new PKCS12 key, extend the lineage (`apksigner rotate --in lineage
 --out lineage2 --old-signer --ks old.p12 --new-signer --ks new.p12`), replace the three
-Android secrets, update `RELEASE_CERT_SHA256`, and release. The lineage must keep the debug
+Android secrets (`--env release`), update `RELEASE_CERT_SHA256`, and release. The lineage must keep the debug
 certificate as its first entry while any debug-signed install is still in use.
 
 ## Testing the pipeline

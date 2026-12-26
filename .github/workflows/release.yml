@@ -2,16 +2,15 @@
 #
 # On a pushed tag vX.Y.Z (annotated, on main): builds the camera's release userland
 # (os/build.sh, Buildroot in Docker) and both Android packages from source, signs them here
-# with the release keys from the repository secrets, checks every signature, writes
+# with the release keys from the `release` environment, checks every signature, writes
 # release.json and publishes the GitHub release the app reads.
 # workflow_dispatch is a dry run: the same jobs with version 0.0.N (a counter no real release
 # uses), everything signed and checked, uploaded as the workflow artifact `release-dry-run`;
 # no tag, no release. Dry runs sign with the real keys, so they run only from RELEASE_BRANCH.
 #
 # The build jobs (camera, android) have no secret; the signing jobs (sign-camera, sign-android)
-# take their output as artifacts and use the `release` environment: protect it in the
-# repository settings (deployment branches and tags: main and v*, required reviewer: the
-# owner) and keep the four signing secrets as environment secrets there (RELEASING.md).
+# take their output as artifacts and use the `release` environment, which holds the four
+# signing secrets and admits only main and v* tags (RELEASING.md).
 #
 # Secrets (never printed; each goes only to the step that needs it, on stdin or env):
 #   DTT_RELEASE_KEY                  camera release key seed (dtt-release keygen output)
@@ -295,7 +294,8 @@ jobs:
       matrix:
         include:
           - { os: windows-2025, name: windows }
-          - { os: macos-15, name: macos }
+          # Intel: arm64 Macs are often not to be had (rust.yml). It builds both halves.
+          - { os: macos-15-intel, name: macos }
           - { os: ubuntu-24.04, name: linux }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
