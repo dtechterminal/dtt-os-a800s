@@ -304,33 +304,9 @@ The file holds DTT Dashcam and, taken unchanged from 70mai's 2.2.31ww, 70mai's k
 and stock recorder. Those parts belong to 70mai and its suppliers; our [licences](#licence) don't
 cover them.
 
-#### With the installer instead
-
-`dtt-install` builds the same image on your computer from your own copy of 70mai's file. It also checks
-the card and reads the written file back.
-
-1. Get 70mai's firmware file. The 70mai app downloads it to your phone when it updates the camera; on
-   an Android phone we found it in `Android/data/com.banyac.midrive.app.intl/files/ota/dashcam/`, with
-   a name like `OTA_…_full.bin`. [Going back to stock](#going-back-to-stock) links a copy.
-2. Download `dtt-install-windows.zip`, `dtt-install-macos.zip` or, for Linux,
-   `dtt-install-linux-x86_64.tar.gz` (`aarch64` for ARM) from the latest release and unpack it.
-3. Put the camera's card into your computer and start **`dtt-install`**:
-   - **Windows:** double-click it. If Windows says it doesn't know the program, choose *More info*,
-     then *Run anyway*.
-   - **macOS:** double-click it. macOS blocks it the first time, because we are not registered with
-     Apple: open *System Settings › Privacy & Security*, choose *Open Anyway*, and start it again.
-   - **Linux:** run `./dtt-install` in a terminal.
-4. It asks for the 70mai file and the card, checks both and writes `FW_DR2800.bin`. If something is
-   wrong, it says what, and writes nothing. Then go on with step 3 above.
-
-In a terminal, in its folder, one command does the same without questions:
-
-```sh
-./dtt-install 70MAI_FILE.bin CARD      # CARD: E:\, "/Volumes/NO NAME", or a folder to copy from
-```
-
-The program needs no internet and sends nothing. [tools/install/README.md](tools/install/README.md)
-says what it checks.
+<a id="with-the-installer-instead"></a>
+To build the file from your own copy of 70mai's firmware instead, see
+[Make the card file yourself](#make-the-card-file-yourself).
 
 ### 2. The app
 
@@ -350,7 +326,7 @@ the APK's SHA-256 and signing certificate. Android asks you to allow that once (
 apps*), and once more for the step from 1.0.0. For now, update the camera by memory card: download the new
 release's `FW_DR2800.bin` and do step 1 again.
 
-Camera updates from the app are built, but wait for a first proof on a real camera, so the installer
+Camera updates from the app are built, but wait for a first proof on a real camera, so the card file
 doesn't prepare the camera for them yet, and the app says so when it finds one. Once they are in use, the
 camera verifies the package's signature and its anti-rollback counter before it installs, and goes back to
 the previous version if the new one doesn't start.
@@ -394,8 +370,11 @@ pairing and updates included ([app/README.md › Build](app/README.md#build)).
 
 ### Make the card file yourself
 
-The installer from source, with the release's `dtt-dashcam-X.Y.Z-sdcard-set.zip` unpacked (releases
-after 1.0.0; the program accepts only files signed with the release key):
+You need your own copy of 70mai's firmware 2.2.31ww ([Going back to stock](#going-back-to-stock) links
+one). `dtt-install` ([tools/install](tools/install/README.md)) builds the same image as the release's,
+checks the card and reads the written file back. It needs the release's
+`dtt-dashcam-X.Y.Z-sdcard-set.zip`, unpacked (releases after 1.0.0; it accepts only files signed with the
+release key). `CARD` is the card's top folder, or any folder to copy the file from:
 
 ```sh
 cargo run --release -p dtt-install -- --files a800s-X.Y.Z 70MAI_FILE.bin CARD
@@ -436,7 +415,7 @@ installer also replaces the camera's start-up and update pictures with ours; her
 | [`os/`](os/) | The Buildroot image: init, configuration, no telnet, SSH or flash tools |
 | [`stockbridge/`](stockbridge/) | Phase 1 bridge between our display and the stock recorder |
 | [`contracts/`](contracts/) | Shared identifiers and test vectors ([docs/CONTRACTS.md](docs/CONTRACTS.md)) |
-| [`tools/`](tools/) | Card installer, SD image packer, release tools, emulator, benchmarks, firmware research helpers, screenshots |
+| [`tools/`](tools/) | Card file builder, SD image packer, release tools, emulator, benchmarks, firmware research helpers, screenshots |
 | [`docs/`](docs/) | Plan, decisions, API, research and test records |
 | [`design/`](design/), [`spikes/`](spikes/) | Design notes; throwaway experiments |
 
@@ -473,7 +452,7 @@ Each component's own README states its status, how to build and test it, and the
 | Navigation | The add-on, a map sent from the app and the map drawing ran on our test camera on 24 December. The live map, routes and spoken turns have not been tried on a drive |
 | Languages | Hindi and Persian seen on the camera and in the app; the other translations only in tests |
 | Parking guard, switching off with the ignition | Written and tested in simulation only |
-| Updates and releases | Signing, packages and the release workflow are built and tested; over-the-air camera updates are still to be proven on a camera. The card installer is new in 1.1.0 |
+| Updates and releases | Signing, packages and the release workflow are built and tested; over-the-air camera updates are still to be proven on a camera. |
 
 <!-- TODO(owner): refresh this table at each release. -->
 

@@ -260,7 +260,7 @@ The split flow still allows the key to stay off CI entirely, for example after a
 
 ### Dash-cam SD sets for the installers
 
-The release workflow makes and signs one for every release (`tools/release/package-sdset.sh`, asset `dtt-dashcam-X.Y.Z-sdcard-set.zip`); `dtt-install` (tools/install) has it beside it, and the owner site serves it (RELEASING.md "Opening the web installer").
+The release workflow makes and signs one for every release (`tools/release/package-sdset.sh`, asset `dtt-dashcam-X.Y.Z-sdcard-set.zip`); `dtt-install` (tools/install) builds the release's card file from it, and the owner site serves it (RELEASING.md "Opening the web installer").
 
 The owner site (os.dtechterminal.com `/dashcam/`) builds the first-install `FW_DR2800.bin` in the browser from the owner's own 70mai file (D9) and a **SD set**: the slot image and the MISC pictures, signed with the same release key. Format `dtt-sdcard-set-v1` (`tools/fwpack/src/sdset.rs`): `manifest.json` names `set`, `version`, `counter`, `release_key_id`, `install` (the boot set-up to build with, `{"boot_env": "stock", "mma_heap": "0x10000000"}`; a packer that builds another one, or doesn't know the field, refuses the set), `slot` and each `misc` picture (and optionally `app` files) with size and SHA-256; `manifest.sig` is Ed25519 (`verify_strict`) over `"dtt-sdcard-set-v1" || 0x00 || SHA-512(manifest)` (82 bytes). The context differs from update packages, so a set signature is never a package signature or the reverse. The site pins the public keys from `DTT_RELEASE_PUBKEYS` (`tools/fwpack/web/build.sh`; for the release key: `DTT_RELEASE_PUBKEYS=$(sed 's/#.*//' updater/keys/release-pubkeys.txt | xargs)`).
 

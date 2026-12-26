@@ -9,7 +9,7 @@ publish.workspace = true
 
 [features]
 # Accepts the synthetic stock image and a test key (tools/release/test.sh). The program then
-# carries a mark, and tools/release/package-installers.py refuses it.
+# carries a mark, and the release workflow refuses it.
 test-stock = ["dtt-fwpack/test-stock"]
 
 [dependencies]

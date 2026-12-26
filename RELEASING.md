@@ -32,8 +32,7 @@ release; a build on the owner's Mac is only for an emergency ("If GitHub can't b
    | `dtt-a800s-full-1.2.0.apk`, `dtt-a800s-live-1.2.0.apk` | `dtt.a800s` and `dtt.a800s.live`, signed with dtt-release and the rotation lineage |
    | `FW_DR2800.bin` | the ready file for the memory card: the signed SD set on 70mai's stock 2.2.31ww ("The ready card file") |
    | `release.json` | the index the app reads ("How the app finds releases") |
-   | `dtt-install-windows.zip`, `dtt-install-macos.zip`, `dtt-install-linux-x86_64.tar.gz`, `dtt-install-linux-aarch64.tar.gz` | the installer (tools/install) with the signed SD set beside it, for people who build the card file from their own 70mai file; no version in the names, so `releases/latest/download/…` links keep working |
-   | `dtt-dashcam-1.2.0-sdcard-set.zip` | that signed SD set alone (`dtt-sdcard-set-v1`, folder `a800s-1.2.0`), for the web installer ("Opening the web installer") |
+   | `dtt-dashcam-1.2.0-sdcard-set.zip` | that signed SD set alone (`dtt-sdcard-set-v1`, folder `a800s-1.2.0`), for the web installer ("Opening the web installer") and for building the card file from source (README) |
    | `dtt-dashcam-1.2.0-slot.img` | the slot image inside the package (for `arm`, inspection) |
    | `dtt-dashcam-1.2.0-sources.tar` | corresponding source of the GPL/LGPL packages in the slot image, licence texts, Buildroot and its configuration, our Buildroot tree, `SOURCES.md` (how to rebuild); about 250 MB. os/README.md "GPL and other copyleft in the image" |
    | `dtt-dashcam-1.2.0-sizes.txt`, `dtt-dashcam-1.2.0-legal-manifest.csv` | image sizes; the Buildroot licence manifest |
@@ -58,7 +57,7 @@ the release notes must say so. 1.2.0 was made this way ("The ready card file").
 1. Push the tag as above and cancel the run it starts, so that only one side publishes.
 2. On a clean checkout of the tag, do what the jobs of `release.yml` do, in their order and with their
    arguments: `os/build.sh` with `DTT_RELEASE_BUILD=1`, version and counter; `check-sources.py`;
-   `package-camera.sh`; `package-sdset.sh`; the installer programs and `package-installers.py`;
+   `package-camera.sh`; `package-sdset.sh`; `zip-sdset.py`;
    `dtt-install` on the stock image; the two APKs and `sign-apk.sh`; `dtt-release release-index`;
    `check-release-json.py`; `SHA256SUMS`. The scripts are in `tools/release`.
 3. The scripts read the keys from the environment. Set each variable from its file for the one command
@@ -67,12 +66,15 @@ the release notes must say so. 1.2.0 was made this way ("The ready card file").
 
 ### The ready card file
 
-The `installers` job makes `FW_DR2800.bin` with no input from anyone (D29): it downloads 70mai's stock
+The `card` job makes `FW_DR2800.bin` with no input from anyone (D29): it downloads 70mai's stock
 2.2.31ww image from `STOCK_URL` (the 350d repository, pinned to a commit), checks the ZIP against
-`STOCK_ZIP_SHA256`, and runs the packed Linux `dtt-install` on it. That program checks the set's
+`STOCK_ZIP_SHA256`, and runs `dtt-install` (tools/install), built in the same job, on it. That program checks the set's
 signature, takes only an image in `fwpack::sdcard::KNOWN_STOCK`, builds with the one tested boot
-set-up, and checks the result. So the file is what `dtt-install` makes on a person's computer, apart
-from its PackTime (the build time).
+set-up, and checks the result.
+
+`dtt-install` itself is no longer a download (owner, 26 Dec 2026). Releases 1.1.0 and 1.2.0 have it for
+Windows, macOS and Linux; since the ready file exists, few people need it, and the macOS builds often
+found no free machine on GitHub. It can still be run from source (README "Make the card file yourself").
 
 - 1.2.0 was built and published by hand on the owner's Mac (25 Dec 2026), with the programs of 1.1.0's
   installers, whose code had not changed. Its new files have no attestation.
@@ -100,10 +102,7 @@ counter N (a freshly armed lab camera has counter 0).
 ### The `release` environment
 
 The builds (`camera`: Buildroot in Docker; `android`: Gradle) run without any secret and hand
-their output on as workflow artifacts (`camera-build`, `android-build`). So do the installer programs
-(`installer-programs`, on Windows, macOS and Linux runners) and the job that packs them with the
-signed set (`installers`). The programs are not signed for Windows or by an Apple Developer ID;
-README "Install" tells people what their system will say. Only the two signing
+their output on as workflow artifacts (`camera-build`, `android-build`). The job that makes the ready card file (`card`) has none either. Only the two signing
 jobs (`sign-camera`, `sign-android`) run in the GitHub environment `release`; they build
 `dtt-release` or install build-tools, sign, check, attest and upload the signed sets (`camera`,
 `android`) that the `release` job publishes.
@@ -126,9 +125,8 @@ gh run download <run-id> -n release-dry-run -D /tmp/dtt-dry-run
 ### The rules on main
 
 `main` changes only through a pull request, for admins too. It needs no approval (the owner works alone),
-but these checks must pass: `fmt`, `clippy`, `test`, `installer (windows-2025)`,
-`installer (macos-15-intel)`, `deny`, `audit`, `armv7` (rust.yml) and `app` (android.yml). Force pushes
-and deleting the branch are off. Other branches and tags have no such rules: speedcams.yml force-pushes
+but these checks must pass: `fmt`, `clippy`, `test`, `deny`, `audit`, `armv7` (rust.yml) and `app`
+(android.yml). Force pushes and deleting the branch are off. Other branches and tags have no such rules: speedcams.yml force-pushes
 `speedcam-data`, and a release pushes its tag.
 
 - The two workflows run on every pull request, without path filters. Keep it so: a required check that
@@ -292,8 +290,8 @@ certificate as its first entry while any debug-signed install is still in use.
 ```sh
 tools/release/test.sh            # version scheme, slot checks, package-camera.sh, release.json,
                                  # legal-sources.py and check-sources.py (synthetic legal-info),
-                                 # package-sdset.sh, dtt-install on a synthetic 70mai file,
-                                 # package-installers.py
+                                 # package-sdset.sh, zip-sdset.py, dtt-install on a synthetic
+                                 # 70mai file
 APK=app/phone/build/outputs/apk/live/release/phone-live-release-unsigned.apk \
   BUILD_TOOLS=$ANDROID_HOME/build-tools/37.0.0 tools/release/test.sh   # + sign-apk.sh
 cargo test -p dtt-release        # CLI round trip and the release.json shape

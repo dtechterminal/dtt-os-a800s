@@ -4,8 +4,8 @@
 #   tools/release/test.sh                   # version.sh, check-slot.py, package-camera.sh,
 #                                           # dtt-release release-index, release.json shape,
 #                                           # legal-sources.py and check-sources.py,
-#                                           # package-sdset.sh, dtt-install (a test build, on
-#                                           # synthetic files), package-installers.py
+#                                           # package-sdset.sh, zip-sdset.py, dtt-install (a test
+#                                           # build, on synthetic files)
 #   APK=path/to/phone-live-release-unsigned.apk BUILD_TOOLS=$ANDROID_HOME/build-tools/37.0.0 \
 #       tools/release/test.sh               # also sign-apk.sh with a throwaway lineage
 #
@@ -109,7 +109,7 @@ fi; ok
 
 # --- package-sdset.sh: the signed SD set, same throwaway key --------------------------------
 if sh "$HERE/package-sdset.sh" --slot "$T/slot.img" --version 1.2.0 --counter 10200 --out "$T/sets" >/dev/null 2>&1; then
-	die "package-sdset signed with a key the installers do not trust"
+	die "package-sdset signed with a key dtt-install does not trust"
 fi; ok
 DTT_KEYS_FILE=$T/keys.txt SOURCE_DATE_EPOCH=1797760800 \
 	sh "$HERE/package-sdset.sh" --slot "$T/slot.img" --version 1.2.0 --counter 10200 --out "$T/sets" > "$T/set.txt" 2>"$T/set.err" ||
@@ -150,7 +150,7 @@ refused "no answer" "no answer" "$STOCK"
 refused "the A/B set-up" "unknown option --boot-env" --boot-env ab "$STOCK" "$T/card"
 cp -R "$SET" "$T/badset"
 printf x >> "$T/badset/slot.img"
-refused "a changed slot image" "Download the installer again" --files "$T/badset" "$STOCK" "$T/card"
+refused "a changed slot image" "Download them again" --files "$T/badset" "$STOCK" "$T/card"
 cp "$SET/slot.img" "$T/badset/slot.img"
 sed 's/"stock"/"ab"/' "$SET/manifest.json" > "$T/badset/manifest.json"
 refused "a changed manifest" "does not verify" --files "$T/badset" "$STOCK" "$T/card"
@@ -174,34 +174,15 @@ if inst "$STOCK" "$T/card2" > "$T/inst.txt" 2>&1; then die "dtt-install replaced
 grep -q "already has another" "$T/inst.txt" && cmp -s "$STOCK" "$T/card2/FW_DR2800.bin" || die "70mai's file on the card"; ok
 unset DTT_INSTALL_TEST_KEYS
 
-# --- package-installers.py, stand-ins for the programs ---------------------------------------
-python3 -I - "$T" <<'PY'
-import struct, sys
-t = sys.argv[1]
-open(f"{t}/win.exe", "wb").write(b"MZ" + bytes(200))
-fat = struct.pack(">II", 0xCAFEBABE, 2)
-for cpu in (0x01000007, 0x0100000C):
-    fat += struct.pack(">IIIII", cpu, 0, 0, 0, 0)
-open(f"{t}/mac", "wb").write(fat + bytes(200))
-open(f"{t}/linux", "wb").write(b"\x7fELF" + bytes(14) + struct.pack("<H", 62) + bytes(200))
-PY
-echo "notices" > "$T/notices.txt"
-pack() { SOURCE_DATE_EPOCH=1797760800 python3 -I "$HERE/package-installers.py" --set "$SET" --version 1.2.0 --notices "$T/notices.txt" "$@"; }
-for d in packs packs2; do
-	pack --out "$T/$d" --windows "$T/win.exe" --macos "$T/mac" --linux "$T/linux:x86_64" >/dev/null || die "package-installers"
-done
-ok
-diff -r "$T/packs" "$T/packs2" >/dev/null || die "installer archives not reproducible"; ok
-[ "$(ls "$T/packs" | tr '\n' ' ')" = "dtt-dashcam-1.2.0-sdcard-set.zip dtt-install-linux-x86_64.tar.gz dtt-install-macos.zip dtt-install-windows.zip " ] ||
-	die "installer asset names"; ok
-mkdir "$T/un"
-tar -xzf "$T/packs/dtt-install-linux-x86_64.tar.gz" -C "$T/un"
-[ -x "$T/un/dtt-install-1.2.0/dtt-install" ] || die "the Linux program is not executable"; ok
-diff -r "$SET" "$T/un/dtt-install-1.2.0/dtt-dashcam" >/dev/null || die "the archive's set is not the signed set"; ok
-if pack --out "$T/packs3" --linux "$T/inst/dtt-install:x86_64" >/dev/null 2>&1; then die "package-installers took a test build"; fi; ok
-if pack --out "$T/packs3" --windows "$T/linux" >/dev/null 2>&1; then die "package-installers took a Linux program for Windows"; fi; ok
+# --- zip-sdset.py: the signed set as a release asset -----------------------------------------
+pack() { SOURCE_DATE_EPOCH=1797760800 python3 -I "$HERE/zip-sdset.py" --set "$SET" --version 1.2.0 --out "$1"; }
+for d in packs packs2; do pack "$T/$d" >/dev/null || die "zip-sdset"; done; ok
+diff -r "$T/packs" "$T/packs2" >/dev/null || die "the set's ZIP is not reproducible"; ok
+[ "$(ls "$T/packs")" = dtt-dashcam-1.2.0-sdcard-set.zip ] || die "the set's asset name"; ok
+python3 -I -m zipfile -e "$T/packs/dtt-dashcam-1.2.0-sdcard-set.zip" "$T/un"
+diff -r "$SET" "$T/un/a800s-1.2.0" >/dev/null || die "the ZIP's set is not the signed set"; ok
 touch "$SET/extra.bin"
-if pack --out "$T/packs3" --linux "$T/linux:x86_64" >/dev/null 2>&1; then die "package-installers took a set with an unsigned file"; fi; ok
+if pack "$T/packs3" >/dev/null 2>&1; then die "zip-sdset took a set with an unsigned file"; fi; ok
 rm "$SET/extra.bin"
 
 head -c 3000 /dev/urandom > "$T/dist/dtt-a800s-full-1.2.0.apk"
