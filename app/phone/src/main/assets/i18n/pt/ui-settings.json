@@ -298,5 +298,17 @@
  "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.": "© Colaboradores do OpenStreetMap, disponível sob a Open Database License (ODbL) 1.0, openstreetmap.org/copyright. As listas por país são um banco de dados criado a partir desses dados, sob a mesma licença.",
  "For the camera's map screen and for routes": "Para a tela de mapa da câmera e para as rotas",
  "Route guidance and offline maps": "Orientação de rota e mapas offline",
- "Sending {0} to the camera…": "Enviando {0} para a câmera…"
+ "Sending {0} to the camera…": "Enviando {0} para a câmera…",
+ "Couldn't read that file.": "Não foi possível ler esse arquivo.",
+ "Import": "Importar",
+ "No speed cameras found in that file. It must be a SpeedCam.txt with the columns X,Y,TYPE,SPEED,DIRTYPE,DIRECTION.": "Não há radares nesse arquivo. Ele deve ser um SpeedCam.txt com as colunas X,Y,TYPE,SPEED,DIRTYPE,DIRECTION.",
+ "None chosen": "Nenhum escolhido",
+ "Reading the file…": "Lendo o arquivo…",
+ "Replace": "Substituir",
+ "That file is too large for a camera list.": "Esse arquivo é grande demais para uma lista de radares.",
+ "The camera holds {0} cameras. Your file goes first, then the nearest countries.": "Cabem {0} radares na câmera. Primeiro vai o seu arquivo, depois os países mais próximos.",
+ "The file does not make clear which way its cameras look, so they warn in both directions.": "O arquivo não deixa claro para que lado os radares estão virados, por isso eles avisam nos dois sentidos.",
+ "Use a SpeedCam.txt file (iGO or Navitel format), also inside a ZIP. It is read on this phone and sent only to your camera.": "Use um arquivo SpeedCam.txt (formato iGO ou Navitel), também dentro de um ZIP. Ele é lido neste celular e enviado só para a sua câmera.",
+ "Your camera file": "Seu arquivo de radares",
+ "{1} other line left out, such as signs and speed bumps||{1} other lines left out, such as signs and speed bumps": "{1} outra linha ficou de fora, como placas e lombadas||{1} outras linhas ficaram de fora, como placas e lombadas"
 }

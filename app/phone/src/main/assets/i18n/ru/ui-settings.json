@@ -298,5 +298,17 @@
  "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.": "© Участники OpenStreetMap, доступно по лицензии Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. Списки по странам — база данных, созданная на их основе, под той же лицензией.",
  "For the camera's map screen and for routes": "Для экрана карты в регистраторе и для маршрутов",
  "Route guidance and offline maps": "Ведение по маршруту и офлайн-карты",
- "Sending {0} to the camera…": "Отправка на регистратор: {0}…"
+ "Sending {0} to the camera…": "Отправка на регистратор: {0}…",
+ "Couldn't read that file.": "Не удалось прочитать этот файл.",
+ "Import": "Импорт",
+ "No speed cameras found in that file. It must be a SpeedCam.txt with the columns X,Y,TYPE,SPEED,DIRTYPE,DIRECTION.": "В этом файле нет камер скорости. Нужен SpeedCam.txt со столбцами X,Y,TYPE,SPEED,DIRTYPE,DIRECTION.",
+ "None chosen": "Не выбраны",
+ "Reading the file…": "Чтение файла…",
+ "Replace": "Заменить",
+ "That file is too large for a camera list.": "Этот файл слишком большой для списка камер.",
+ "The camera holds {0} cameras. Your file goes first, then the nearest countries.": "В регистратор помещается камер: {0}. Сначала идёт ваш файл, затем ближайшие страны.",
+ "The file does not make clear which way its cameras look, so they warn in both directions.": "По файлу нельзя понять, в какую сторону смотрят камеры, поэтому они предупреждают в обоих направлениях.",
+ "Use a SpeedCam.txt file (iGO or Navitel format), also inside a ZIP. It is read on this phone and sent only to your camera.": "Подойдёт файл SpeedCam.txt (формат iGO или Навител), в том числе в архиве ZIP. Он читается на этом телефоне и отправляется только в ваш регистратор.",
+ "Your camera file": "Свой файл камер",
+ "{1} other line left out, such as signs and speed bumps||{1} other lines left out, such as signs and speed bumps": "Пропущена {1} другая строка, например знаки и лежачие полицейские||Пропущены {1} другие строки, например знаки и лежачие полицейские||Пропущено {1} других строк, например знаки и лежачие полицейские"
 }

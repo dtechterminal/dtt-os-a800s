@@ -36,6 +36,7 @@ import dtt.a800s.ui.common.groupShape
 import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.haptics.onClick
 import dtt.a800s.ui.theme.Txt
+import java.io.InputStream
 
 /**
  * Settings › Speed cameras: the camera's alert settings, the netbus.in list on the phone with
@@ -53,6 +54,8 @@ internal fun SpeedcamSection(
     onIncludeOther: (Boolean) -> Unit,
     onVoice: (String) -> Unit,
     onCountries: () -> Unit,
+    onImport: (String, () -> InputStream?) -> Unit,
+    onRemoveFile: () -> Unit,
 ) {
     val s = MaterialTheme.colorScheme
     val india = ui.countries?.india ?: true
@@ -107,7 +110,7 @@ internal fun SpeedcamSection(
                 modifier = Modifier.padding(start = 4.dp, top = 6.dp),
             )
         }
-        ui.countries?.let { SpeedcamCountryGroup(it, haptics, onCountries, onCheckNow) }
+        ui.countries?.let { SpeedcamCountryGroup(it, haptics, onCountries, onCheckNow, onImport, onRemoveFile) }
     }
     val voice = ui.voice
     if (choosingVoice && voice != null) {

@@ -298,5 +298,17 @@
  "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.": "© autorzy OpenStreetMap, dane dostępne na licencji Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. Listy według krajów to baza danych utworzona na ich podstawie, na tej samej licencji.",
  "For the camera's map screen and for routes": "Do ekranu mapy w kamerze i do tras",
  "Route guidance and offline maps": "Prowadzenie po trasie i mapy offline",
- "Sending {0} to the camera…": "Wysyłanie do kamery: {0}…"
+ "Sending {0} to the camera…": "Wysyłanie do kamery: {0}…",
+ "Couldn't read that file.": "Nie udało się odczytać tego pliku.",
+ "Import": "Importuj",
+ "No speed cameras found in that file. It must be a SpeedCam.txt with the columns X,Y,TYPE,SPEED,DIRTYPE,DIRECTION.": "W tym pliku nie ma fotoradarów. Potrzebny jest plik SpeedCam.txt z kolumnami X,Y,TYPE,SPEED,DIRTYPE,DIRECTION.",
+ "None chosen": "Nie wybrano",
+ "Reading the file…": "Odczytywanie pliku…",
+ "Replace": "Zastąp",
+ "That file is too large for a camera list.": "Ten plik jest za duży jak na listę fotoradarów.",
+ "The camera holds {0} cameras. Your file goes first, then the nearest countries.": "Kamera mieści tyle fotoradarów: {0}. Najpierw te z Twojego pliku, potem z najbliższych krajów.",
+ "The file does not make clear which way its cameras look, so they warn in both directions.": "Z pliku nie wynika jasno, w którą stronę patrzą fotoradary, więc ostrzegają w obu kierunkach.",
+ "Use a SpeedCam.txt file (iGO or Navitel format), also inside a ZIP. It is read on this phone and sent only to your camera.": "Użyj pliku SpeedCam.txt (format iGO lub Navitel), także w archiwum ZIP. Jest odczytywany na tym telefonie i wysyłany tylko do Twojej kamery.",
+ "Your camera file": "Twój plik fotoradarów",
+ "{1} other line left out, such as signs and speed bumps||{1} other lines left out, such as signs and speed bumps": "Pominięto {1} inny wiersz, np. znaki i progi zwalniające||Pominięto {1} inne wiersze, np. znaki i progi zwalniające||Pominięto {1} innych wierszy, np. znaki i progi zwalniające"
 }

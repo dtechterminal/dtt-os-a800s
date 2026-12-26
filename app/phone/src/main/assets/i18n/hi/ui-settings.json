@@ -298,5 +298,17 @@
  "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.": "© OpenStreetMap के योगदानकर्ता, Open Database Licence (ODbL) 1.0 के तहत उपलब्ध, openstreetmap.org/copyright. देशों के हिसाब से सूचियां इसी से बना डेटाबेस हैं, उसी लाइसेंस के तहत।",
  "For the camera's map screen and for routes": "कैमरे की नक्शा स्क्रीन और रास्तों के लिए",
  "Route guidance and offline maps": "रास्ता बताना और ऑफ़लाइन नक्शे",
- "Sending {0} to the camera…": "{0} कैमरे को भेजी जा रही है…"
+ "Sending {0} to the camera…": "{0} कैमरे को भेजी जा रही है…",
+ "Couldn't read that file.": "यह फ़ाइल पढ़ी नहीं जा सकी।",
+ "Import": "इंपोर्ट करें",
+ "No speed cameras found in that file. It must be a SpeedCam.txt with the columns X,Y,TYPE,SPEED,DIRTYPE,DIRECTION.": "इस फ़ाइल में कोई स्पीड कैमरा नहीं मिला। यह X,Y,TYPE,SPEED,DIRTYPE,DIRECTION कॉलम वाली SpeedCam.txt होनी चाहिए।",
+ "None chosen": "कोई देश नहीं चुना गया",
+ "Reading the file…": "फ़ाइल पढ़ी जा रही है…",
+ "Replace": "बदलें",
+ "That file is too large for a camera list.": "यह फ़ाइल कैमरों की सूची के लिए बहुत बड़ी है।",
+ "The camera holds {0} cameras. Your file goes first, then the nearest countries.": "कैमरे में {0} कैमरे आते हैं। पहले आपकी फ़ाइल, फिर सबसे पास के देश।",
+ "The file does not make clear which way its cameras look, so they warn in both directions.": "फ़ाइल से साफ़ नहीं है कि कैमरे किस तरफ़ देखते हैं, इसलिए वे दोनों दिशाओं में चेतावनी देते हैं।",
+ "Use a SpeedCam.txt file (iGO or Navitel format), also inside a ZIP. It is read on this phone and sent only to your camera.": "SpeedCam.txt फ़ाइल (iGO या Navitel फ़ॉर्मैट) इस्तेमाल करें, ZIP के अंदर भी चलेगी। यह इसी फ़ोन पर पढ़ी जाती है और सिर्फ़ आपके कैमरे को भेजी जाती है।",
+ "Your camera file": "आपकी स्पीड कैमरा फ़ाइल",
+ "{1} other line left out, such as signs and speed bumps||{1} other lines left out, such as signs and speed bumps": "{1} दूसरी लाइन छोड़ी गई, जैसे साइनबोर्ड और स्पीड ब्रेकर||{1} दूसरी लाइनें छोड़ी गईं, जैसे साइनबोर्ड और स्पीड ब्रेकर"
 }

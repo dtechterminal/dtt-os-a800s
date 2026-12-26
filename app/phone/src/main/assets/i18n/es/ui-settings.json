@@ -298,5 +298,17 @@
  "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.": "© Colaboradores de OpenStreetMap, disponible con la licencia Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. Las listas por país son una base de datos creada a partir de esos datos, con la misma licencia.",
  "For the camera's map screen and for routes": "Para la pantalla de mapa de la cámara y para las rutas",
  "Route guidance and offline maps": "Guía de ruta y mapas sin conexión",
- "Sending {0} to the camera…": "Enviando {0} a la cámara…"
+ "Sending {0} to the camera…": "Enviando {0} a la cámara…",
+ "Couldn't read that file.": "No se pudo leer ese archivo.",
+ "Import": "Importar",
+ "No speed cameras found in that file. It must be a SpeedCam.txt with the columns X,Y,TYPE,SPEED,DIRTYPE,DIRECTION.": "No hay radares en ese archivo. Debe ser un SpeedCam.txt con las columnas X,Y,TYPE,SPEED,DIRTYPE,DIRECTION.",
+ "None chosen": "Ninguno elegido",
+ "Reading the file…": "Leyendo el archivo…",
+ "Replace": "Reemplazar",
+ "That file is too large for a camera list.": "Ese archivo es demasiado grande para una lista de radares.",
+ "The camera holds {0} cameras. Your file goes first, then the nearest countries.": "En la cámara caben {0} radares. Primero va tu archivo y después los países más cercanos.",
+ "The file does not make clear which way its cameras look, so they warn in both directions.": "El archivo no deja claro hacia dónde miran sus radares, así que avisan en ambos sentidos.",
+ "Use a SpeedCam.txt file (iGO or Navitel format), also inside a ZIP. It is read on this phone and sent only to your camera.": "Usa un archivo SpeedCam.txt (formato iGO o Navitel), también dentro de un ZIP. Se lee en este teléfono y se envía solo a tu cámara.",
+ "Your camera file": "Tu archivo de radares",
+ "{1} other line left out, such as signs and speed bumps||{1} other lines left out, such as signs and speed bumps": "Se omitió {1} línea más, como señales y badenes||Se omitieron {1} líneas más, como señales y badenes"
 }

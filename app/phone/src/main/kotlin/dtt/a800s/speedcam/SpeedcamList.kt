@@ -113,6 +113,14 @@ object SpeedcamMerge {
         return Result(kept.values.sortedBy { it.id }, suppressed, duplicates)
     }
 
+    /** [cameras] without those that are within [radiusM] of one of [others]. */
+    fun without(cameras: List<Speedcam>, others: List<Speedcam>, radiusM: Double = DUPLICATE_M): List<Speedcam> {
+        if (others.isEmpty()) return cameras
+        val grid = Grid(radiusM)
+        others.forEach(grid::add)
+        return cameras.filter { grid.nearest(it) == null }
+    }
+
     private fun fill(g: Speedcam, o: Speedcam): Speedcam = g.copy(
         limitKmh = g.limitKmh ?: o.limitKmh,
         bearingDeg = g.bearingDeg ?: o.bearingDeg,
