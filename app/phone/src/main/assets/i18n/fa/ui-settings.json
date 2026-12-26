@@ -298,5 +298,17 @@
  "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.": "© مشارکت‌کنندگان OpenStreetMap، منتشرشده با مجوز Open Database Licence (ODbL) 1.0، openstreetmap.org/copyright. فهرست‌های هر کشور پایگاه داده‌ای است که از آن ساخته شده و همان مجوز را دارد.",
  "For the camera's map screen and for routes": "برای صفحهٔ نقشهٔ دوربین و برای مسیرها",
  "Route guidance and offline maps": "راهنمایی مسیر و نقشهٔ آفلاین",
- "Sending {0} to the camera…": "در حال فرستادن {0} به دوربین…"
+ "Sending {0} to the camera…": "در حال فرستادن {0} به دوربین…",
+ "Couldn't read that file.": "این فایل خوانده نشد.",
+ "Import": "وارد کردن",
+ "No speed cameras found in that file. It must be a SpeedCam.txt with the columns X,Y,TYPE,SPEED,DIRTYPE,DIRECTION.": "در این فایل دوربین کنترل سرعتی پیدا نشد. فایل باید SpeedCam.txt با ستون‌های X,Y,TYPE,SPEED,DIRTYPE,DIRECTION باشد.",
+ "None chosen": "کشوری انتخاب نشده",
+ "Reading the file…": "در حال خواندن فایل…",
+ "Replace": "جایگزینی",
+ "That file is too large for a camera list.": "این فایل برای فهرست دوربین‌ها بیش از حد بزرگ است.",
+ "The camera holds {0} cameras. Your file goes first, then the nearest countries.": "دوربین تا {0} دوربین کنترل سرعت را نگه می‌دارد. اول فایل شما، بعد نزدیک‌ترین کشورها.",
+ "The file does not make clear which way its cameras look, so they warn in both directions.": "از فایل معلوم نیست دوربین‌ها به کدام سمت نگاه می‌کنند، پس در هر دو جهت هشدار می‌دهند.",
+ "Use a SpeedCam.txt file (iGO or Navitel format), also inside a ZIP. It is read on this phone and sent only to your camera.": "از فایل SpeedCam.txt (قالب iGO یا Navitel) استفاده کنید؛ داخل ZIP هم می‌شود. فایل روی همین گوشی خوانده می‌شود و فقط به دوربین شما فرستاده می‌شود.",
+ "Your camera file": "فایل دوربین‌های شما",
+ "{1} other line left out, such as signs and speed bumps||{1} other lines left out, such as signs and speed bumps": "{1} سطر دیگر مثل تابلو و سرعت‌گیر کنار گذاشته شد||{1} سطر دیگر مثل تابلو و سرعت‌گیر کنار گذاشته شد"
 }

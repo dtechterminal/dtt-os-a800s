@@ -298,5 +298,17 @@
  "© OpenStreetMap contributors, available under the Open Database Licence (ODbL) 1.0, openstreetmap.org/copyright. The lists by country are a database made from it, under the same licence.": "© OpenStreetMap katkıda bulunanları, Open Database Licence (ODbL) 1.0 kapsamında kullanıma sunulmuştur, openstreetmap.org/copyright. Ülkelere göre listeler, bundan oluşturulan ve aynı lisansla sunulan bir veritabanıdır.",
  "For the camera's map screen and for routes": "Kameranın harita ekranı ve rotalar için",
  "Route guidance and offline maps": "Rota yönlendirmesi ve çevrimdışı haritalar",
- "Sending {0} to the camera…": "Kameraya gönderiliyor: {0}…"
+ "Sending {0} to the camera…": "Kameraya gönderiliyor: {0}…",
+ "Couldn't read that file.": "Bu dosya okunamadı.",
+ "Import": "İçe aktar",
+ "No speed cameras found in that file. It must be a SpeedCam.txt with the columns X,Y,TYPE,SPEED,DIRTYPE,DIRECTION.": "Bu dosyada hız kamerası bulunamadı. X,Y,TYPE,SPEED,DIRTYPE,DIRECTION sütunları olan bir SpeedCam.txt olmalı.",
+ "None chosen": "Hiçbiri seçilmedi",
+ "Reading the file…": "Dosya okunuyor…",
+ "Replace": "Değiştir",
+ "That file is too large for a camera list.": "Bu dosya bir kamera listesi için çok büyük.",
+ "The camera holds {0} cameras. Your file goes first, then the nearest countries.": "Kamera en fazla {0} hız kamerası tutar. Önce dosyanız, sonra en yakın ülkeler alınır.",
+ "The file does not make clear which way its cameras look, so they warn in both directions.": "Dosyadan kameraların hangi yöne baktığı anlaşılmıyor, bu yüzden iki yönde de uyarırlar.",
+ "Use a SpeedCam.txt file (iGO or Navitel format), also inside a ZIP. It is read on this phone and sent only to your camera.": "Bir SpeedCam.txt dosyası (iGO veya Navitel biçimi) kullanın, ZIP içinde de olabilir. Bu telefonda okunur ve yalnızca kameranıza gönderilir.",
+ "Your camera file": "Hız kamerası dosyanız",
+ "{1} other line left out, such as signs and speed bumps||{1} other lines left out, such as signs and speed bumps": "Levha ve kasis gibi {1} başka satır alınmadı||Levha ve kasis gibi {1} başka satır alınmadı"
 }

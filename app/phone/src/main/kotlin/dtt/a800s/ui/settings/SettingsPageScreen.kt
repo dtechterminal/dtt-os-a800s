@@ -168,6 +168,7 @@ fun SettingsPageScreen(page: SettingsPage, vm: SettingsViewModel, speedcams: Spe
                     },
                     onCheckNow = speedcams::checkNow, onSources = nav.licences, onIncludeOther = speedcams::setIncludeOther,
                     onVoice = speedcams::chooseVoice, onCountries = nav.speedcamCountries,
+                    onImport = speedcams::importFile, onRemoveFile = speedcams::removeFile,
                 )
             }
         } else if (!noNavigation) {

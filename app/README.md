@@ -847,6 +847,26 @@ countries whose cameras lie nearest to it, and of the first that does not fit th
 home; the page says which country is sent in part or left out. OpenStreetMap had 79,918 speed cameras in
 the whole world on 23 Dec 2026, so only several large countries together can reach the limit.
 
+**The owner's own file** (`OwnFile.kt`, "Your camera file" under the countries). For countries whose map
+data is thin, or which have no list (Russia has none so far): a `SpeedCam.txt`, the text file iGO, Navitel and
+the databases drivers share use (`[IDX,]X,Y,TYPE,SPEED,DIRTYPE,DIRECTION`, comma, semicolon or tab, with or
+without the header line, also in a ZIP). It is read on the phone, kept as `files/speedcams/world/own/`, and sent
+only to the camera; nothing is downloaded and no database comes with the app. It goes first, before the
+countries, whose cameras within 30 m of one of the file's are left out. A refused file leaves the last one.
+
+- *Kinds.* 1 fixed, 2 and 3 red light, 4 average speed, 5 and 7 mobile, and the codes of the extended files
+  whose meaning is known. The rest (signs, bumps, police posts) is left out and counted on the page.
+- *Limits.* 5 and 160 km/h are fillers in these files, not limits; the camera then warns without one.
+- *Direction.* Descriptions of the format call DIRECTION the course of the traffic. The Russian files have it
+  the other way round (openSpeedcam's file of 26 Dec 2026: 6,816 of 6,893 pairs). Read wrongly, the camera would
+  warn of the other carriageway's cameras and not of ours, so each file is asked: where traffic keeps right, of
+  two cameras across a road from each other each stands on the right of the traffic it watches. Ten pairs and
+  90% decide. A file that does not tell, or is from a country that keeps left, warns both ways, and the page
+  says so.
+- *Number.* Rows of one camera (one per lane or offence, within 30 m) become one. Only when more than 50,000 are
+  left, two that look opposite ways with the same limit become one that watches both. openSpeedcam's Russia:
+  214,445 rows, 84,634 of them cameras, 45,336 on the camera.
+
 **netbus.in** has no API; it links static files under
 `https://netbus.in/drive-data/enforcement/`: `attribution.json` (dates, per-layer licences and
 counts, and `runtime_suppression.osm_ids_superseded_by_govt`), `cameras_govt_verified.json` and

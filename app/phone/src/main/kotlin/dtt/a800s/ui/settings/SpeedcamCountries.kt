@@ -1,5 +1,10 @@
 package dtt.a800s.ui.settings
 
+import android.content.ContentResolver
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -15,7 +20,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -27,6 +34,8 @@ import dtt.a800s.i18n.trn
 import dtt.a800s.speedcam.CountryListsState
 import dtt.a800s.speedcam.ListError
 import dtt.a800s.speedcam.NetbusState
+import dtt.a800s.speedcam.OwnFileError
+import dtt.a800s.speedcam.OwnFileState
 import dtt.a800s.speedcam.SpeedcamVersion
 import dtt.a800s.speedcam.WorldRecord
 import dtt.a800s.speedcam.WorldSpeedcams
@@ -40,6 +49,7 @@ import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.common.Chevron
 import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.LazySubScreen
+import dtt.a800s.ui.common.PressTextButton
 import dtt.a800s.ui.common.groupShape
 import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.haptics.Haptics
@@ -49,6 +59,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.InputStream
 import java.text.Collator
 import java.text.NumberFormat
 import java.time.ZoneId
@@ -70,6 +81,17 @@ data class CountriesUi(
     val partial: String?,
     /** The credits of the list for the camera; empty: netbus.in's, or none made yet. */
     val sources: List<SpeedcamSource>,
+    val file: OwnFileUi = OwnFileUi(),
+)
+
+/** The owner's own camera file. */
+data class OwnFileUi(
+    /** What was imported, or what can be. */
+    val sub: String = "",
+    val have: Boolean = false,
+    val busy: Boolean = false,
+    /** Why the last file was not taken. */
+    val error: String? = null,
 )
 
 /** One line of the country page. */
@@ -90,7 +112,7 @@ object CountriesText {
 
     fun ui(
         chosen: List<String>, record: WorldRecord, lists: CountryListsState, checking: Boolean, nowMs: Long,
-        zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault(),
+        zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault(), own: OwnFileState = OwnFileState(),
     ): CountriesUi {
         val others = chosen - WorldSpeedcams.INDIA
         val lines = others.map { c ->
@@ -112,21 +134,46 @@ object CountriesText {
             else -> tr("Checked once a day on any network")
         }
         // A choice made a moment ago is not in the list yet.
-        val short = record.parts.filter { it.sent < it.total && it.code in chosen }
+        val short = record.parts.filter { it.sent < it.total && (it.code in chosen || it.code == WorldSpeedcams.OWN) }
         val partial = short.takeIf { it.isNotEmpty() }?.let { parts ->
             val each = parts.joinToString("\n") { p ->
-                if (p.sent == 0) tr("{0}: left out", name(p.code, locale))
-                else tr("{0}: {1} of {2}", name(p.code, locale), number(p.sent, locale), number(p.total, locale))
+                val name = if (p.code == WorldSpeedcams.OWN) tr("Your camera file") else name(p.code, locale)
+                if (p.sent == 0) tr("{0}: left out", name)
+                else tr("{0}: {1} of {2}", name, number(p.sent, locale), number(p.total, locale))
             }
-            tr("The camera holds {0} cameras. Your own country goes first, then the nearest ones.", number(SpeedcamLimits.MAX_CAMERAS, locale)) + "\n" + each
+            val most = number(SpeedcamLimits.MAX_CAMERAS, locale)
+            val rule = if (own.info != null) tr("The camera holds {0} cameras. Your file goes first, then the nearest countries.", most)
+            else tr("The camera holds {0} cameras. Your own country goes first, then the nearest ones.", most)
+            rule + "\n" + each
         }
         return CountriesUi(
-            names = chosen.joinToString(", ") { name(it, locale) }.ifEmpty { tr("None chosen. The camera keeps its last list") },
+            names = chosen.joinToString(", ") { name(it, locale) }.ifEmpty { if (own.info != null) tr("None chosen") else tr("None chosen. The camera keeps its last list") },
             india = WorldSpeedcams.INDIA in chosen,
             osm = others.takeIf { it.isNotEmpty() }?.let { (lines + last).joinToString("\n") },
             osmError = lists.error != null && !checking, checking = checking, partial = partial,
-            sources = if (others.isEmpty()) emptyList() else record.sources.map { it.toSource() },
+            sources = if (others.isEmpty() && own.info == null) emptyList() else record.sources.map { it.toSource() },
+            file = file(own, locale),
         )
+    }
+
+    fun file(s: OwnFileState, locale: Locale): OwnFileUi {
+        val i = s.info
+        val sub = when {
+            s.busy -> tr("Reading the file…")
+            i == null -> tr("Use a SpeedCam.txt file (iGO or Navitel format), also inside a ZIP. It is read on this phone and sent only to your camera.")
+            else -> buildList {
+                add(tr("{0}: {1}", i.name, counted(i.cameras, i.day, locale)))
+                if (i.skipped > 0) add(trn(i.skipped, "{1} other line left out, such as signs and speed bumps", "{1} other lines left out, such as signs and speed bumps", number(i.skipped, locale)))
+                if (i.bothWays) add(tr("The file does not make clear which way its cameras look, so they warn in both directions."))
+            }.joinToString("\n")
+        }
+        val error = when (s.error) {
+            null -> null
+            OwnFileError.NOT_A_LIST -> tr("No speed cameras found in that file. It must be a SpeedCam.txt with the columns X,Y,TYPE,SPEED,DIRTYPE,DIRECTION.")
+            OwnFileError.TOO_LARGE -> tr("That file is too large for a camera list.")
+            OwnFileError.UNREADABLE -> tr("Couldn't read that file.")
+        }
+        return OwnFileUi(sub, have = i != null, busy = s.busy, error = error)
     }
 
     /** The chosen countries first, then the rest, each by name; [search] in names and codes. */
@@ -149,12 +196,24 @@ object CountriesText {
     }
 }
 
+/** The name Android gives the picked file. */
+private fun nameOf(resolver: ContentResolver, uri: Uri): String = runCatching {
+    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+}.getOrNull().orEmpty()
+
 /** The group *Countries* under the camera's alert settings. */
 @Composable
-internal fun SpeedcamCountryGroup(ui: CountriesUi, haptics: Haptics, onChoose: () -> Unit, onCheckNow: () -> Unit) {
+internal fun SpeedcamCountryGroup(
+    ui: CountriesUi, haptics: Haptics, onChoose: () -> Unit, onCheckNow: () -> Unit,
+    onImport: (String, () -> InputStream?) -> Unit, onRemoveFile: () -> Unit,
+) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val note = Modifier.padding(start = 4.dp, top = 6.dp)
-    val count = if (ui.osm != null) 2 else 1
+    val count = if (ui.osm != null) 3 else 2
+    val resolver = LocalContext.current.contentResolver
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onImport(nameOf(resolver, uri)) { resolver.openInputStream(uri) }
+    }
     Column(Modifier.padding(top = 12.dp)) {
         BoardGroup {
             BoardRow(
@@ -175,7 +234,21 @@ internal fun SpeedcamCountryGroup(ui: CountriesUi, haptics: Haptics, onChoose: (
                     },
                 )
             }
+            BoardRow(
+                tr("Your camera file"), groupShape(count - 1, count), subtitle = ui.file.sub,
+                leading = { BlobIcon(BoardIcons.Download, SHAPES[2], BlobTone.Primary) },
+                trailing = {
+                    Column(horizontalAlignment = Alignment.End) {
+                        // Any type: phones name a .txt from a chat or an archive in many ways.
+                        FilledTonalButton(onClick = { haptics.perform(HapticEvent.Press); pick.launch(arrayOf("*/*")) }, enabled = !ui.file.busy) {
+                            Text(if (ui.file.have) tr("Replace") else tr("Import"))
+                        }
+                        if (ui.file.have) PressTextButton(onClick = onRemoveFile, enabled = !ui.file.busy) { Text(tr("Remove")) }
+                    }
+                },
+            )
         }
+        ui.file.error?.let { Txt(it, style = BoardText.rowSub, color = MaterialTheme.colorScheme.error, modifier = note) }
         ui.partial?.let { Txt(it, style = BoardText.rowSub, color = muted, modifier = note) }
         Txt(
             tr("Some countries, such as Germany, France and Switzerland, do not allow camera warnings while driving, so there are no lists for them. Check the rules where you drive."),

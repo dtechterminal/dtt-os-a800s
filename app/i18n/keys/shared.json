@@ -91,7 +91,7 @@
  "Recording": "CarModel.kt, ConnectTileService.kt, Notifications.kt",
  "Recording error": "CarModel.kt, LinkStatus.kt",
  "Recording##settings": "KnownTexts.kt, SettingsPages.kt",
- "Remove": "MapPacksScreen.kt, NavAddonPanel.kt, PairedPhonesScreen.kt, SettingsPageScreen.kt",
+ "Remove": "MapPacksScreen.kt, NavAddonPanel.kt, PairedPhonesScreen.kt, SettingsPageScreen.kt, SpeedcamCountries.kt",
  "Remove {0} from the camera": "MapPacksScreen.kt, PairedPhonesScreen.kt",
  "Reset": "PerformanceScreen.kt, SettingsViewModel.kt",
  "Save": "GarageScreen.kt, NavScreen.kt",

@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.InputStream
 import java.text.NumberFormat
 import java.time.Instant
 import java.time.LocalDateTime
@@ -174,12 +175,12 @@ class SpeedcamsViewModel(
 
     private val refresher = world.netbus
 
-    private fun countries(checking: Boolean) = CountriesText.ui(world.chosen(), world.record.value, world.lists.state.value, checking, clock())
+    private fun countries(checking: Boolean) = CountriesText.ui(world.chosen(), world.record.value, world.lists.state.value, checking, clock(), own = world.own.state.value)
 
     /** With the countries, and the credits of what is sent. */
     private fun SpeedcamsUi.with(c: CountriesUi) = copy(countries = c, sources = c.sources.ifEmpty { if (c.india) sources else listOf(WorldSpeedcams.osmSource(null)) })
 
-    private val lists = combine(world.record, world.lists.state, world.lists.checking, world.current) { _, _, c, _ -> c }
+    private val lists = combine(world.record, world.lists.state, world.lists.checking, world.current, world.own.state) { _, _, c, _, _ -> c }
 
     val ui: StateFlow<SpeedcamsUi> = combine(
         combine(refresher.state, refresher.checking, push.camera, tick) { s, c, cam, _ -> Triple(s, c, cam) },
@@ -209,6 +210,15 @@ class SpeedcamsViewModel(
     /** Send `other` cameras or not: the list is rebuilt on the phone (no download) and reaches the camera as any new list. */
     fun setIncludeOther(on: Boolean) {
         viewModelScope.launch { world.setIncludeOther(on) }
+    }
+
+    /** The owner's own camera file; the list made with it reaches the camera as any new list. */
+    fun importFile(name: String, open: () -> InputStream?) {
+        viewModelScope.launch { _outcomes.tryEmit(if (world.importFile(name, open)) HapticEvent.Success else HapticEvent.Error) }
+    }
+
+    fun removeFile() {
+        viewModelScope.launch { world.removeFile() }
     }
 
     /** "Check now": the lists (at most once a minute), then the camera again. Never blocks the screen. */
