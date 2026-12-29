@@ -1,0 +1,15 @@
+{"format":"dtt-speedcam-country","v":1,"country":"ME","updated":"2026-12-24","licence":"ODbL 1.0","attribution":"© OpenStreetMap contributors","records":[
+{"id":"n1645134053","lat":42.7298202,"lon":19.7960104,"type":"speed_fixed","bearing":212.0,"bidirectional":true},
+{"id":"n1904860848","lat":42.7290758,"lon":19.8100944,"type":"speed_fixed","speed_limit_kmh":60,"bearing":75.0,"bidirectional":true},
+{"id":"n282057936","lat":42.8312598,"lon":20.0210676,"type":"speed_fixed","bearing":250.0,"bidirectional":true},
+{"id":"n335926305","lat":42.7337538,"lon":19.7918073,"type":"speed_fixed","speed_limit_kmh":40,"bearing":119.0,"bidirectional":true},
+{"id":"n335926334","lat":42.7235519,"lon":19.8292118,"type":"speed_fixed","speed_limit_kmh":60,"bearing":144.0,"bidirectional":true},
+{"id":"n3749313250","lat":42.655059,"lon":19.9128652,"type":"speed_fixed","bidirectional":true},
+{"id":"n4066623656","lat":42.8429226,"lon":19.9178746,"type":"speed_fixed","bidirectional":true},
+{"id":"n4142404850","lat":42.6588143,"lon":19.8978017,"type":"speed_fixed","speed_limit_kmh":50,"bearing":115.0,"bidirectional":true},
+{"id":"n4142406032","lat":42.655807,"lon":19.9048565,"type":"speed_fixed","bidirectional":true},
+{"id":"n4171846919","lat":42.8611889,"lon":20.2146654,"type":"speed_fixed","speed_limit_kmh":70,"bearing":224.0,"bidirectional":true},
+{"id":"n623419669","lat":42.6659962,"lon":19.8735419,"type":"speed_fixed","speed_limit_kmh":60,"bearing":112.0,"bidirectional":true},
+{"id":"n778585232","lat":42.846636,"lon":19.8657215,"type":"speed_fixed","bidirectional":true},
+{"id":"n778585279","lat":42.7415702,"lon":19.7844386,"type":"speed_fixed","bidirectional":true}
+]}

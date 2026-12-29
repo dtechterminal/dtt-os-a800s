@@ -1,0 +1,7 @@
+{"format":"dtt-speedcam-country","v":1,"country":"SN","updated":"2026-12-25","licence":"ODbL 1.0","attribution":"© OpenStreetMap contributors","records":[
+{"id":"n3355554452","lat":14.7093143,"lon":-17.4581032,"type":"speed_fixed","bidirectional":true},
+{"id":"n3355557146","lat":14.7056328,"lon":-17.458677,"type":"speed_fixed","bidirectional":true},
+{"id":"n3355557235","lat":14.7035348,"lon":-17.4553713,"type":"speed_fixed","bidirectional":true},
+{"id":"n3447119427","lat":14.7084328,"lon":-17.4530654,"type":"speed_fixed","bidirectional":true},
+{"id":"n3447119547","lat":14.7042519,"lon":-17.4516697,"type":"speed_fixed","bidirectional":true}
+]}

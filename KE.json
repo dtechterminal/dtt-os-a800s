@@ -1,0 +1,8 @@
+{"format":"dtt-speedcam-country","v":1,"country":"KE","updated":"2026-12-24","licence":"ODbL 1.0","attribution":"© OpenStreetMap contributors","records":[
+{"id":"n12798059161","lat":-1.3252615,"lon":36.7532265,"type":"speed_fixed","speed_limit_kmh":100,"bearing":81.0,"bidirectional":false},
+{"id":"n12843036723","lat":-1.2257034,"lon":36.8849134,"type":"speed_fixed","speed_limit_kmh":110,"bearing":54.0,"bidirectional":false},
+{"id":"n14205962897","lat":-4.0504361,"lon":39.6972604,"type":"speed_fixed","speed_limit_kmh":50,"bearing":58.0,"bidirectional":false},
+{"id":"n7401594974","lat":-1.2897586,"lon":36.8188005,"type":"speed_fixed","speed_limit_kmh":50,"bearing":335.0,"bidirectional":false},
+{"id":"n7401594975","lat":-1.2896752,"lon":36.8189995,"type":"speed_fixed","speed_limit_kmh":50,"bearing":154.0,"bidirectional":false},
+{"id":"n9937048849","lat":-0.9889715,"lon":35.5586483,"type":"speed_fixed","bearing":115.0,"bidirectional":true}
+]}

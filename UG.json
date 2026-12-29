@@ -1,0 +1,8 @@
+{"format":"dtt-speedcam-country","v":1,"country":"UG","updated":"2026-12-25","licence":"ODbL 1.0","attribution":"© OpenStreetMap contributors","records":[
+{"id":"n13114562178","lat":-1.1453,"lon":30.1201293,"type":"speed_fixed","bearing":239.0,"bidirectional":true},
+{"id":"n8289735860","lat":0.4094094,"lon":32.5388442,"type":"speed_fixed","speed_limit_kmh":80,"bearing":136.0,"bidirectional":true},
+{"id":"n8289749487","lat":0.4205726,"lon":32.5356882,"type":"speed_fixed","bearing":291.0,"bidirectional":true},
+{"id":"n8289749488","lat":0.4205478,"lon":32.5357412,"type":"speed_fixed","bearing":301.0,"bidirectional":true},
+{"id":"n8289749956","lat":0.4205995,"lon":32.5365324,"type":"speed_fixed","speed_limit_kmh":80,"bearing":174.0,"bidirectional":true},
+{"id":"n8289749961","lat":0.4200342,"lon":32.5365881,"type":"speed_fixed","speed_limit_kmh":80,"bearing":172.0,"bidirectional":true}
+]}

@@ -1,0 +1,6 @@
+{"format":"dtt-speedcam-country","v":1,"country":"LK","updated":"2026-12-25","licence":"ODbL 1.0","attribution":"© OpenStreetMap contributors","records":[
+{"id":"n2163818435","lat":6.8924093,"lon":79.8771117,"type":"speed_fixed","bidirectional":true},
+{"id":"n2163818438","lat":6.8922971,"lon":79.8769202,"type":"speed_fixed","bidirectional":true},
+{"id":"n3832038557","lat":6.914901,"lon":79.8775095,"type":"speed_fixed","bidirectional":true},
+{"id":"n3832041399","lat":6.9174959,"lon":79.8645892,"type":"speed_fixed","speed_limit_kmh":60,"bearing":59.0,"bidirectional":false}
+]}
